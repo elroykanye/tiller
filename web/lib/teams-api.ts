@@ -10,6 +10,10 @@ export type Source = { kind: 'conversation' } | { kind: 'jira'; query: string } 
 export interface Limits {
   /** No longer a limit (373ee7c: lanes all run at once); the engine still accepts and stores it. */
   slots?: number;
+  managerCheckSeconds?: number;
+  /** Zero or omitted means no ChatGPT-specific cap. */
+  dailyGptTokens?: number;
+  /** Zero means no local team cap; provider limits still apply. */
   dailyTokens: number;
   exhaustion: 'pause' | 'smaller';
   smallerModels: Record<string, Model>;
@@ -22,6 +26,7 @@ export interface LaneSpec {
   environment: 'worktree' | 'docker' | 'project';
   dockerImage?: string | null;
   mode: 'ask_edits' | 'allow_edits' | 'plan_first' | 'allow_all';
+  /** Zero means no separate lane cap; the team cap still applies. */
   dailyTokens: number;
   deadline: string | null;
   showStatus: boolean;
@@ -48,7 +53,7 @@ export interface Session {
   /** The Manager only (teams.rs, 699bb00): a wake is queued for it, so it is "starting". */
   wakePending?: boolean;
 }
-export interface Budget { day: string; used: number; limit: number; estimated: boolean }
+export interface Budget { day: string; used: number; limit: number; estimated: boolean; providerUsage?: { providers: Record<string, number>; unattributed: number } }
 export interface Lane extends LaneSpec {
   id: Id; session: Session | null; budget: Budget; taskId: Id | null;
   state: 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'needs_you' | 'stopped' | 'interrupted';
@@ -104,7 +109,7 @@ export interface Team {
 }
 export type Command =
   | { kind: 'create'; spec: TeamSpec }
-  | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
+  | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>>; expected?: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
   | { kind: 'save_template'; name: string }
   | { kind: 'retry_plan' }
   | { kind: 'retry_task'; taskId: Id; checkpointEntryId: Id }
@@ -112,7 +117,7 @@ export type Command =
   | { kind: 'reopen_pull'; actionId: Id }
   | { kind: 'approve_plan'; planRevision: number }
   | { kind: 'add_lane'; spec: LaneSpec }
-  | { kind: 'edit_lane'; laneId: Id; changes: Partial<LaneSpec> }
+  | { kind: 'edit_lane'; laneId: Id; changes: Partial<LaneSpec>; expected?: Partial<LaneSpec> }
   | { kind: 'remove_lane' | 'pause_lane' | 'resume_lane' | 'handover_lane' | 'stop_lane'; laneId: Id }
   | { kind: 'pause_team' | 'resume_team' | 'handover_team' | 'stop_team' | 'delete_team' }
   | { kind: 'stop_provider'; provider: string }

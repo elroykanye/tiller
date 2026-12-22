@@ -7,6 +7,23 @@ const setup = (body: unknown = {}) => { const f = vi.fn((_u: string, _i?: Reques
 const sent = (f: ReturnType<typeof vi.fn>, n = 0) => ({ url: f.mock.calls[n][0], method: f.mock.calls[n][1]?.method ?? 'GET', body: f.mock.calls[n][1]?.body ? JSON.parse(f.mock.calls[n][1].body) : undefined });
 
 describe('the teams client', () => {
+  it('stops waiting for a stalled team command and reports an uncertain outcome', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
+      const client = createTeamsClient(fetcher as unknown as typeof fetch);
+      const pending = client.command('p', { requestId: 'r', teamId: null, revision: null, command: { kind: 'stop_team' } });
+      const result = expect(pending).rejects.toThrow('The action may still have been applied');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await result;
+      expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+  it('reports an interrupted command as an uncertain outcome', async () => {
+    const client = createTeamsClient((() => Promise.reject(new Error('connection lost'))) as unknown as typeof fetch);
+    await expect(client.command('p', { requestId: 'r', teamId: null, revision: null, command: { kind: 'stop_team' } }))
+      .rejects.toThrow('Team request interrupted. The action may still have been applied');
+  });
   it('reads the snapshot and a session from their routes, with ids escaped', async () => {
     const { f, c } = setup({ cursor: 1, teams: [], templates: [] });
     await c.snapshot('pi workbench');

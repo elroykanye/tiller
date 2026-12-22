@@ -175,6 +175,9 @@ pub(super) struct WorkspaceSync {
 }
 
 impl WorkspaceSync {
+    pub(super) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
     pub fn new(initial: Value) -> Self {
         let (changes, _) = watch::channel(0);
         Self {

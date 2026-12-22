@@ -38,6 +38,7 @@ fn git(args: &[&str], dir: &std::path::Path) {
 fn smoke(folder: &std::path::Path) {
     let project = folder.join("repo");
     let second_project = folder.join("terminal-fixture");
+    fs::write(folder.join("fixture-backup.json"), br#"{"projects":[],"chats":[{"id":"backup-chat","title":"Imported fixture chat","model":"GPT","busy":false,"messages":[]}],"runs":[]}"#).unwrap();
     fs::create_dir(&project).unwrap();
     fs::write(
         project.join("README.md"),
@@ -124,6 +125,9 @@ fn smoke(folder: &std::path::Path) {
     // TILLER_VERIFY_TEAMS_PARKED: the Manager runs for real against the fixture model of workspace_delivery.rs
     // (common/fixture_pi.rs), which answers the planning request without a plan, so the engine parks the plan.
     let parked = std::env::var_os("TILLER_VERIFY_TEAMS_PARKED").is_some();
+    let team_mcp = std::env::var_os("TILLER_VERIFY_TEAM_MCP").is_some();
+    let team_gpt_budget = std::env::var_os("TILLER_VERIFY_TEAM_GPT_BUDGET").is_some();
+    let fixture_worktree = std::env::var_os("TILLER_FIXTURE_WORKTREE").is_some();
     // TILLER_VERIFY_TEAMS_STEPS: a chat turn runs for real against the same fixture model, which thinks and then makes a
     // slow Bash call, so the walk sees the turn's steps live and then folded (Manager, 8 Dec).
     let steps = std::env::var_os("TILLER_VERIFY_TEAMS_STEPS").is_some();
@@ -167,8 +171,15 @@ esac
         }
     }
     let release_plan = state_dir.join("parked-release-plan");
-    if parked || steps || pa {
-        let port = runtime.block_on(parked_model(release_plan.clone()));
+    let mut fixture_port = 0;
+    if std::env::var_os("TILLER_VERIFY_MCP_SETTINGS").is_some()
+        && !(parked || steps || pa || team_mcp)
+    {
+        fixture_port = runtime.block_on(parked_model(release_plan.clone(), false));
+    }
+    if parked || steps || pa || team_mcp {
+        let port = runtime.block_on(parked_model(release_plan.clone(), team_mcp));
+        fixture_port = port;
         let provider = folder.join("fixture-provider.mjs");
         // PA mode lists the ids and names Pi gives on this machine (pi-ai's openai-codex registry and the Claude bridge's
         // aliases, read 8 Dec), so the composer is measured with the names Elroy's PA shows, not "fixture-chat".
@@ -224,7 +235,7 @@ esac
     );
     assert!(String::from_utf8_lossy(&version.stdout).contains("1.4.0"));
     let runner = Runner::open_with_pi(&state_dir, ORIGIN.into(), Some(pi)).unwrap();
-    if steps || pa {
+    if steps || pa || team_mcp {
         // A chat checks its subscription before the turn; the disposable state reports it connected, as the managed-chat
         // tests do (workspace_delivery.rs, after the runner writes its assets), so the turn reaches the fixture model.
         fs::write(state_dir.join("provider-assets/connect.mjs"),
@@ -232,7 +243,12 @@ esac
     }
     // The desktop starts queued work and the teams loop at launch (service.rs). Only the live walk starts them here: in the
     // deterministic walk a manager would try to run without a sign-in and race the walk's own commands.
-    if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some() || parked || steps || pa_service {
+    if std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some()
+        || parked
+        || steps
+        || pa_service
+        || team_mcp
+    {
         runtime.block_on(runner.start_queued());
     }
     assert!(
@@ -257,8 +273,10 @@ esac
         .map(std::path::PathBuf::from);
     let verify_teams = std::env::var_os("TILLER_VERIFY_TEAMS").is_some();
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
+    let verify_settings = std::env::var_os("TILLER_VERIFY_SETTINGS").is_some();
+    let verify_mcp_settings = std::env::var_os("TILLER_VERIFY_MCP_SETTINGS").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamsSteps = {steps}; window.verifyPa = {pa}; window.paService = {pa_service}; window.paCopyProject = {};",
+        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamMcp = {team_mcp}; window.verifyTeamGptBudget = {team_gpt_budget}; window.fixtureWorktree = {fixture_worktree}; window.fixtureMcpPort = {fixture_port}; window.verifyTeamsSteps = {steps}; window.verifySettings = {verify_settings}; window.verifyMcpSettings = {verify_mcp_settings}; window.verifyPa = {pa}; window.paService = {pa_service}; window.paCopyProject = {};",
         project.to_str().unwrap(),
         second_project.to_str().unwrap(),
         serde_json::to_string(&test_native_session).unwrap(),
@@ -299,6 +317,16 @@ esac
             // so the walk can frame the board while the requested plan is still being made.
             if body == "RELEASEPLAN" {
                 fs::write(&release_plan, "1").unwrap();
+                return;
+            }
+            if let Some(task) = body.strip_prefix("FIXTURETASK ") {
+                assert!(task.len() <= 80 && task.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'));
+                fs::write(release_plan.with_file_name("fixture-task"), task).unwrap();
+                return;
+            }
+            if let Some(value) = body.strip_prefix("PASTE ") {
+                gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(value);
+                std::thread::spawn(move || real_key("ctrl+v"));
                 return;
             }
             if let Some(keys) = body.strip_prefix("TYPE ") {
@@ -384,7 +412,13 @@ esac
         gtk::glib::ControlFlow::Continue
     });
     gtk::glib::timeout_add_local_once(
-        Duration::from_secs(if verify_teams_live { 1500 } else { 180 }),
+        Duration::from_secs(if verify_teams_live {
+            1500
+        } else if parked || team_mcp || verify_settings {
+            360
+        } else {
+            180
+        }),
         gtk::main_quit,
     );
     gtk::main();
@@ -407,6 +441,37 @@ esac
         return;
     }
     if verify_teams {
+        if parked || team_mcp {
+            let output = if fixture_worktree {
+                assert!(
+                    !project.join("hello-world.html").exists(),
+                    "worktree output reached the original project"
+                );
+                fs::read_dir(folder)
+                    .unwrap()
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .find(|path| {
+                        path.file_name().is_some_and(|name| {
+                            name.to_string_lossy().starts_with("tiller-worktree-")
+                        }) && path.join("hello-world.html").is_file()
+                    })
+                    .expect("fixture worktree output missing")
+                    .join("hello-world.html")
+            } else {
+                project.join("hello-world.html")
+            };
+            assert_eq!(
+                fs::read_to_string(output).unwrap(),
+                "Hello from the fixture lane.\n"
+            );
+        }
+        if team_mcp {
+            assert_eq!(
+                fs::read_to_string(state_dir.join("fixture-mcp-called")).unwrap(),
+                "called"
+            );
+        }
         if verify_teams_live {
             // C11: an edit allowed from the board card lands as a file, in the project or a lane's worktree.
             let mut found = Vec::new();
@@ -433,6 +498,24 @@ esac
         .iter()
         .map(|p| p["root"].as_str().unwrap().to_owned())
         .collect();
+    if verify_settings {
+        assert!(
+            roots
+                .iter()
+                .any(|r| std::path::Path::new(r) == project.canonicalize().unwrap())
+        );
+        for title in ["Settings chat A", "Settings chat B"] {
+            assert!(
+                state["chats"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|chat| chat["title"] == title)
+            );
+        }
+        println!("The isolated Settings walkthrough passed.");
+        return;
+    }
     for folder in [&project, &second_project] {
         let root = folder.canonicalize().unwrap();
         assert!(
@@ -450,13 +533,14 @@ esac
 /// the next (after Request a new plan) is held until the walk sends RELEASEPLAN and then proposes the Team fixture's plan;
 /// the steps walk's request thinks and calls Bash, then answers once the call's result is back; anything else gets a
 /// one-line Manager reply.
-async fn parked_model(release: std::path::PathBuf) -> u16 {
+async fn parked_model(release: std::path::PathBuf, team_mcp: bool) -> u16 {
     use axum::{Json, response::IntoResponse, routing::post};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
     let plans = Arc::new(AtomicUsize::new(0));
+    let marker = release.with_file_name("fixture-mcp-called");
     let endpoint = axum::Router::new().route(
         "/v1/chat/completions",
         post(move |Json(body): Json<serde_json::Value>| {
@@ -469,10 +553,29 @@ async fn parked_model(release: std::path::PathBuf) -> u16 {
                     .find(|m| m["role"] == "user")
                     .map(|m| m["content"].to_string())
                     .unwrap_or_default();
+                let assignment = messages.iter().any(|m| m["role"] == "user" && m["content"].to_string().contains("Work on the approved team task"));
+                if assignment {
+                    let turn = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+                    let called = |name: &str| messages[turn..].iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten()).any(|c| c["function"]["name"] == name);
+                    if team_mcp && !messages[turn..].iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten()).any(|c| c["function"]["name"].as_str().is_some_and(|name| name.starts_with("mcp__"))) {
+                        let name = body["tools"].as_array().into_iter().flatten().filter_map(|item| item["function"]["name"].as_str()).find(|name| name.starts_with("mcp__"));
+                        return match name {
+                            Some(name) => tool_completion(messages.len(), name, serde_json::json!({})).into_response(),
+                            None => fixture_pi::fixture_completion(messages.len(), None, "Fixture MCP tool was not offered.").into_response(),
+                        };
+                    }
+                    let tool = if !called("write") {
+                        Some(("write", serde_json::json!({"path":"hello-world.html","content":"Hello from the fixture lane.\n"})))
+                    } else if !called("team_finish") {
+                        let task = fs::read_to_string(release.with_file_name("fixture-task")).unwrap_or_default();
+                        Some(("team_finish", serde_json::json!({"taskId":task,"outcome":"ready_for_review","summary":"Created the requested page."})))
+                    } else { None };
+                    return fixture_pi::fixture_completion(messages.len(), tool, "Lane finished.").into_response();
+                }
                 if fixture_pi::asks_for_plan(&latest) {
                     // The first plan fails (the parked case); the requested new plan waits for RELEASEPLAN and is then the
                     // Team fixture's own plan.
-                    if plans.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if !team_mcp && plans.fetch_add(1, Ordering::SeqCst) == 0 {
                         return fixture_pi::fixture_completion(
                             messages.len(),
                             None,
@@ -480,7 +583,7 @@ async fn parked_model(release: std::path::PathBuf) -> u16 {
                         )
                         .into_response();
                     }
-                    for _ in 0..1200 {
+                    for _ in 0..if team_mcp { 0 } else { 1200 } {
                         if release.exists() {
                             break;
                         }
@@ -552,7 +655,19 @@ async fn parked_model(release: std::path::PathBuf) -> u16 {
                 fixture_pi::fixture_completion(messages.len(), None, PARKED_REPLY).into_response()
             }
         }),
-    );
+    ).route("/mcp", post(move |Json(body): Json<serde_json::Value>| {
+        let marker = marker.clone();
+        async move {
+            let Some(id) = body.get("id").cloned() else { return axum::http::StatusCode::ACCEPTED.into_response(); };
+            let result = match body["method"].as_str() {
+                Some("initialize") => serde_json::json!({"protocolVersion":body["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
+                Some("tools/list") => serde_json::json!({"tools":[{"name":"look","description":"Read the local test fixture","inputSchema":{"type":"object","properties":{}}}]}),
+                Some("tools/call") => { fs::write(marker, "called").unwrap(); serde_json::json!({"content":[{"type":"text","text":"local fixture result"}]}) },
+                _ => serde_json::json!({}),
+            };
+            Json(serde_json::json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+        }
+    }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap() });

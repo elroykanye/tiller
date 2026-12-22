@@ -29,6 +29,115 @@ async function choose(label: string, option: string, n = 0) {
 }
 
 describe('New team', () => {
+  it('allows leaving after an uncertain create but prevents a duplicate retry in the same form', async () => {
+    const p = setup({ dispatch: vi.fn().mockRejectedValue(new Error('Team request timed out. The action may still have been applied; check the team board before trying again.')) });
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await choose('Daily token budget', 'No local limit');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Close this sheet to check.');
+    expect(screen.getByRole('button', { name: 'Create team' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+    expect(sent(p)).toHaveLength(1);
+  });
+  it('keeps the team form open and locked while creation is pending', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const p = setup({ dispatch: vi.fn(() => pending) });
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await choose('Daily token budget', 'No local limit');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Creating team');
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Create team' })).toBeDisabled();
+    expect(box('Daily token budget')).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(sent(p)).toHaveLength(1);
+    finish();
+    await waitFor(() => expect(p.onClose).toHaveBeenCalledTimes(1));
+  });
+  it('accepts no local limit or an amount above 5M and explains what the meter counts', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    expect(screen.getByText(/not your provider's subscription allowance/)).toBeInTheDocument();
+    expect(screen.getByText(/not your provider's subscription allowance/)).toHaveTextContent(/resets at midnight/);
+    expect(screen.getByText(/Older compactions and cache warming/)).toHaveTextContent(/Repeated cached context is counted on each reply/);
+    expect(screen.getByText(/Tiller's local count for ChatGPT/)).toHaveTextContent('not your subscription allowance or a measure of money spent');
+    expect(screen.getByText(/Tiller's local count for ChatGPT/)).toHaveTextContent('team and lane limits still apply');
+    await choose('Daily token budget', 'Enter an amount');
+    await userEvent.type(screen.getByLabelText('Tokens per day'), '12,000,000');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(sent(p)[0]).toMatchObject({ kind: 'create', spec: { limits: { dailyTokens: 12_000_000 } } });
+  });
+
+  it('lets a team explicitly run without a local daily limit', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await choose('Daily token budget', 'No local limit');
+    expect(screen.queryByRole('radiogroup', { name: 'When the budget runs out' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(sent(p)[0]).toMatchObject({ kind: 'create', spec: { limits: { dailyTokens: 0 } } });
+  });
+
+  it('saves a separate ChatGPT limit and rejects an invalid custom amount', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await choose('Daily token budget', 'No local limit');
+    await choose('ChatGPT daily limit', 'Enter an amount');
+    await userEvent.type(screen.getByLabelText('ChatGPT tokens per day'), '12x');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a whole number of ChatGPT tokens greater than zero.');
+    expect(sent(p)).toEqual([]);
+    await userEvent.clear(screen.getByLabelText('ChatGPT tokens per day'));
+    await userEvent.type(screen.getByLabelText('ChatGPT tokens per day'), '12,000,000');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(sent(p)[0]).toMatchObject({kind:'create',spec:{limits:{dailyTokens:0,dailyGptTokens:12_000_000}}});
+  });
+
+  it('offers larger daily budget presets', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await choose('Daily token budget', '25M tokens');
+    await choose('ChatGPT daily limit', '10M tokens');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(sent(p)[0]).toMatchObject({ kind: 'create', spec: { limits: { dailyTokens: 25_000_000, dailyGptTokens: 10_000_000 } } });
+  });
+
+  it('shows exact custom team and ChatGPT limits when reopening settings', async () => {
+    const current = team();
+    current.limits.dailyTokens = 1_000_001;
+    current.limits.dailyGptTokens = 999;
+    setup({ mode: 'edit', team: current });
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    expect(box('Daily token budget')).toHaveValue('1,000,001 tokens');
+    expect(box('ChatGPT daily limit')).toHaveValue('999 tokens');
+  });
+
+  it('shows existing separate lane limits when changing the team budget', async () => {
+    setup({ mode: 'edit', team: team() });
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    expect(screen.getByText(/Data: 400,000 tokens per day/)).toBeInTheDocument();
+    expect(screen.getByText(/Changing it does not change existing lane limits/)).toBeInTheDocument();
+  });
+
+  it('shows provider usage and separates tokens without a recorded provider', async () => {
+    const current = team();
+    current.budget.providerUsage = { providers: { 'openai-codex': 1200, 'claude-code-cli': 3400 }, unattributed: 500 };
+    setup({ mode: 'edit', team: current });
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    expect(screen.getByText(/ChatGPT: 1,200 tokens/)).toBeInTheDocument();
+    expect(screen.getByText(/Claude: 3,400 tokens/)).toBeInTheDocument();
+    expect(screen.getByText('Provider not recorded: 500 tokens')).toBeInTheDocument();
+  });
+
   it('takes the first model as manager when the models arrive after the wizard opened', async () => {
     const props: TeamWizardProps = { mode: 'create', templates: [five], models: [], dispatch: vi.fn(), onClose: vi.fn(), timeZone: 'Africa/Lagos' };
     const { rerender } = render(<TeamWizard {...props} />);
@@ -113,7 +222,7 @@ describe('New team', () => {
       name: 'Sprint 51', managerModel: { provider: 'anthropic', id: 'claude-sonnet' }, source: { kind: 'goal', text: 'Ship the restore fix' },
       jobs: ['hourly', 'idle', 'handover', 'morning'], rules: { ...team().rules, cmd: 'manager' },
       limits: { dailyTokens: 1_000_000, exhaustion: 'pause', smallerModels: {}, timezone: 'Africa/Lagos' },
-      lanes: [{ name: 'Lane 1', model: { provider: 'openai', id: 'gpt-5-codex' }, scope: '', environment: 'docker', dockerImage: null, mode: 'ask_edits', dailyTokens: 400_000, deadline: null, showStatus: false }],
+      lanes: [{ name: 'Lane 1', model: { provider: 'openai', id: 'gpt-5-codex' }, scope: '', environment: 'docker', dockerImage: null, mode: 'ask_edits', dailyTokens: 0, deadline: null, showStatus: false }],
     } }]);
     expect(p.onClose).toHaveBeenCalled();
   });
@@ -168,21 +277,12 @@ describe('New team', () => {
     expect(screen.getByRole('alert').textContent).toBe('Pick a manager model. No models are available until a provider is signed in.');
   });
 
-  it('moving to a smaller model needs the exact smaller model for each provider in use', async () => {
-    const p = setup();
+  it('does not offer an automatic fallback that the team service cannot perform', async () => {
+    setup();
     await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
     await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
-    await userEvent.click(screen.getByRole('radio', { name: 'Move lanes to a smaller model, and say so' }));
-    await choose('Daily token budget', '1M tokens');
-    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
-    expect(p.dispatch).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toBe('Pick the smaller model for openai, anthropic.');
-    await choose('Smaller model for openai', 'gpt-5-codex');
-    await choose('Smaller model for anthropic', 'claude-haiku');
-    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
-    const spec = (sent(p)[0] as Extract<Command, { kind: 'create' }>).spec;
-    expect(spec.limits.exhaustion).toBe('smaller');
-    expect(spec.limits.smallerModels).toEqual({ openai: { provider: 'openai', id: 'gpt-5-codex' }, anthropic: { provider: 'anthropic', id: 'claude-haiku' } });
+    expect(screen.getByRole('radio', { name: 'Move lanes to a smaller model, and say so' })).toBeDisabled();
+    expect(screen.getByText(/Automatic model switching at a local token limit is not available yet/)).toBeInTheDocument();
   });
 
   it('every new team asks you to approve its first plan', async () => {
@@ -194,7 +294,136 @@ describe('New team', () => {
   });
 });
 
+it('disables other team writes after a save response is interrupted', async () => {
+  setup({ mode: 'edit', team: team(), dispatch: vi.fn().mockRejectedValue(new Error('Team request interrupted. The action may still have been applied; check the team board before trying again.')) });
+  const name = screen.getByLabelText('Team name');
+  await userEvent.clear(name);
+  await userEvent.type(name, 'Changed team');
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Close this sheet to check.');
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Delete team' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Save as a template' })).toBeDisabled();
+  expect(name).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
+  await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+  expect(screen.getByRole('alert')).toHaveTextContent('Close this sheet to check.');
+});
+
 describe('Team settings', () => {
+  it('does not remove a lane added elsewhere while the form is open', async () => {
+    const original=team();
+    const props: TeamWizardProps={mode:'edit',team:original,templates:[five],models,dispatch:vi.fn(),onClose:vi.fn()};
+    const {rerender}=render(<TeamWizard {...props} />);
+    const updated=structuredClone(original);
+    updated.lanes.push({...structuredClone(updated.lanes[0]),id:'new-external-lane',name:'New external lane'});
+    rerender(<TeamWizard {...props} team={updated} />);
+    await userEvent.click(screen.getByRole('button',{name:'Save changes'}));
+    expect(sent(props)).toEqual([]);
+    expect(props.onClose).toHaveBeenCalled();
+  });
+  it('merges an unrelated settings change made while the form is open', async () => {
+    const original=team();
+    const props: TeamWizardProps={mode:'edit',team:original,templates:[five],models,dispatch:vi.fn(),onClose:vi.fn()};
+    const {rerender}=render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('button',{name:/Limits/}));
+    await choose('Daily token budget','5M tokens');
+    const updated=structuredClone(original);
+    updated.limits.timezone='America/Los_Angeles';
+    rerender(<TeamWizard {...props} team={updated} />);
+    await userEvent.click(screen.getByRole('button',{name:'Save changes'}));
+    expect(sent(props)).toEqual([{kind:'configure',changes:{limits:{...updated.limits,dailyTokens:5_000_000}},expected:{limits:updated.limits}}]);
+  });
+
+  it('keeps the draft and refuses to overwrite the same setting changed elsewhere', async () => {
+    const original=team();
+    const props: TeamWizardProps={mode:'edit',team:original,templates:[five],models,dispatch:vi.fn(),onClose:vi.fn()};
+    const {rerender}=render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('button',{name:/Limits/}));
+    await choose('Daily token budget','5M tokens');
+    const updated=structuredClone(original);
+    updated.limits.dailyTokens=9_000_000;
+    rerender(<TeamWizard {...props} team={updated} />);
+    await userEvent.click(screen.getByRole('button',{name:'Save changes'}));
+    expect(screen.getByRole('alert')).toHaveTextContent('Team settings changed elsewhere');
+    expect(box('Daily token budget').value).toBe('5M tokens');
+    expect(sent(props)).toEqual([]);
+    await userEvent.click(screen.getByRole('button',{name:'Discard draft and reload current settings'}));
+    await userEvent.click(screen.getByRole('button',{name:/Limits/}));
+    expect(box('Daily token budget').value).toBe('9M tokens');
+  });
+
+  it('can remove an existing ChatGPT limit without changing the team-wide limit', async () => {
+    const t = team();
+    t.limits.dailyGptTokens = 2_000_000;
+    const p = setup({ mode: 'edit', team: t });
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await choose('ChatGPT daily limit', 'No separate ChatGPT limit');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(sent(p)).toEqual([{kind:'configure',changes:{limits:{...t.limits,dailyGptTokens:0}},expected:{limits:t.limits}}]);
+  });
+
+  it('shows recorded usage and the effect of selected local limits without implying an account balance', async () => {
+    const t = team();
+    t.budget.used = 1_200_000;
+    t.budget.estimated = true;
+    t.budget.providerUsage = { providers: { 'openai-codex': 800_000 }, unattributed: 100_000 };
+    t.limits.dailyTokens = 5_000_000;
+    t.limits.dailyGptTokens = 2_000_000;
+    setup({ mode: 'edit', team: t });
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    expect(screen.getByText(/approximately 1,200,000 team tokens/)).toHaveTextContent('3,800,000 tokens remain');
+    expect(screen.getByText(/approximately 800,000 tokens attributed to ChatGPT/)).toHaveTextContent('1,200,000 attributed tokens remain');
+    await choose('ChatGPT daily limit', 'No separate ChatGPT limit');
+    expect(screen.getByText(/approximately 800,000 tokens attributed to ChatGPT/)).not.toHaveTextContent('remain');
+    await choose('Daily token budget', 'No local limit');
+    expect(screen.getByText(/approximately 1,200,000 team tokens/)).not.toHaveTextContent('remain');
+    expect(screen.getByText(/Other teams and usage without a recorded provider/)).toHaveTextContent('cannot enforce an account-wide limit');
+  });
+
+  it('shows and changes the team time zone without presenting old-day usage as the new balance', async () => {
+    const t = team();
+    t.limits.timezone = 'UTC';
+    t.limits.dailyTokens = 5_000_000;
+    t.budget.used = 1_000_000;
+    const p = setup({ mode: 'edit', team: t });
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    const zone = screen.getByRole('textbox', { name: 'Team time zone' });
+    expect(zone).toHaveValue('UTC');
+    expect(screen.getByText(/1,000,000 team tokens/)).toHaveTextContent('4,000,000 tokens remain');
+    await userEvent.clear(zone);
+    await userEvent.type(zone, 'Not/AZone');
+    expect(screen.getByText(/usage below is for the saved time zone, UTC/)).toBeInTheDocument();
+    expect(screen.getByText(/1,000,000 team tokens/)).not.toHaveTextContent('tokens remain');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(sent(p)).toHaveLength(0);
+    expect(screen.getAllByRole('alert').some((alert) => alert.textContent?.includes('Enter a valid time zone'))).toBe(true);
+    await userEvent.clear(zone);
+    await userEvent.type(zone, 'Africa/Douala');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(sent(p)).toEqual([{ kind: 'configure', changes: { limits: { ...t.limits, timezone: 'Africa/Douala' } }, expected: { limits: t.limits } }]);
+  });
+  it('lets the user reduce how often the idle manager checks for work', async () => {
+    const t = team();
+    t.jobs = [...new Set([...t.jobs, 'idle' as const])];
+    const p = setup({ mode: 'edit', team: t });
+    expect(screen.getByText(/Each check may use tokens/)).toBeInTheDocument();
+    await choose('Manager check frequency', '15 minutes');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(sent(p)).toEqual([{ kind: 'configure', changes: { limits: { ...t.limits, managerCheckSeconds: 900 } }, expected: { limits: t.limits } }]);
+  });
+
+  it('preserves the manager check interval and provider cap when changing the team budget', async () => {
+    const t = team();
+    t.limits.managerCheckSeconds = 900;
+    t.limits.dailyGptTokens = 2_000_000;
+    const p = setup({ mode: 'edit', team: t });
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await choose('Daily token budget', '5M tokens');
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(sent(p)).toEqual([{ kind: 'configure', changes: { limits: { ...t.limits, dailyTokens: 5_000_000 } }, expected: { limits: t.limits } }]);
+  });
+
   it('opens on Manager, and saves only what changed', async () => {
     const t = team();
     const p = setup({ mode: 'edit', team: t });
@@ -210,9 +439,9 @@ describe('Team settings', () => {
     await choose('Daily token budget', '5M tokens');
     await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(sent(p)).toEqual([
-      { kind: 'configure', changes: { limits: { ...t.limits, dailyTokens: 5_000_000 } } },
+      { kind: 'configure', changes: { limits: { ...t.limits, dailyTokens: 5_000_000 } }, expected: { limits: t.limits } },
       { kind: 'remove_lane', laneId: 'ln-data' },
-      { kind: 'add_lane', spec: { name: 'Lane 1', model: { strategy: 'opposite_vendor' }, scope: '', environment: 'worktree', dockerImage: null, mode: 'ask_edits', dailyTokens: 400_000, deadline: null, showStatus: false } },
+      { kind: 'add_lane', spec: { name: 'Lane 1', model: { strategy: 'opposite_vendor' }, scope: '', environment: 'worktree', dockerImage: null, mode: 'ask_edits', dailyTokens: 0, deadline: null, showStatus: false } },
     ]);
   });
 
@@ -221,7 +450,7 @@ describe('Team settings', () => {
     await userEvent.click(screen.getByRole('button', { name: /Lanes/ }));
     await choose('Permissions', 'Edit auto', 0);
     await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(sent(p)).toEqual([{ kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' } }]);
+    expect(sent(p)).toEqual([{ kind: 'edit_lane', laneId: 'ln-platform', changes: { mode: 'allow_edits' }, expected: { mode: team().lanes[0].mode } }]);
   });
 
   it('refuses to remove a lane that still works or asks', async () => {
@@ -242,6 +471,30 @@ describe('Team settings', () => {
     expect(within(sheet).getByText(/The manager and its 4 lane sessions end, and 1 running task is stopped/)).toBeTruthy();
     await userEvent.click(within(sheet).getByRole('button', { name: 'Delete team' }));
     expect(sent(p).at(-1)).toEqual({ kind: 'delete_team' });
+  });
+
+  it('reports a template save and makes clear that unsaved edits are excluded', async () => {
+    let finish!: () => void;
+    const p = setup({ mode: 'edit', team: team(), dispatch: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })) });
+    expect(screen.getByText(/Saving a template uses the team’s saved settings/)).toBeInTheDocument();
+    const name = screen.getByLabelText('Team name');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Unsaved name');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a template' }));
+    expect(sent(p)).toEqual([{ kind: 'save_template', name: 'Release sprint' }]);
+    expect(screen.getByRole('status')).toHaveTextContent('Saving template');
+    expect(screen.getByRole('button', { name: 'Save as a template' })).toBeDisabled();
+    finish();
+    expect(await screen.findByText('Template “Release sprint” saved from the team’s saved settings.')).toBeInTheDocument();
+    expect(name).toHaveValue('Unsaved name');
+    expect(p.onClose).not.toHaveBeenCalled();
+  });
+
+  it('shows a template save failure in the sheet', async () => {
+    setup({ mode: 'edit', team: team(), dispatch: vi.fn().mockRejectedValue(new Error('Template storage unavailable')) });
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a template' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Template storage unavailable');
+    expect(screen.getByRole('button', { name: 'Save as a template' })).toBeEnabled();
   });
 });
 
@@ -319,7 +572,7 @@ describe('a built-in starter exactly as the engine sends it', () => {
     await startNow();
     expect(created(p)).toMatchObject({ source: { kind: 'conversation' }, managerModel: signedIn[0],
       limits: { dailyTokens: 1_000_000, timezone: 'Africa/Lagos' } });
-    expect(created(p).lanes.map((l) => l.dailyTokens)).toEqual([1_000_000, 1_000_000]);
+    expect(created(p).lanes.map((l) => l.dailyTokens)).toEqual([0, 0]);
     expect(p.onClose).toHaveBeenCalled();
   });
 
@@ -332,7 +585,7 @@ describe('a built-in starter exactly as the engine sends it', () => {
     await choose('Daily token budget', '1M tokens');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect(created(p).source).toEqual({ kind: 'conversation' });
-    expect(created(p).lanes.map((l) => l.dailyTokens)).toEqual([1_000_000, 1_000_000]);
+    expect(created(p).lanes.map((l) => l.dailyTokens)).toEqual([0, 0]);
   });
 
   it('a lane whose model the engine could not name is asked for, not sent blank', async () => {

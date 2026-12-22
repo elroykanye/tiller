@@ -7,10 +7,11 @@ import { connectorTool } from './steps';
 import { useCallback, useEffect, useState } from 'react';
 import type { EditPrompt, InboxItem, NativeEditApproval, Team } from '../../lib/teams-api';
 import type { ConnectorApproval, PaInboxItem, TeamsClient } from './teams-client';
+import { trackedSettingsSavePending, useTrackedSettingsSave } from './tracked-settings-save';
 
 export type AttentionItem = Pick<InboxItem, 'id' | 'title' | 'proposed' | 'tried' | 'recommendation' | 'choices'>;
 /** One card: who asks, from which team or project, and how its answer reaches the engine. */
-export type Attention = { key: string; item: AttentionItem; who: string; teamName: string; answer: (choiceId: string) => Promise<unknown> };
+export type Attention = { key: string; item: AttentionItem; who: string; teamName: string; answer: (choiceId: string) => Promise<unknown>; pending?: boolean };
 export type AttentionNames = { project: (id: string) => string | null; owner: (id: string) => string | null };
 
 /** A team script request is an exact, one-time decision; it is not an edit-mode grant. */
@@ -54,11 +55,13 @@ export function useAttention(client: TeamsClient | undefined, active: boolean, n
       }, () => {});
     }
   }, [client, sessions]);
+  const approvalDecision = useTrackedSettingsSave('mcp-approval-decision', read);
   useEffect(() => {
     if (!active || !supported) return;
     read();
     const timer = setInterval(read, REFRESH_MS);
-    return () => clearInterval(timer);
+    window.addEventListener('tiller:connector-approval-changed', read);
+    return () => { clearInterval(timer); window.removeEventListener('tiller:connector-approval-changed', read); };
   }, [active, supported, read]);
   if (!active || !client) return [];
   const after = <T,>(p: Promise<T>) => p.then((r) => { read(); return r; });
@@ -70,9 +73,22 @@ export function useAttention(client: TeamsClient | undefined, active: boolean, n
     })) : []),
     ...(client.decideApproval ? approvals.filter((a) => typeof a.request?.nonce === 'string').map((a): Attention => ({
       key: `approval:${a.id}`, who: names.owner(a.owner) ?? `A ${a.kind}`, teamName: names.project(a.project) ?? a.project,
+      pending: approvalDecision.operation.pending,
       item: { id: a.id, title: `Run ${a.request.tool ? connectorTool(a.request.tool) ?? a.request.tool : 'a connector tool'}?`, proposed: inputText(a.request.input), tried: '', recommendation: '',
         choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] },
-      answer: (choiceId) => after(client.decideApproval!(a.id, a.request.nonce!, choiceId === 'allow')),
+      answer: async (choiceId) => {
+        if (trackedSettingsSavePending('mcp-approval-decision')) throw new Error('Another MCP decision is still being sent.');
+        let failed = false;
+        let failure: unknown;
+        let result: unknown;
+        await approvalDecision.run(async () => {
+          try { result = await client.decideApproval!(a.id, a.request.nonce!, choiceId === 'allow'); }
+          catch (error) { failed = true; failure = error; throw error; }
+        }, { subject: a.request.tool ?? 'connector tool', keys: [choiceId, a.id] });
+        if (failed) throw failure;
+        read();
+        return result;
+      },
     })) : []),
     ...(sessions ? scripts.map(({ projectId, chat, approval: a }): Attention => {
       const pin = a.approval_context?.pin;

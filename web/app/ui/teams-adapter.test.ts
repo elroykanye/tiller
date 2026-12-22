@@ -75,6 +75,18 @@ describe('workspaceFromSnapshot', () => {
     expect(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }).spendToday).toBe('~439k of 2M team budget');
   });
 
+  it('does not present a finite combined budget when a team has no local limit', () => {
+    const limited = team();
+    const unlimited = structuredClone(limited);
+    unlimited.id = 'unlimited';
+    unlimited.budget.limit = 0;
+    const snapshot = snap(limited);
+    snapshot.teams.push(unlimited);
+    const ws = workspaceFromSnapshot(snapshot, { project: 'p', sample: true });
+    expect(ws.budget?.limit).toBe(0);
+    expect(ws.spendToday).toMatch(/at least one team has no overall cap/);
+  });
+
   it('carries the measured budget numbers for the title-bar meter, and none without a team', () => {
     const t = team();
     t.budget = { day: '2026-12-06', used: 439_000, limit: 2_000_000, estimated: false };

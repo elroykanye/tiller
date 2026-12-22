@@ -3,6 +3,182 @@ use super::*;
 use tiller_teams::{Error, Request, Store};
 use tokio::process::Command;
 
+fn recorded_usage(entry: &Value) -> Option<u64> {
+    let usage = match entry["type"].as_str() {
+        Some("message") if entry["message"]["role"] == "assistant" => &entry["message"]["usage"],
+        Some("compaction") => &entry["usage"],
+        Some("usage") if entry["kind"] == "cache_warm" => &entry["usage"],
+        _ => return None,
+    };
+    usage.is_object().then(|| {
+        ["input", "output", "cacheRead", "cacheWrite"]
+            .into_iter()
+            .map(|key| usage[key].as_u64().unwrap_or(0))
+            .fold(0_u64, u64::saturating_add)
+    })
+}
+
+fn recorded_provider(entry: &Value) -> Option<String> {
+    let provider = match entry["type"].as_str() {
+        Some("message") if entry["message"]["role"] == "assistant" => &entry["message"]["provider"],
+        Some("usage") if entry["kind"] == "cache_warm" => &entry["provider"],
+        Some("compaction") => &entry["tillerProvider"],
+        _ => return None,
+    };
+    provider
+        .as_str()
+        .filter(|name| !name.is_empty() && name.len() <= 200)
+        .map(str::to_owned)
+}
+
+fn team_cache_warm_allowed(team: &Value, lane_id: Option<&str>) -> bool {
+    if team["state"] != "active" || tiller_teams::budget_exhausted(&team["budget"]) {
+        return false;
+    }
+    let Some(id) = lane_id else {
+        let provider = team["manager"]["model"]["provider"]
+            .as_str()
+            .or_else(|| team["managerModel"]["provider"].as_str())
+            .unwrap_or("");
+        return !tiller_teams::provider_budget_exhausted(team, provider);
+    };
+    team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|lane| lane["id"] == id)
+        .is_some_and(|lane| {
+            !tiller_teams::budget_exhausted(&lane["budget"])
+                && matches!(lane["state"].as_str(), Some("idle" | "queued" | "running"))
+                && !tiller_teams::provider_budget_exhausted(
+                    team,
+                    tiller_teams::lane_provider(lane).unwrap_or(""),
+                )
+        })
+}
+
+fn team_compaction_allowed(team: &Value, lane_id: Option<&str>, provider: &str) -> bool {
+    if !matches!(
+        team["state"].as_str(),
+        Some("active" | "planning" | "awaiting_approval")
+    ) || tiller_teams::budget_exhausted(&team["budget"])
+        || tiller_teams::provider_budget_exhausted(team, provider)
+    {
+        return false;
+    }
+    let Some(id) = lane_id else { return true };
+    team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|lane| lane["id"] == id)
+        .is_some_and(|lane| {
+            !tiller_teams::budget_exhausted(&lane["budget"])
+                && matches!(lane["state"].as_str(), Some("idle" | "queued" | "running"))
+        })
+}
+
+#[cfg(test)]
+mod usage_entry_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_pi_usage_records() {
+        let usage = json!({"input":4,"output":3,"cacheRead":2,"cacheWrite":1});
+        assert_eq!(
+            recorded_usage(&json!({"type":"message","message":{"role":"assistant","usage":usage}})),
+            Some(10)
+        );
+        assert_eq!(
+            recorded_usage(&json!({"type":"compaction","usage":usage})),
+            Some(10)
+        );
+        assert_eq!(
+            recorded_usage(&json!({"type":"usage","kind":"cache_warm","usage":usage})),
+            Some(10)
+        );
+        assert_eq!(
+            recorded_usage(&json!({"type":"message","message":{"role":"user","usage":usage}})),
+            None
+        );
+        assert_eq!(
+            recorded_usage(&json!({"type":"usage","kind":"other","usage":usage})),
+            None
+        );
+        assert_eq!(recorded_usage(&json!({"type":"compaction"})), None);
+        assert_eq!(
+            recorded_provider(
+                &json!({"type":"message","message":{"role":"assistant","provider":"openai-codex"}})
+            )
+            .as_deref(),
+            Some("openai-codex")
+        );
+        assert_eq!(
+            recorded_provider(
+                &json!({"type":"usage","kind":"cache_warm","provider":"claude-code-cli"})
+            )
+            .as_deref(),
+            Some("claude-code-cli")
+        );
+        assert_eq!(
+            recorded_provider(&json!({"type":"compaction","provider":"openai-codex"})),
+            None
+        );
+        assert_eq!(
+            recorded_provider(&json!({"type":"compaction","tillerProvider":"openai-codex"}))
+                .as_deref(),
+            Some("openai-codex")
+        );
+    }
+
+    #[test]
+    fn cache_warming_obeys_team_and_lane_holds_and_limits() {
+        let mut team = json!({"state":"active","budget":{"used":5,"limit":10},"lanes":[{"id":"l","state":"idle","budget":{"used":4,"limit":10}}]});
+        assert!(team_cache_warm_allowed(&team, None));
+        assert!(team_cache_warm_allowed(&team, Some("l")));
+        assert!(!team_cache_warm_allowed(&team, Some("missing")));
+        team["lanes"][0]["budget"]["used"] = json!(10);
+        assert!(!team_cache_warm_allowed(&team, Some("l")));
+        assert!(team_cache_warm_allowed(&team, None));
+        team["budget"]["used"] = json!(10);
+        assert!(!team_cache_warm_allowed(&team, None));
+        team["budget"]["limit"] = json!(0);
+        team["lanes"][0]["state"] = json!("paused");
+        assert!(!team_cache_warm_allowed(&team, Some("l")));
+        team["state"] = json!("paused");
+        assert!(!team_cache_warm_allowed(&team, None));
+    }
+
+    #[test]
+    fn gpt_cap_only_blocks_warming_for_gpt_sessions() {
+        let mut team = json!({"state":"active","limits":{"dailyGptTokens":100},"manager":{"model":{"provider":"openai-codex"}},
+            "budget":{"used":300,"limit":0,"providerUsage":{"providers":{"openai-codex":100}}},
+            "lanes":[{"id":"l","state":"idle","budget":{"used":0,"limit":0},"session":{"model":{"provider":"claude-code-cli"}}}]});
+        assert!(!team_cache_warm_allowed(&team, None));
+        assert!(team_cache_warm_allowed(&team, Some("l")));
+        team["lanes"][0]["session"]["model"]["provider"] = json!("openai-codex");
+        assert!(!team_cache_warm_allowed(&team, Some("l")));
+    }
+
+    #[test]
+    fn compaction_checks_the_resolved_provider_and_the_lane_budget() {
+        let mut team = json!({"state":"active","limits":{"dailyGptTokens":100},
+            "budget":{"used":300,"limit":0,"providerUsage":{"providers":{"openai-codex":100}}},
+            "lanes":[{"id":"l","state":"running","budget":{"used":3,"limit":10}}]});
+        assert!(!team_compaction_allowed(&team, Some("l"), "openai-codex"));
+        assert!(team_compaction_allowed(&team, Some("l"), "claude-code-cli"));
+        team["lanes"][0]["budget"]["used"] = json!(10);
+        assert!(!team_compaction_allowed(
+            &team,
+            Some("l"),
+            "claude-code-cli"
+        ));
+        team["state"] = json!("planning");
+        assert!(team_compaction_allowed(&team, None, "claude-code-cli"));
+        assert!(!team_compaction_allowed(&team, None, "openai-codex"));
+    }
+}
+
 fn failure(e: Error) -> (StatusCode, Json<Value>) {
     let (code, message) = match e {
         Error::Invalid(m) => (StatusCode::BAD_REQUEST, m),
@@ -1082,6 +1258,39 @@ struct Binding {
     project: String,
     team: String,
     lane: Option<String>,
+}
+
+/// Resolve the project whose connector policy governs a managed team session.
+/// A worktree's synthetic project identifies its filesystem, not its policy owner.
+pub(super) fn connector_project(app: &App, session: &str) -> Result<Option<String>, String> {
+    let registry = app.engine.native_registry();
+    let directory = registry.directory(session).map_err(|e| e.to_string())?;
+    let binding: Binding = match fs::File::open(directory.join("team-binding.json")) {
+        Ok(file) => serde_json::from_reader(file).map_err(|_| "Invalid team binding")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Could not read team binding".into()),
+    };
+    let Some(lane) = binding.lane.as_deref() else {
+        if binding.team != session {
+            return Err("Invalid team manager binding".into());
+        }
+        return Ok(Some(binding.project));
+    };
+    let store =
+        Store::open(&app.runtime.join("teams")).map_err(|_| "Could not read team settings")?;
+    let team = store
+        .team(&binding.project, &binding.team)
+        .map_err(|_| "Could not read team settings")?;
+    let lane = team["lanes"]
+        .as_array()
+        .and_then(|lanes| lanes.iter().find(|item| item["id"] == lane))
+        .ok_or("The team lane is no longer available")?;
+    Ok(Some(
+        lane["projectId"]
+            .as_str()
+            .unwrap_or(&binding.project)
+            .to_owned(),
+    ))
 }
 
 /// The engine's name for a team model's provider: the two subscriptions by family, every other provider by Pi's own id.
@@ -2222,9 +2431,14 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             Some(owner) => request_model_reload(&registry, team, &owner)?,
         }
     }
+    let manager_provider = t["manager"]["model"]["provider"]
+        .as_str()
+        .or_else(|| t["managerModel"]["provider"].as_str())
+        .unwrap_or("");
     if !changing_manager
         && t["state"] == "active"
-        && t["budget"]["used"].as_u64() < t["budget"]["limit"].as_u64()
+        && !tiller_teams::budget_exhausted(&t["budget"])
+        && !tiller_teams::provider_budget_exhausted(t, manager_provider)
     {
         let registry = app.engine.native_registry();
         let dir = registry
@@ -2667,6 +2881,16 @@ fn team_git_review(mode: &str, command_rule: &str) -> Result<bool, String> {
     }
 }
 
+// MCP servers do not declare which team action a tool performs. Require the
+// human decision for every call and conservatively reject it if any applicable
+// action is prohibited or the policy is missing or invalid.
+fn team_mcp_permitted(rules: &Value) -> bool {
+    rules["live"] == "ask"
+        && ["cmd", "pr", "merge", "msg", "product", "ticket"]
+            .iter()
+            .all(|key| matches!(rules[*key].as_str(), Some("manager" | "ask")))
+}
+
 pub(super) async fn effect(
     app: &App,
     session: &str,
@@ -2695,6 +2919,7 @@ pub(super) async fn effect(
     if !allowed.iter().any(|s| s == tool)
         && !(matches!(tool, "script_list" | "script_run")
             && allowed.iter().any(|s| s == "team_status"))
+        && !(tool.starts_with("mcp__") && allowed.iter().any(|s| s == "team_status"))
     {
         return Err("Tool is disabled for this team session".into());
     }
@@ -2733,6 +2958,15 @@ pub(super) async fn effect(
             })
         {
             return Err("The team assignment is paused or stale".into());
+        }
+        if tool.starts_with("mcp__") {
+            if lane["mode"] == "plan_first" || !team_mcp_permitted(&team["rules"]) {
+                return Err(
+                    "This team does not permit connector actions in its current mode or policy."
+                        .into(),
+                );
+            }
+            return Ok(Some(json!({"allowed":true})));
         }
         if tool == "script_run" {
             if binding.environment.as_deref() == Some("docker")
@@ -2876,6 +3110,15 @@ pub(super) async fn effect(
                     "auto_edits":approved || (matches!(lane["mode"].as_str(),Some("allow_all"|"allow_edits")) && team["rules"]["routine"]=="manager")}),
             ));
         }
+    }
+    if manager && tool.starts_with("mcp__") {
+        if team["state"] != "active" || !team_mcp_permitted(&team["rules"]) {
+            return Err(
+                "This team does not permit connector actions in its current state or policy."
+                    .into(),
+            );
+        }
+        return Ok(Some(json!({"allowed":true})));
     }
     if manager && tool == "script_run" {
         if team["state"] != "active"
@@ -3224,6 +3467,8 @@ pub(super) async fn native(
             | "team_finish"
             | "team_boundary"
             | "team_request"
+            | "team_cache_warm"
+            | "team_compaction_gate"
             | "team_reply"
             | "team_stream"
             | "team_plan_settled"
@@ -3236,6 +3481,18 @@ pub(super) async fn native(
         }
     }
     match operation {
+        "team_compaction_gate" => {
+            let provider = args["provider"]
+                .as_str()
+                .filter(|provider| !provider.is_empty() && provider.len() <= 200)
+                .ok_or("Pi did not report the compaction provider")?;
+            Ok(
+                json!({"allowed": operations::held(app).is_none() && team_compaction_allowed(&team, binding.lane.as_deref(), provider)}),
+            )
+        }
+        "team_cache_warm" => Ok(
+            json!({"allowed": operations::held(app).is_none() && team_cache_warm_allowed(&team, binding.lane.as_deref())}),
+        ),
         "team_contact" if binding.lane.is_none() => {
             team_links::send(
                 app,
@@ -3531,20 +3788,12 @@ pub(super) async fn native(
         }
         "team_usage" => {
             let history = reg.entries(session).map_err(|e| e.to_string())?;
-            let Some(turn) = history
-                .iter()
-                .find(|v| v["id"] == entry && v["message"]["role"] == "assistant")
-            else {
+            let Some(turn) = history.iter().find(|v| v["id"] == entry) else {
                 return Ok(Value::Null);
             };
-            let usage = &turn["message"]["usage"];
-            if !usage.is_object() {
+            let Some(tokens) = recorded_usage(turn) else {
                 return Ok(Value::Null);
-            }
-            let tokens = ["input", "output", "cacheRead", "cacheWrite"]
-                .into_iter()
-                .map(|k| usage[k].as_u64().unwrap_or(0))
-                .fold(0_u64, u64::saturating_add);
+            };
             let ms = turn["timestamp"]
                 .as_str()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
@@ -3583,6 +3832,7 @@ pub(super) async fn native(
                         entry_id: entry.into(),
                         tokens,
                         estimated: false,
+                        provider: recorded_provider(turn),
                     },
                     ms,
                 )
@@ -3724,10 +3974,32 @@ pub(super) async fn native(
                     json!({"allowed":false,"reason":"Pi's selected model differs from the team session. Reopen the session with its assigned model."}),
                 );
             }
+            if tiller_teams::provider_budget_exhausted(&team, &actual.provider) {
+                if let Some(lane_id) = binding.lane.as_deref()
+                    && let Some(claim) = active_delivery
+                        .and_then(|d| d["details"]["key"].as_str())
+                        .and_then(|key| key.strip_prefix("peer:"))
+                {
+                    record(
+                        app,
+                        &binding.project,
+                        &binding.team,
+                        &format!("gpt-budget-interrupted-{claim}"),
+                        tiller_teams::RuntimeEvent::GptBudgetInterrupted {
+                            lane_id: lane_id.into(),
+                            session_id: session.into(),
+                            claim: claim.into(),
+                        },
+                    )?;
+                }
+                return Ok(
+                    json!({"allowed":false,"reason":"The team’s ChatGPT daily limit was reached. Raise it in Team settings or wait for the next budget day."}),
+                );
+            }
             if let Some(reason) = operations::held(app) {
                 return Ok(json!({"allowed":false,"reason":reason}));
             }
-            let full = team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64();
+            let full = tiller_teams::budget_exhausted(&team["budget"]);
             let Some(id) = binding.lane.as_deref() else {
                 let allowed =
                     !full && !matches!(team["state"].as_str(), Some("paused" | "stopped"));
@@ -3741,7 +4013,7 @@ pub(super) async fn native(
                 .iter()
                 .find(|l| l["id"] == id)
                 .ok_or("Lane removed")?;
-            if full || lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64() {
+            if full || tiller_teams::budget_exhausted(&lane["budget"]) {
                 return Ok(json!({"allowed":false,"reason":"The daily token budget was reached"}));
             }
             let key = active_delivery.and_then(|d| d["details"]["key"].as_str());
@@ -3821,9 +4093,31 @@ pub(super) async fn native(
             {
                 return Ok(json!({"continue":false}));
             }
-            let limit_reached = lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64()
-                || team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64();
+            let limit_reached = tiller_teams::budget_exhausted(&lane["budget"])
+                || tiller_teams::budget_exhausted(&team["budget"])
+                || tiller_teams::provider_budget_exhausted(
+                    &team,
+                    tiller_teams::lane_provider(lane).unwrap_or(""),
+                );
             let handover = task["handoverRequested"] == true || lane["stopRequested"] == "handover";
+            if tiller_teams::provider_budget_exhausted(
+                &team,
+                tiller_teams::lane_provider(lane).unwrap_or(""),
+            ) && let (Some(lane_id), Some(claim)) =
+                (binding.lane.as_deref(), task["claim"].as_str())
+            {
+                record(
+                    app,
+                    &binding.project,
+                    &binding.team,
+                    &format!("gpt-budget-interrupted-{claim}"),
+                    tiller_teams::RuntimeEvent::GptBudgetInterrupted {
+                        lane_id: lane_id.into(),
+                        session_id: session.into(),
+                        claim: claim.into(),
+                    },
+                )?;
+            }
             Ok(
                 json!({"continue":!limit_reached && team["state"]=="active" && lane["state"]=="running" && !handover,
                 "handover":handover && !limit_reached && task["report"]["outcome"]!="handover","key":key,"taskId":task["id"]}),
@@ -4669,6 +4963,25 @@ mod model_reload_tests {
 #[cfg(test)]
 mod outbound_policy_tests {
     use super::*;
+
+    #[test]
+    fn unclassified_mcp_calls_obey_each_applicable_team_rule() {
+        let original = json!({"live":"ask","cmd":"manager","pr":"manager","merge":"ask","msg":"ask","product":"ask","ticket":"ask"});
+        assert!(team_mcp_permitted(&original));
+        for rule in ["cmd", "pr", "merge", "msg", "product", "ticket", "live"] {
+            let mut rules = original.clone();
+            rules[rule] = json!("never");
+            assert!(!team_mcp_permitted(&rules), "{rule} must not be bypassed");
+            rules.as_object_mut().unwrap().remove(rule);
+            assert!(
+                !team_mcp_permitted(&rules),
+                "missing {rule} must fail closed"
+            );
+        }
+        let mut rules = original;
+        rules["live"] = json!("manager");
+        assert!(!team_mcp_permitted(&rules));
+    }
 
     #[test]
     fn every_connector_write_requires_both_live_approval_and_its_action_rule() {

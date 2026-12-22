@@ -41,8 +41,11 @@ pub fn fixture_completion(
     };
     let first = json!({"id":"fixture","object":"chat.completion.chunk","created":1,
         "model":"fixture-chat","choices":[{"index":0,"delta":delta,"finish_reason":null}]});
-    let done = json!({"id":"fixture","object":"chat.completion.chunk","created":1,
+    let mut done = json!({"id":"fixture","object":"chat.completion.chunk","created":1,
         "model":"fixture-chat","choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+    if std::env::var_os("TILLER_VERIFY_TEAM_GPT_BUDGET").is_some() {
+        done["usage"] = json!({"prompt_tokens":10,"completion_tokens":1,"total_tokens":11});
+    }
     (
         [("content-type", "text/event-stream")],
         format!("data: {first}\n\ndata: {done}\n\ndata: [DONE]\n\n"),

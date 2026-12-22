@@ -48,6 +48,12 @@ test('managed terminal and desktop tool-call policy rereads the private allowlis
   assert.equal(gate({toolName:'write'}).block,true);
   await writeFile(path,JSON.stringify(['team_status','read']));
   await writeFile(join(dir,'team-binding.json'),'{}');
+  const previousMcp = process.env.TILLER_ALLOW_MCP;
+  delete process.env.TILLER_ALLOW_MCP;
+  assert.equal(gate({toolName:'mcp__fixture__look'}).block,true);
+  process.env.TILLER_ALLOW_MCP='1';
+  assert.equal(gate({toolName:'mcp__fixture__look'}),undefined);
+  if(previousMcp===undefined) delete process.env.TILLER_ALLOW_MCP; else process.env.TILLER_ALLOW_MCP=previousMcp;
   const scripts=[{role:'system',toolsAdded:[{name:'script_list'},{name:'script_run'},{name:'bash'}]}];
   assert.deepEqual(lifecycle.get('context_with_system')({messages:scripts}).messages[0].toolsAdded,
     [{name:'script_list'},{name:'script_run'}]);
@@ -130,4 +136,21 @@ test('an assignment requires edit approval even in a direct-edit owner',async t=
   assert.equal(await readFile(join(project,'index.html'),'utf8'),'newer bytes');
   assert.deepEqual(entries.at(-1).data,{tool:'write',call:'next-write',decision:changed.decision,reason:'changed',path:'index.html'});
 
+});
+
+test('a missing authorization service blocks the call without recording a user denial', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tiller-auth-unavailable-'));
+  const dir = join(root, 'session');
+  const key = Symbol.for('tiller.native.owner');
+  const previous = globalThis[key];
+  globalThis[key] = {dir, epoch:'fixture'};
+  t.after(async () => { if (previous) globalThis[key] = previous; else delete globalThis[key]; await rm(root, {recursive:true, force:true}); });
+  const {default:install} = await import('../crates/providers/assets/native-owner.mjs');
+  const hooks = [], entries = [];
+  install({registerCommand(){}, registerTool(){}, appendEntry(type,data){entries.push({type,data});}, on(name,handler){if(name==='tool_call') hooks.push(handler);}});
+  const result = await hooks.at(-1)({toolName:'bash',toolCallId:'fixture',input:{command:'true'}},
+    {sessionManager:{getSessionId:()=>'fixture',getLeafId:()=>'entry'}});
+  assert.equal(result.block, true);
+  assert.match(result.reason, /Retry when the Tiller service is available/);
+  assert.equal(entries.at(-1).type, 'tiller.authorization-unavailable');
 });

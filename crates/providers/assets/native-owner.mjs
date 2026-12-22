@@ -73,6 +73,7 @@ export default function nativeOwner(pi) {
     catch(error){if(error.code==='ENOENT')return undefined;throw error;}
   };
   const profileAllows=(names,tool)=>Array.isArray(names)&&(names.includes(tool)
+    || (typeof tool==='string' && tool.startsWith('mcp__') && process.env.TILLER_ALLOW_MCP==='1' && names.includes('team_status') && existsSync(join(lease.dir,'team-binding.json')))
     || (['script_list','script_run'].includes(tool)&&names.includes('team_status')&&existsSync(join(lease.dir,'team-binding.json'))));
   // Pi replays tool declarations from the transcript, including older turns.
   // Filter every request with the same profile used for dispatch.
@@ -121,7 +122,7 @@ export default function nativeOwner(pi) {
   mkdirSync(approvals,{recursive:true,mode:0o700});
   async function askApproval(payload,ctx){
     // Give people time to inspect a script request; it remains bound to this exact call.
-    payload.expires_ms=payload.requested_ms+(payload.tool==='script_run'?600000:120000);
+    payload.expires_ms=payload.requested_ms+600000;
     const bytes=JSON.stringify(payload);
     if(Buffer.byteLength(bytes)>512*1024)throw Error('This request is too large to review.');
     const pending=join(approvals,payload.id+'.pending.json');
@@ -216,8 +217,9 @@ export default function nativeOwner(pi) {
         if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName)&&authorization.command_roots?.length)
           commandRoots.set(event.toolCallId,authorization.command_roots);
       }catch(error){
-        pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId});
-        return {block:true,reason:'Could not authorize '+event.toolName+': '+error.message};
+        pi.appendEntry(error.tillerTransport ? 'tiller.authorization-unavailable' : 'tiller.permission-denied',
+          {tool:event.toolName,call:event.toolCallId});
+        return {block:true,reason:'Could not authorize '+event.toolName+': '+error.message+(error.tillerTransport?' Retry when the Tiller service is available.':'')};
       }
     }
     if(commandReview){

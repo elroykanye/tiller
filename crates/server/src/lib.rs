@@ -118,6 +118,9 @@ struct App {
     native_wakes: Mutex<HashSet<String>>,
     native_wake_processes: Mutex<HashSet<String>>,
     model_catalog: Mutex<Option<(std::time::Instant, Value)>>,
+    pi_settings_update: Mutex<()>,
+    pi_runtime_update: Mutex<()>,
+    harness_settings_update: Mutex<()>,
     provider_keys: provider_keys::State,
     title_tries: SyncMutex<HashMap<String, u8>>,
     left_out_told: SyncMutex<HashMap<String, std::collections::BTreeMap<String, String>>>,
@@ -603,6 +606,61 @@ async fn set_pi_settings(
     Json(settings): Json<tiller_providers::PiSettings>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let _guard = app.pi_settings_update.lock().await;
+    save_validated_pi_settings(&app, settings).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PiSettingsPatch {
+    base: tiller_providers::PiSettings,
+    changes: Value,
+}
+
+// Compare only fields the user actually edited. A different window may have
+// saved unrelated settings since this page was opened.
+fn merge_pi_settings(base: &Value, current: &mut Value, changes: &Value) -> Result<(), String> {
+    let changes = changes
+        .as_object()
+        .ok_or("Settings changes must be an object.")?;
+    let target = current.as_object_mut().ok_or("Invalid Pi settings.")?;
+    for (key, change) in changes {
+        let before = base.get(key).ok_or("Unknown Pi setting.")?;
+        let now = target.get_mut(key).ok_or("Unknown Pi setting.")?;
+        if change.is_object() && now.is_object() {
+            merge_pi_settings(before, now, change)?;
+        } else {
+            if before != now && change != now {
+                return Err(format!(
+                    "{key} changed in another window. Review the current value before saving."
+                ));
+            }
+            *now = change.clone();
+        }
+    }
+    Ok(())
+}
+
+async fn patch_pi_settings(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(patch): Json<PiSettingsPatch>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let _guard = app.pi_settings_update.lock().await;
+    let base = json!(patch.base);
+    let mut current = json!(app.engine.settings());
+    merge_pi_settings(&base, &mut current, &patch.changes)
+        .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+    let settings = serde_json::from_value(current)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Pi settings changes."))?;
+    save_validated_pi_settings(&app, settings).await
+}
+
+async fn save_validated_pi_settings(
+    app: &App,
+    settings: tiller_providers::PiSettings,
+) -> ResultJson {
     let previous = app.engine.settings();
     let default = |settings: &tiller_providers::PiSettings| tiller_providers::PiModelProfile {
         gpt_model: settings.gpt_model.clone(),
@@ -664,6 +722,62 @@ async fn set_pi_settings(
     Ok(Json(json!({"settings":settings})))
 }
 
+#[cfg(test)]
+mod pi_settings_patch_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn separate_edits_survive_concurrent_saves_and_conflicting_edits_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let base = app.engine.settings();
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "tiller://app".parse().unwrap());
+        let change = |field: &str| PiSettingsPatch {
+            base: base.clone(),
+            changes: json!({(field):false}),
+        };
+        let (a, b) = tokio::join!(
+            patch_pi_settings(
+                State(app.clone()),
+                headers.clone(),
+                Json(change("extensions"))
+            ),
+            patch_pi_settings(State(app.clone()), headers.clone(), Json(change("skills"))),
+        );
+        assert!(a.is_ok() && b.is_ok());
+        assert!(!app.engine.settings().extensions && !app.engine.settings().skills);
+        let conflicting = PiSettingsPatch {
+            base,
+            changes: json!({"extensions":true}),
+        };
+        let err = patch_pi_settings(State(app.clone()), headers, Json(conflicting))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert!(!app.engine.settings().extensions);
+    }
+
+    #[test]
+    fn nested_model_changes_preserve_unrelated_values_and_reject_unknown_fields() {
+        let base = json!({"profiles":{"chat":{"thinking":"low","gpt_model":null},"build":{"thinking":"high"}},"skills":true});
+        let mut current = base.clone();
+        current["skills"] = json!(false);
+        current["profiles"]["build"]["thinking"] = json!("medium");
+        merge_pi_settings(
+            &base,
+            &mut current,
+            &json!({"profiles":{"chat":{"thinking":"high"}}}),
+        )
+        .unwrap();
+        assert_eq!(current["profiles"]["chat"]["thinking"], "high");
+        assert_eq!(current["profiles"]["build"]["thinking"], "medium");
+        assert_eq!(current["skills"], false);
+        assert!(merge_pi_settings(&base, &mut current, &json!({"madeUp":true})).is_err());
+    }
+}
+
 async fn get_harness_settings(State(app): State<Arc<App>>) -> Json<Value> {
     Json(
         json!({"settings":app.engine.harness_settings(),"defaults":tiller_providers::HarnessSettings::default()}),
@@ -676,6 +790,36 @@ async fn set_harness_settings(
     Json(settings): Json<tiller_providers::HarnessSettings>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let _guard = app.harness_settings_update.lock().await;
+    save_validated_harness_settings(&app, settings).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HarnessSettingsPatch {
+    base: tiller_providers::HarnessSettings,
+    changes: Value,
+}
+
+async fn patch_harness_settings(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(patch): Json<HarnessSettingsPatch>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let _guard = app.harness_settings_update.lock().await;
+    let mut current = json!(app.engine.harness_settings());
+    merge_pi_settings(&json!(patch.base), &mut current, &patch.changes)
+        .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+    let settings = serde_json::from_value(current)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid harness settings changes."))?;
+    save_validated_harness_settings(&app, settings).await
+}
+
+async fn save_validated_harness_settings(
+    app: &App,
+    settings: tiller_providers::HarnessSettings,
+) -> ResultJson {
     settings
         .validate()
         .map_err(|problem| error(StatusCode::BAD_REQUEST, problem))?;
@@ -710,6 +854,106 @@ async fn set_harness_settings(
             )
         })?;
     Ok(Json(json!({"settings":settings})))
+}
+
+#[cfg(test)]
+mod harness_settings_patch_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn concurrent_harness_edits_merge_and_same_field_conflicts() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let base = app.engine.harness_settings();
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "tiller://app".parse().unwrap());
+        let a = HarnessSettingsPatch {
+            base: base.clone(),
+            changes: json!({"system_prompt":"Custom instructions"}),
+        };
+        let b = HarnessSettingsPatch {
+            base: base.clone(),
+            changes: json!({"question_limit":12}),
+        };
+        let (a, b) = tokio::join!(
+            patch_harness_settings(State(app.clone()), headers.clone(), Json(a)),
+            patch_harness_settings(State(app.clone()), headers.clone(), Json(b))
+        );
+        assert!(a.is_ok() && b.is_ok());
+        assert_eq!(
+            app.engine.harness_settings().system_prompt,
+            "Custom instructions"
+        );
+        assert_eq!(app.engine.harness_settings().question_limit, 12);
+        let stale = HarnessSettingsPatch {
+            base,
+            changes: json!({"system_prompt":"Different instructions"}),
+        };
+        assert_eq!(
+            patch_harness_settings(State(app.clone()), headers, Json(stale))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            app.engine.harness_settings().system_prompt,
+            "Custom instructions"
+        );
+    }
+
+    #[tokio::test]
+    async fn valid_long_instructions_can_be_saved_through_both_http_routes() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let mut settings = tiller_providers::HarnessSettings::default();
+        settings.system_prompt = "a".repeat(12_000);
+        settings.manager_prompt = "b".repeat(12_000);
+        settings.lane_prompt = "c".repeat(12_000);
+        settings.reviewer_prompt = "d".repeat(12_000);
+        settings.router_prompt = "e".repeat(12_000);
+        settings.handoff_prompt = "f".repeat(12_000);
+        settings.run_guidance = "g".repeat(12_000);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server =
+            tokio::spawn(async move { axum::serve(listener, runner.router()).await.unwrap() });
+        async fn post(addr: std::net::SocketAddr, path: &str, body: Value) -> u16 {
+            let bytes = serde_json::to_vec(&body).unwrap();
+            assert!(bytes.len() > 16 * 1024);
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: tiller://app\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&bytes).await.unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).await.unwrap();
+            String::from_utf8_lossy(&response)
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap()
+        }
+        assert_eq!(
+            post(addr, "/api/settings/harness", json!(&settings)).await,
+            200
+        );
+        assert_eq!(
+            post(
+                addr,
+                "/api/settings/harness/patch",
+                json!({"base":&settings,"changes":{"question_limit":12}})
+            )
+            .await,
+            200
+        );
+        server.abort();
+    }
 }
 
 /// Build a read-only view of a chat from Pi's current branch without copying its content into Tiller state.
@@ -2888,6 +3132,19 @@ fn launch_chat(
         };
         let mcp = if delegated {
             Ok(None)
+        } else if native {
+            match teams::connector_project(&app, &session) {
+                Ok(team_project) => {
+                    connectors::operation(
+                        &app,
+                        team_project.as_deref().or(project.as_deref()),
+                        &job_id,
+                        "chat",
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            }
         } else {
             connectors::operation(&app, project.as_deref(), &job_id, "chat").await
         };
@@ -8213,6 +8470,9 @@ impl Runner {
             native_wakes: Default::default(),
             native_wake_processes: Default::default(),
             model_catalog: Default::default(),
+            pi_settings_update: Mutex::new(()),
+            pi_runtime_update: Mutex::new(()),
+            harness_settings_update: Mutex::new(()),
             title_tries: Default::default(),
             left_out_told: Default::default(),
             provider_keys: Default::default(),
@@ -8372,6 +8632,10 @@ impl Runner {
                     get(pi_runtime::get_options).post(pi_runtime::set_options),
                 )
                 .route(
+                    "/api/settings/pi/runtime/patch",
+                    post(pi_runtime::patch_options),
+                )
+                .route(
                     "/api/projects/{id}/pi/resources",
                     get(pi_runtime::inventory),
                 )
@@ -8420,7 +8684,13 @@ impl Runner {
             .route("/api/state", get(state))
             .route(
                 "/api/settings/harness",
-                get(get_harness_settings).post(set_harness_settings),
+                get(get_harness_settings)
+                    .post(set_harness_settings)
+                    .layer(DefaultBodyLimit::max(1024 * 1024)),
+            )
+            .route(
+                "/api/settings/harness/patch",
+                post(patch_harness_settings).layer(DefaultBodyLimit::max(1024 * 1024)),
             )
             .route("/api/settings/pi/models", get(get_pi_models))
             .route(
@@ -8441,6 +8711,7 @@ impl Runner {
                 "/api/settings/pi",
                 get(get_pi_settings).post(set_pi_settings),
             )
+            .route("/api/settings/pi/patch", post(patch_pi_settings))
             .route("/api/workspace/changes", post(workspace_sync::feed))
             .route("/api/chats", post(create_chat))
             .route(

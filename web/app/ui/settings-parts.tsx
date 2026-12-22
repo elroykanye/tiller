@@ -51,17 +51,17 @@ export function Choice({ label, value, onChange, data, placeholder, disabled }: 
   );
 }
 
-export function Text({ label, value, onChange, placeholder, disabled, type, maxLength, autoFocus }: {
-  label: string; value: string; onChange: (value: string) => void; placeholder?: string; disabled?: boolean; type?: string; maxLength?: number;
+export function Text({ label, value, onChange, placeholder, disabled, readOnly, type, maxLength, autoFocus }: {
+  label: string; value: string; onChange: (value: string) => void; placeholder?: string; disabled?: boolean; readOnly?: boolean; type?: string; maxLength?: number;
   /** For a field that a button just opened in its place. */ autoFocus?: boolean;
 }) {
-  return <TextInput aria-label={label} value={value} placeholder={placeholder} disabled={disabled} type={type} maxLength={maxLength} autoFocus={autoFocus} onChange={(event) => onChange(event.currentTarget.value)} />;
+  return <TextInput aria-label={label} value={value} placeholder={placeholder} disabled={disabled} readOnly={readOnly} type={type} maxLength={maxLength} autoFocus={autoFocus} onChange={(event) => onChange(event.currentTarget.value)} />;
 }
 
-export function LongText({ label, value, onChange, placeholder, disabled, maxLength }: {
-  label: string; value: string; onChange: (value: string) => void; placeholder?: string; disabled?: boolean; maxLength?: number;
+export function LongText({ label, value, onChange, placeholder, disabled, readOnly, maxLength }: {
+  label: string; value: string; onChange: (value: string) => void; placeholder?: string; disabled?: boolean; readOnly?: boolean; maxLength?: number;
 }) {
-  return <Textarea aria-label={label} value={value} placeholder={placeholder} disabled={disabled} maxLength={maxLength} autosize data-autosize="true" minRows={3} maxRows={14} onChange={(event) => onChange(event.currentTarget.value)} />;
+  return <Textarea aria-label={label} value={value} placeholder={placeholder} disabled={disabled} readOnly={readOnly} maxLength={maxLength} autosize data-autosize="true" minRows={3} maxRows={14} onChange={(event) => onChange(event.currentTarget.value)} />;
 }
 
 /** A destructive action in the prototype's danger tone (.btn.danger: red text on the normal button), so it never

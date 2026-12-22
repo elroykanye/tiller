@@ -418,21 +418,21 @@ fn choose_backup(responder: RequestAsyncResponder, handle: tokio::runtime::Handl
             ));
             return;
         };
+        let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned());
         let routes = routes.clone();
         let read = handle.spawn_blocking(move || read_backup(&path));
         let worker = handle.spawn(async move {
-            let Ok(Ok(bytes)) = read.await else {
-                return response(
-                    StatusCode::BAD_REQUEST,
-                    "application/json",
-                    br#"{"error":"Choose a readable workspace backup of at most 12 MiB."}"#
-                        .to_vec(),
-                );
+            let bytes = match read.await {
+                Ok(Ok(bytes)) => bytes,
+                outcome => {
+                    let detail = match outcome { Ok(Err(error)) => error.to_string(), Err(error) => format!("File reader failed: {error}"), Ok(Ok(_)) => unreachable!() };
+                    return response(StatusCode::BAD_REQUEST, "application/json", serde_json::to_vec(&serde_json::json!({"error":format!("Could not read the selected backup: {detail}")})).unwrap());
+                }
             };
             let request = Request::post(format!("{ORIGIN}/api/workspace/backup/preview"))
                 .body(bytes)
                 .expect("valid workspace backup request");
-            dispatch(request, routes).await
+            name_backup_preview(dispatch(request, routes).await, file_name.as_deref())
         });
         gtk::glib::MainContext::default().spawn_local(async move {
             let reply = worker.await.unwrap_or_else(|_| {
@@ -442,6 +442,25 @@ fn choose_backup(responder: RequestAsyncResponder, handle: tokio::runtime::Handl
         });
     });
     dialog.show();
+}
+
+fn name_backup_preview(reply: Response<Vec<u8>>, file_name: Option<&str>) -> Response<Vec<u8>> {
+    if !reply.status().is_success() || file_name.is_none() {
+        return reply;
+    }
+    let (mut parts, body) = reply.into_parts();
+    let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return Response::from_parts(parts, body);
+    };
+    let Some(object) = payload.as_object_mut() else {
+        return Response::from_parts(parts, body);
+    };
+    object.insert("fileName".into(), serde_json::json!(file_name));
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(
+        parts,
+        serde_json::to_vec(&payload).expect("JSON value serializes"),
+    )
 }
 
 fn read_backup(path: &Path) -> io::Result<Vec<u8>> {
@@ -676,6 +695,26 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn backup_preview_names_the_file_without_changing_error_responses() {
+        let preview = response(
+            StatusCode::OK,
+            "application/json",
+            br#"{"token":"review","chats":1}"#.to_vec(),
+        );
+        let named = name_backup_preview(preview, Some("fixture.json"));
+        let data: serde_json::Value = serde_json::from_slice(named.body()).unwrap();
+        assert_eq!(data["token"], "review");
+        assert_eq!(data["fileName"], "fixture.json");
+        let failure = response(
+            StatusCode::BAD_REQUEST,
+            "application/json",
+            br#"{"error":"invalid"}"#.to_vec(),
+        );
+        let unchanged = name_backup_preview(failure, Some("fixture.json"));
+        assert_eq!(unchanged.body(), br#"{"error":"invalid"}"#);
+    }
 
     #[test]
     fn the_app_is_served_from_its_one_page() {

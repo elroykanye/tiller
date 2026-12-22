@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use tiller_providers::{PackageAction, ProjectTrust, RuntimeOptions};
 
@@ -24,6 +24,11 @@ pub(super) async fn set_options(
     Json(value): Json<RuntimeOptions>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let _guard = app.pi_runtime_update.lock().await;
+    save_options(&app, value)
+}
+
+fn save_options(app: &App, value: RuntimeOptions) -> ResultJson {
     if !app.engine.has_native_runtime() {
         return Err(error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -42,6 +47,237 @@ pub(super) async fn set_options(
             )
         })?;
     Ok(Json(json!({"overrides":value,"supported":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RuntimePatch {
+    base: RuntimeOptions,
+    changes: Vec<RuntimeChange>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeChange {
+    path: Vec<String>,
+    // Null means remove this override and inherit Pi's default.
+    value: Value,
+}
+
+fn valid_runtime_path(path: &[String]) -> bool {
+    let p: Vec<_> = path.iter().map(String::as_str).collect();
+    match p.as_slice() {
+        ["cacheWarming" | "transport" | "httpIdleTimeoutMs" | "websocketConnectTimeoutMs"] => true,
+        [
+            "compaction",
+            "enabled" | "reserveTokens" | "keepRecentTokens",
+        ] => true,
+        [
+            "retry",
+            "enabled" | "maxRetries" | "baseDelayMs" | "maxAgentDelayMs",
+        ] => true,
+        [
+            "retry",
+            "provider",
+            "timeoutMs" | "maxRetries" | "maxRetryDelayMs",
+        ] => true,
+        ["compaction", "modelOverrides", model]
+        | [
+            "compaction",
+            "modelOverrides",
+            model,
+            "reserveTokens" | "keepRecentTokens",
+        ] => {
+            model.len() <= 200
+                && model
+                    .split_once('/')
+                    .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+                && model.bytes().all(tiller_providers::model_id_byte)
+                && !matches!(
+                    model.split('/').next(),
+                    Some("__proto__" | "constructor" | "prototype")
+                )
+        }
+        _ => false,
+    }
+}
+
+fn value_at<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
+    path.iter().try_fold(value, |value, key| value.get(key))
+}
+
+fn write_at(value: &mut Value, path: &[String], next: &Value) -> Result<(), &'static str> {
+    let (key, tail) = path.split_first().ok_or("Choose a setting.")?;
+    let object = value
+        .as_object_mut()
+        .ok_or("Invalid Pi runtime settings.")?;
+    if tail.is_empty() {
+        if next.is_null() {
+            object.remove(key);
+        } else {
+            object.insert(key.clone(), next.clone());
+        }
+    } else if !next.is_null() || object.contains_key(key) {
+        write_at(object.entry(key).or_insert_with(|| json!({})), tail, next)?;
+    }
+    Ok(())
+}
+
+fn merge_options(
+    base: &Value,
+    current: &mut Value,
+    changes: &[RuntimeChange],
+) -> Result<(), String> {
+    if changes.len() > 256 {
+        return Err("Too many Pi runtime changes.".into());
+    }
+    for (i, change) in changes.iter().enumerate() {
+        if !valid_runtime_path(&change.path)
+            || changes[..i].iter().any(|other| {
+                change.path.starts_with(&other.path) || other.path.starts_with(&change.path)
+            })
+        {
+            return Err("Invalid or overlapping Pi runtime settings.".into());
+        }
+        let before = value_at(base, &change.path);
+        let now = value_at(current, &change.path);
+        let desired = (!change.value.is_null()).then_some(&change.value);
+        if before != now && desired != now {
+            return Err(format!(
+                "{} changed in another window. Review the current value before saving.",
+                change.path.join(".")
+            ));
+        }
+        write_at(current, &change.path, &change.value).map_err(str::to_owned)?;
+    }
+    Ok(())
+}
+
+pub(super) async fn patch_options(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(input): Json<RuntimePatch>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let _guard = app.pi_runtime_update.lock().await;
+    let mut current = json!(app.engine.runtime_options());
+    merge_options(&json!(input.base), &mut current, &input.changes)
+        .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+    let options = serde_json::from_value(current)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Pi runtime changes."))?;
+    save_options(&app, options)
+}
+
+#[cfg(test)]
+mod options_patch_tests {
+    use super::*;
+
+    fn change(path: &[&str], value: Value) -> RuntimeChange {
+        RuntimeChange {
+            path: path.iter().map(|part| (*part).to_owned()).collect(),
+            value,
+        }
+    }
+
+    #[test]
+    fn preserves_other_edits_and_resets_only_the_requested_override() {
+        let base =
+            json!({"retry":{"maxRetries":4},"compaction":{"enabled":true,"reserveTokens":1000}});
+        let mut current = base.clone();
+        current["retry"]["maxRetries"] = json!(8);
+        merge_options(
+            &base,
+            &mut current,
+            &[change(&["compaction", "reserveTokens"], Value::Null)],
+        )
+        .unwrap();
+        assert_eq!(current["retry"]["maxRetries"], 8);
+        assert_eq!(current["compaction"]["enabled"], true);
+        assert!(current["compaction"].get("reserveTokens").is_none());
+        let options: RuntimeOptions = serde_json::from_value(current).unwrap();
+        assert!(options.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_conflicts_invalid_paths_and_overlapping_changes() {
+        let base = json!({"compaction":{"modelOverrides":{"openai/gpt":{"reserveTokens":1000}}}});
+        let mut changed = base.clone();
+        changed["compaction"]["modelOverrides"]["openai/gpt"]["reserveTokens"] = json!(2000);
+        assert!(
+            merge_options(
+                &base,
+                &mut changed,
+                &[change(
+                    &["compaction", "modelOverrides", "openai/gpt"],
+                    Value::Null
+                )]
+            )
+            .is_err()
+        );
+        assert!(
+            merge_options(
+                &base,
+                &mut changed,
+                &[change(&["compaction", "invalid"], json!(3))]
+            )
+            .is_err()
+        );
+        assert!(
+            merge_options(
+                &base,
+                &mut changed,
+                &[
+                    change(&["compaction", "modelOverrides", "openai/gpt"], Value::Null),
+                    change(
+                        &[
+                            "compaction",
+                            "modelOverrides",
+                            "openai/gpt",
+                            "reserveTokens"
+                        ],
+                        json!(3)
+                    ),
+                ]
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_runtime_edits_do_not_overwrite_each_other() {
+        let root = tempfile::tempdir().unwrap();
+        let sdk = root.path().join("sdk.js");
+        std::fs::write(&sdk, "").unwrap();
+        std::fs::write(root.path().join("cli.js"), "").unwrap();
+        let pi = tiller_providers::PiRuntime {
+            node: "/bin/true".into(),
+            cli: "/missing/pi".into(),
+            sdk,
+            claude_bridge: "/missing/bridge".into(),
+        };
+        let runner =
+            super::super::Runner::open_with_pi(root.path(), "tiller://app".into(), Some(pi))
+                .unwrap();
+        let app = runner.app.clone();
+        let base = app.engine.runtime_options();
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "tiller://app".parse().unwrap());
+        let first = RuntimePatch {
+            base: base.clone(),
+            changes: vec![change(&["retry", "maxRetries"], json!(4))],
+        };
+        let second = RuntimePatch {
+            base,
+            changes: vec![change(&["compaction", "reserveTokens"], json!(2000))],
+        };
+        let (a, b) = tokio::join!(
+            patch_options(State(app.clone()), headers.clone(), Json(first)),
+            patch_options(State(app.clone()), headers, Json(second))
+        );
+        assert!(a.is_ok() && b.is_ok());
+        let saved = json!(app.engine.runtime_options());
+        assert_eq!(saved["retry"]["maxRetries"], 4);
+        assert_eq!(saved["compaction"]["reserveTokens"], 2000);
+    }
 }
 
 pub(super) async fn project_root(

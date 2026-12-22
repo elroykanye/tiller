@@ -62,6 +62,12 @@ export function observeCacheWarming(CacheWarmer) {
   CacheWarmer.prototype.refresh = async function (run) {
     const receipt = {run, recorded:false};
     try {
+      const lease = globalThis[Symbol.for('tiller.native.owner')];
+      if (lease?.isTeamSession?.()) {
+        let allowed = false;
+        try { allowed = await lease.allowCacheWarm?.() === true; } catch { /* No extra provider call when the check fails. */ }
+        if (!allowed) { this.stop('Team is paused or its budget check is unavailable'); return; }
+      }
       return await activeRefresh.run(receipt, () => refresh.call(this, run));
     } finally {
       if (receipt.id && !receipt.recorded) report({refresh: 'unconfirmed', phase: receipt.phase, refresh_id: receipt.id});

@@ -49,9 +49,9 @@ impl Default for HarnessSettings {
             cross_chat: true,
             pause_assignments: false,
             project_only: false,
-            question_limit: 1,
+            question_limit: 16,
             reply_limit: 6000,
-            reply_timeout_seconds: 85,
+            reply_timeout_seconds: 300,
         }
     }
 }
@@ -77,12 +77,12 @@ impl HarnessSettings {
                 "Prompts must be valid text of at most 12,000 bytes. Role prompts and run guidance may be blank.",
             );
         }
-        if !(1..=3).contains(&self.question_limit)
+        if !(1..=32).contains(&self.question_limit)
             || !(500..=12_000).contains(&self.reply_limit)
-            || !(10..=90).contains(&self.reply_timeout_seconds)
+            || !(10..=900).contains(&self.reply_timeout_seconds)
         {
             return Err(
-                "Choose a question limit of 1–3, a reply limit of 500–12,000 characters, and a wait of 10–90 seconds.",
+                "Choose a question limit of 1–32, a reply limit of 500–12,000 characters, and a wait of 10–900 seconds.",
             );
         }
         Ok(())

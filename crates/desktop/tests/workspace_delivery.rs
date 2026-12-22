@@ -350,6 +350,14 @@ fn team_lane_runs_approved_script_connector_through_real_pi() {
 }
 
 #[test]
+fn worktree_lane_respects_owning_project_script_restriction() {
+    run_managed_chat_fixture(
+        "worktree_lane_respects_owning_project_script_restriction",
+        ManagedFixture::TeamScript,
+    );
+}
+
+#[test]
 fn team_manager_requests_script_approval_and_resumes() {
     run_managed_chat_fixture(
         "team_manager_requests_script_approval_and_resumes",
@@ -621,6 +629,9 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     }
     if test_name == "team_manager_requests_script_approval_and_resumes" {
         fs::write(root.path().join("manager-script-case"), "1").unwrap();
+    }
+    if test_name == "worktree_lane_respects_owning_project_script_restriction" {
+        fs::write(root.path().join("worktree-script-case"), "1").unwrap();
     }
     if test_name == "a_denied_review_write_cannot_complete_a_team_task" {
         fs::write(root.path().join("denied-review-case"), "1").unwrap();
@@ -4815,6 +4826,34 @@ async fn manager_script_fixture(router: &Router, root: &std::path::Path) {
 async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     let folder = root.join("script-lane-project");
     fs::create_dir(&folder).unwrap();
+    let worktree = root.join("worktree-script-case").exists();
+    if worktree {
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "fixture"
+                ])
+                .current_dir(&folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     // HP harness (Manager item 1): the script needs the named key TILLER_SMOKE_KEY, stored through PUT /api/keys/{name}
     // in the private test keyring; it fails unless the engine hands it exactly that value.
     const KEY_VALUE: &str = "tiller-script-key-fixture";
@@ -4855,6 +4894,14 @@ async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     );
     let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
     let project = project["id"].as_str().unwrap();
+    if worktree {
+        request(
+            router,
+            "/api/connectors/scripts/fixture/access",
+            Some(json!({"action":"project","project":project,"enabled":false})),
+        )
+        .await;
+    }
     let url = format!("/api/v1/projects/{project}/teams");
     let commands = format!("{url}/commands");
     let board = request(router, &url, None).await;
@@ -4873,7 +4920,7 @@ async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     spec["lanes"][0]["dailyTokens"] = json!(200_000);
     spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
     spec["lanes"][0]["mode"] = json!("allow_all");
-    spec["lanes"][0]["environment"] = json!("project");
+    spec["lanes"][0]["environment"] = json!(if worktree { "worktree" } else { "project" });
     spec["rules"]["cmd"] = json!("ask");
     let created=request(router,&commands,Some(json!({"requestId":"script-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team_id = created["teamId"].as_str().unwrap();
@@ -4903,7 +4950,35 @@ async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     })
     .await
     .unwrap();
-    let route = format!("/api/v1/projects/{project}/sessions/{lane}");
+    let session_project = if worktree { &lane } else { project };
+    let route = format!("/api/v1/projects/{session_project}/sessions/{lane}");
+    if worktree {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let history = request(router, &route, None).await;
+                assert!(
+                    history["approvals"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|a| a["tool"] != "script_run")
+                );
+                if history["entries"].as_array().unwrap().iter().any(|entry| {
+                    entry["tool"] == "script_run"
+                        && entry["error"] == true
+                        && entry["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("disabled for this project"))
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("disabled script was not refused in the worktree");
+        return;
+    }
     let approval = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let history = request(router, &route, None).await;

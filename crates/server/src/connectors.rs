@@ -644,6 +644,38 @@ async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<
 }
 
 #[derive(Deserialize)]
+pub struct ToolExpectation {
+    current: Option<Vec<String>>,
+    #[serde(rename = "default")]
+    default_tools: Option<Vec<String>>,
+}
+
+fn check_tool_expectation(
+    catalog: &tiller_connectors::Catalog,
+    name: &str,
+    project: Option<&str>,
+    expected: Option<ToolExpectation>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if let Some(expected) = expected {
+        let current = match project {
+            Some(project) => catalog
+                .projects
+                .get(project)
+                .and_then(|tools| tools.get(name)),
+            None => catalog.defaults.get(name),
+        };
+        let inherited = project.and_then(|_| catalog.defaults.get(name));
+        if current != expected.current.as_ref() || inherited != expected.default_tools.as_ref() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "MCP tool access changed elsewhere. Refresh and review your selection before saving.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     Inspect,
@@ -654,12 +686,22 @@ pub enum Action {
     Tools {
         project: String,
         tools: Vec<String>,
+        #[serde(default)]
+        expected: Option<ToolExpectation>,
     },
     DefaultTools {
         tools: Vec<String>,
+        #[serde(default)]
+        expected: Option<ToolExpectation>,
+    },
+    AllDefaultTools {
+        #[serde(default)]
+        expected: Option<ToolExpectation>,
     },
     InheritTools {
         project: String,
+        #[serde(default)]
+        expected: Option<ToolExpectation>,
     },
     SetVariable {
         variable: String,
@@ -890,7 +932,23 @@ pub async fn action(
             app.connectors.save(&catalog).map_err(|_| unavailable())?;
             Ok(Json(json!({})))
         }
-        Action::DefaultTools { mut tools } => {
+        Action::AllDefaultTools { expected } => {
+            check_tool_expectation(&catalog, &name, None, expected)?;
+            if matches!(&server.transport, Transport::Pi { scope, .. } if scope == "project") {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "This server belongs to one Pi project.",
+                ));
+            }
+            catalog.defaults.remove(&name);
+            app.connectors.save(&catalog).map_err(|_| unavailable())?;
+            Ok(Json(json!({})))
+        }
+        Action::DefaultTools {
+            mut tools,
+            expected,
+        } => {
+            check_tool_expectation(&catalog, &name, None, expected)?;
             if matches!(&server.transport, Transport::Pi { scope, .. } if scope == "project") {
                 return Err(error(
                     StatusCode::BAD_REQUEST,
@@ -913,7 +971,8 @@ pub async fn action(
             app.connectors.save(&catalog).map_err(|_| unavailable())?;
             Ok(Json(json!({})))
         }
-        Action::InheritTools { project } => {
+        Action::InheritTools { project, expected } => {
+            check_tool_expectation(&catalog, &name, Some(&project), expected)?;
             if !app
                 .data
                 .lock()
@@ -933,7 +992,12 @@ pub async fn action(
             app.connectors.save(&catalog).map_err(|_| unavailable())?;
             Ok(Json(json!({})))
         }
-        Action::Tools { project, mut tools } => {
+        Action::Tools {
+            project,
+            mut tools,
+            expected,
+        } => {
+            check_tool_expectation(&catalog, &name, Some(&project), expected)?;
             if matches!(&server.transport, Transport::Pi { project: source, scope, .. } if scope == "project" && source != &project)
             {
                 return Err(error(
@@ -1944,6 +2008,57 @@ mod variable_tests {
                 .expect("run under the isolated keyring rig"),
         )
         .join(name)
+    }
+
+    #[tokio::test]
+    async fn tool_access_rejects_stale_defaults_and_project_overrides() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = super::super::Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        app.data.lock().await.projects.push(
+            serde_json::from_value(json!({"id":"p", "name":"Project", "root":runtime.path()}))
+                .unwrap(),
+        );
+        let mut catalog = app.connectors.load().unwrap();
+        catalog
+            .add(
+                serde_json::from_value(
+                    json!({"name":"example","type":"http","url":"https://example.test/mcp"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        app.connectors.save(&catalog).unwrap();
+        let _ = act(
+            app,
+            "example",
+            json!({"action":"default_tools","tools":["read"]}),
+        )
+        .await
+        .unwrap();
+        let stale = act(app, "example", json!({"action":"default_tools","tools":["write"],"expected":{"current":null,"default":null}})).await;
+        assert!(said(stale).contains("changed elsewhere"));
+        assert_eq!(
+            app.connectors.load().unwrap().defaults["example"],
+            vec!["read"]
+        );
+        let inherited = json!({"current":null,"default":["read"]});
+        let _ = act(
+            app,
+            "example",
+            json!({"action":"tools","project":"p","tools":["search"],"expected":inherited}),
+        )
+        .await
+        .unwrap();
+        let stale = act(app, "example", json!({"action":"tools","project":"p","tools":[],"expected":{"current":null,"default":["read"]}})).await;
+        assert!(said(stale).contains("changed elsewhere"));
+        let stale = act(app, "example", json!({"action":"inherit_tools","project":"p","expected":{"current":["search"],"default":null}})).await;
+        assert!(said(stale).contains("changed elsewhere"));
+        assert_eq!(
+            app.connectors.load().unwrap().projects["p"]["example"],
+            vec!["search"]
+        );
+        let _ = act(app, "example", json!({"action":"inherit_tools","project":"p","expected":{"current":["search"],"default":["read"]}})).await.unwrap();
     }
 
     #[tokio::test]

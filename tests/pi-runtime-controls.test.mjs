@@ -53,6 +53,26 @@ test('bundled cache warmer reports idle dispatch, persisted usage, and an econom
   assert.equal(events.filter(event=>event.refresh==='started').length,1);
 });
 
+test('team cache warming consults the budget gate before a real warmer calls its provider', async () => {
+  await exec(process.execPath, ['--import', adapter, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { pathToFileURL } from 'node:url';
+    const { CacheWarmer } = await import(new URL('./core/cache-warmer.js',pathToFileURL(process.env.WORKBENCH_PI_SDK)));
+    let calls=0,allowed=false,checks=0,fail=false;
+    globalThis[Symbol.for('tiller.native.owner')]={isTeamSession:()=>true,allowCacheWarm:async()=>{checks++;if(fail)throw Error('offline');return allowed;}};
+    const models={streamSimple(){calls++;return {result:async()=>({stopReason:'stop',provider:'fixture',model:'model',usage:{input:1,output:1,cacheRead:10,cacheWrite:0}})};}};
+    const session={getBranch:()=>[{type:'message',message:{role:'assistant',usage:{input:25000,cacheRead:0,cacheWrite:0}}}],appendUsage(kind,provider,model,usage){return {kind,provider,model,usage};}};
+    const warmer=new CacheWarmer(models,session,()=> 'idle');
+    const request={model:{api:'openai-completions',promptCache:{short:11},cost:{input:100,output:2,cacheRead:0.1,cacheWrite:0}},context:{},options:{}};
+    warmer.start(request,()=>true);warmer.onAgentSettled();await warmer.refresh(warmer.run);
+    assert.equal(checks,1);assert.equal(calls,0);
+    fail=true;warmer.start(request,()=>true);warmer.onAgentSettled();await warmer.refresh(warmer.run);
+    assert.equal(checks,2);assert.equal(calls,0);fail=false;
+    allowed=true;warmer.start(request,()=>true);warmer.onAgentSettled();await warmer.refresh(warmer.run);
+    assert.equal(checks,3);assert.equal(calls,1);warmer.cancel();
+  `], {env:{...process.env, WORKBENCH_PI_SDK:sdk, TILLER_PI_INVENTORY:'1'}});
+});
+
 test('native retry dispatch rejects a stale cancellation even during a later backoff', async () => {
   await exec(process.execPath, ['--import', adapter, '--input-type=module', '-e', `
     import assert from 'node:assert/strict';
@@ -75,6 +95,26 @@ test('native retry dispatch rejects a stale cancellation even during a later bac
     assert.equal(cancel(scheduled),'handled');
     assert.equal(cancelled,1);
   `], {env:{...process.env, WORKBENCH_PI_SDK:sdk, TILLER_RPC_BOUNDARY:'1'}});
+});
+
+test('bundled Pi resolves model and ordinary compaction settings across Tiller, project and user layers', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'tiller-setting-layers-'));
+  try {
+    const cwd = join(tmp, 'project'); const agent = join(tmp, 'agent');
+    await mkdir(join(cwd, '.pi'), { recursive:true }); await mkdir(agent);
+    await writeFile(join(agent, 'settings.json'), JSON.stringify({ compaction:{reserveTokens:2222, modelOverrides:{'fixture/model':{reserveTokens:5000}}}, cacheWarming:'idle' }));
+    await writeFile(join(cwd, '.pi', 'settings.json'), JSON.stringify({ compaction:{keepRecentTokens:444, modelOverrides:{'fixture/model':{reserveTokens:7777}}}, cacheWarming:'off' }));
+    const { stdout } = await exec(process.execPath, ['--import', adapter, '--input-type=module', '-e', `
+      import { SettingsManager } from ${JSON.stringify(new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js', import.meta.url).href)};
+      const settings=SettingsManager.create(process.cwd(),process.argv[1]); settings.setProjectTrusted(true);
+      console.log(JSON.stringify({ specific:settings.getCompactionSettings({provider:'fixture',id:'model'}), ordinary:settings.getCompactionSettings({provider:'fixture',id:'other'}), cache:settings.getCacheWarmingMode() }));
+    `, agent], { cwd, env:{...process.env, WORKBENCH_PI_SDK:sdk, TILLER_PI_OVERRIDES:JSON.stringify({compaction:{reserveTokens:3000}})} });
+    const effective = JSON.parse(stdout.trim());
+    assert.equal(effective.specific.reserveTokens, 7777);
+    assert.equal(effective.specific.keepRecentTokens, 444);
+    assert.equal(effective.ordinary.reserveTokens, 3000);
+    assert.equal(effective.cache, 'idle');
+  } finally { await rm(tmp,{recursive:true,force:true}); }
 });
 
 test('bundled Pi applies Tiller overrides without editing shared settings and inventories actual rules', async () => {

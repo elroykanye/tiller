@@ -297,6 +297,25 @@ describe('Stop while the team keeps moving (6 Dec: Stop every lane never reached
     });
   };
 
+  it('retries a guarded settings change after an unrelated runtime revision', async () => {
+    const c=fake();
+    moving(c,1);
+    const {result}=await live(c);
+    await act(async()=>{await result.current.routes.onTeamCommand(team.id,{kind:'configure',changes:{name:'New name'},expected:{name:team.name}});});
+    expect(c.command).toHaveBeenCalledTimes(2);
+    expect(c.command.mock.calls[1][1].revision).toBe(team.revision+3);
+  });
+
+  it('does not retry a guarded settings change if that setting changed elsewhere', async () => {
+    const c=fake();
+    const {result}=await live(c);
+    c.snapshot.mockResolvedValue({...mockSnapshot,teams:[{...team,revision:team.revision+1,name:'Someone else'}]});
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async()=>{await Promise.resolve(result.current.routes.onTeamCommand(team.id,{kind:'configure',changes:{name:'New name'},expected:{name:team.name}})).catch(()=>{});});
+    expect(c.command).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe('Team changed; reload and retry');
+  });
+
   it('re-reads the team and sends Stop every lane again with the current revision and a new request id', async () => {
     const c = fake();
     moving(c, 2);
@@ -332,6 +351,57 @@ describe('Stop while the team keeps moving (6 Dec: Stop every lane never reached
     await act(async () => { result.current.retry(); });
     await waitFor(() => expect(c.snapshot.mock.calls.length).toBeGreaterThan(reads));
     expect(result.current.error).toBe('Team changed; reload and retry');
+  });
+});
+
+describe('approving a plan while the team revision moves', () => {
+  const pending = () => ({ ...team, state: 'awaiting_approval' as const,
+    plan: { revision: 7, text: 'Create the page', approved: false, proposedTasks: [] } });
+
+  it('retries when the reviewed plan and team settings are unchanged', async () => {
+    const original = pending();
+    const c = fake({ ...mockSnapshot, teams: [original] });
+    const { result } = await live(c);
+    c.snapshot.mockResolvedValue({ ...mockSnapshot, teams: [{ ...original, revision: original.revision + 1 }] });
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async () => { await result.current.routes.onTeamCommand(original.id, { kind: 'approve_plan', planRevision: 7 }); });
+    expect(c.command).toHaveBeenCalledTimes(2);
+    expect(c.command.mock.calls[1][1].revision).toBe(original.revision + 1);
+  });
+
+  it('does not retry when the proposed plan changed', async () => {
+    const original = pending();
+    const c = fake({ ...mockSnapshot, teams: [original] });
+    const { result } = await live(c);
+    c.snapshot.mockResolvedValue({ ...mockSnapshot, teams: [{ ...original, revision: original.revision + 1, plan: { ...original.plan, text: 'Changed plan' } }] });
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async () => { await Promise.resolve(result.current.routes.onTeamCommand(original.id, { kind: 'approve_plan', planRevision: 7 })).catch(() => {}); });
+    expect(c.command).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe('Team changed; reload and retry');
+  });
+});
+
+describe('requesting a new plan while the team revision moves', () => {
+  const stopped = () => ({ ...team, state: 'planning' as const, planningStopped: true, plan: null });
+  it('retries if the same planning request is still stopped', async () => {
+    const original = stopped();
+    const c = fake({ ...mockSnapshot, teams: [original] });
+    const { result } = await live(c);
+    c.snapshot.mockResolvedValue({ ...mockSnapshot, teams: [{ ...original, revision: original.revision + 1 }] });
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async () => { await result.current.routes.onTeamCommand(original.id, { kind: 'retry_plan' }); });
+    expect(c.command).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not discard a plan that arrived during the retry', async () => {
+    const original = stopped();
+    const c = fake({ ...mockSnapshot, teams: [original] });
+    const { result } = await live(c);
+    c.snapshot.mockResolvedValue({ ...mockSnapshot, teams: [{ ...original, revision: original.revision + 1,
+      state: 'awaiting_approval', planningStopped: false, plan: { revision: 1, text: 'New plan', approved: false } }] });
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async () => { await Promise.resolve(result.current.routes.onTeamCommand(original.id, { kind: 'retry_plan' })).catch(() => {}); });
+    expect(c.command).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -676,7 +676,7 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
     let id = id.to_owned();
     tokio::spawn(async move {
         let mut next = Some(prepared);
-        while let Some((mut command, addressed, mail)) = next {
+        while let Some((mut command, addressed, mail, _connectors)) = next {
             app.native_wake_processes.lock().await.insert(id.clone());
             let clean_exit = if let Ok(mut child) = command.spawn() {
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
@@ -745,7 +745,15 @@ fn pending_addressed(mail: &FsPath) -> HashSet<OsString> {
         .collect()
 }
 
-async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsString>, PathBuf)> {
+async fn addressed_command(
+    app: &App,
+    id: &str,
+) -> Option<(
+    Command,
+    HashSet<OsString>,
+    PathBuf,
+    Option<super::connectors::McpOperation>,
+)> {
     if operations::held(app).is_some() {
         return None;
     }
@@ -759,7 +767,7 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
     if addressed.is_empty() {
         return None;
     }
-    let (provider, mode, projectless_pa) = {
+    let (provider, mode, projectless_pa, project) = {
         let data = app.data.lock().await;
         let chat = data
             .chats
@@ -777,7 +785,12 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         if !open && !projectless_pa {
             return None;
         }
-        (chat.model.clone(), chat.mode, projectless_pa)
+        (
+            chat.model.clone(),
+            chat.mode,
+            projectless_pa,
+            chat.project_id.clone(),
+        )
     };
     let (ready, team_edits) = super::teams::headless_access(app, id).await.ok()?;
     if !ready {
@@ -793,9 +806,30 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
     } else {
         mode != tiller_core::ChatMode::Plan
     };
+    let policy_project = match super::teams::connector_project(app, id) {
+        Ok(team_project) => team_project.or(project),
+        Err(problem) => {
+            let _ = super::teams::launch_failed(app, id, &problem);
+            return None;
+        }
+    };
+    let connectors =
+        match super::connectors::operation(app, policy_project.as_deref(), id, "chat").await {
+            Ok(operation) => operation,
+            Err(problem) => {
+                let _ = super::teams::launch_failed(app, id, &problem);
+                return None;
+            }
+        };
     let mut command = app
         .engine
-        .terminal_session_resolved(&session.cwd, id, &provider, allow_edits, None)
+        .terminal_session_resolved(
+            &session.cwd,
+            id,
+            &provider,
+            allow_edits,
+            super::connectors::session(app, connectors.as_ref()),
+        )
         .await
         .ok()?;
     command
@@ -813,7 +847,7 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    Some((command, addressed, mail))
+    Some((command, addressed, mail, connectors))
 }
 
 pub(super) fn held_messages(registry: &Registry, id: &str) -> io::Result<Vec<Value>> {

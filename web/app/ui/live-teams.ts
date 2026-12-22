@@ -21,6 +21,34 @@ export const LOOSE = 'chat:';
 /** Commands whose intent holds at any team revision: sent again with the current revision when the team moved. */
 const RESENT_ON_MOVE = new Set<Command['kind']>(['retry_task', 'stop_team', 'stop_provider', 'stop_lane', 'pause_team', 'pause_lane', 'handover_team']);
 
+// A plan approval can be retried only while the plan and the context shown to
+// the operator still match. Runtime usage and status updates may move the team revision.
+function planApprovalContext(team: Team | undefined, revision: number): string | null {
+  if (!team?.plan || team.plan.approved || team.plan.revision !== revision || !['awaiting_approval', 'active'].includes(team.state)) return null;
+  return JSON.stringify({ state: team.state, plan: team.plan, source: team.source, rules: team.rules, limits: team.limits,
+    managerModel: team.managerModel, jobs: team.jobs, lanes: team.lanes.map(({ id, name, scope, mode, environment, model, dailyTokens, deadline }) =>
+      ({ id, name, scope, mode, environment, model, dailyTokens, deadline })) });
+}
+
+function stoppedPlanContext(team: Team | undefined): string | null {
+  if (!team || team.state !== 'planning' || !team.planningStopped || team.plan) return null;
+  return JSON.stringify({ source: team.source, rules: team.rules, limits: team.limits, managerModel: team.managerModel,
+    jobs: team.jobs, lanes: team.lanes.map(({ id, name, scope, mode, environment, model, dailyTokens, deadline }) =>
+      ({ id, name, scope, mode, environment, model, dailyTokens, deadline })) });
+}
+
+function configurationContext(team: Team | undefined, changes: Record<string, unknown>): string | null {
+  if (!team) return null;
+  const current = team as unknown as Record<string, unknown>;
+  return JSON.stringify(Object.keys(changes).sort().map((key) => [key, current[key]]));
+}
+function laneConfigurationContext(team: Team | undefined, laneId: string, changes: Record<string, unknown>): string | null {
+  const lane = team?.lanes.find((item) => item.id === laneId);
+  if (!lane) return null;
+  const current = lane as unknown as Record<string, unknown>;
+  return JSON.stringify(Object.keys(changes).sort().map((key) => [key, current[key] ?? null]));
+}
+
 export type LiveTeams = {
   status: 'loading' | 'live' | 'error'; error: string | null;
   workspace: CalmWorkspace; conversations: Record<string, Conversation>; changes: Record<string, TaskChanges>; routes: Required<ChatRoutes>;
@@ -191,6 +219,11 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     return ref;
   };
   const sendOne = (teamId: string | null, cmd: Command) => {
+    const shown = teamId ? state.current.snapshot?.teams.find((t) => t.id === teamId) : undefined;
+    const reviewed = cmd.kind === 'approve_plan' ? planApprovalContext(shown, cmd.planRevision)
+      : cmd.kind === 'retry_plan' ? stoppedPlanContext(shown)
+      : cmd.kind === 'configure' && cmd.expected ? configurationContext(shown, cmd.changes)
+      : cmd.kind === 'edit_lane' && cmd.expected ? laneConfigurationContext(shown, cmd.laneId, cmd.changes) : null;
     const run = queue.current.catch(() => {}).then(async () => {
       // Runtime events move the team revision while lanes work. A stop or pause expresses the same intent at any
       // revision, so on "Team changed" it re-reads the team and is sent again; other changes are not resent.
@@ -203,8 +236,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
           return receipt?.teamId;
         } catch (err) {
           const moved = err instanceof Error && /^Team changed/.test(err.message);
-          if (!moved || !teamId || !RESENT_ON_MOVE.has(cmd.kind) || attempt >= 4) throw err;
+          if (!moved || !teamId || (!RESENT_ON_MOVE.has(cmd.kind) && !reviewed) || attempt >= 4) throw err;
           const fresh = await client.snapshot(project);
+          if (cmd.kind === 'approve_plan' && planApprovalContext(fresh.teams.find((t) => t.id === teamId), cmd.planRevision) !== reviewed) throw err;
+          if (cmd.kind === 'retry_plan' && stoppedPlanContext(fresh.teams.find((t) => t.id === teamId)) !== reviewed) throw err;
+          if (cmd.kind === 'configure' && configurationContext(fresh.teams.find((t) => t.id === teamId), cmd.changes) !== reviewed) throw err;
+          if (cmd.kind === 'edit_lane' && laneConfigurationContext(fresh.teams.find((t) => t.id === teamId), cmd.laneId, cmd.changes) !== reviewed) throw err;
           state.current.snapshot = fresh;
           const latest = fresh.teams.find((t) => t.id === teamId)?.revision;
           if (latest != null) revisions.current[teamId] = latest;
@@ -217,7 +254,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const command = async (team: Team, cmd: Command): Promise<void> => { await sendOne(team.id, cmd); };
   // A failed post shows its error and rethrows, so the frame keeps the card unanswered. The error stays until the next
   // action, so a later successful read does not wipe it from the status line.
-  const post = <T,>(fn: () => Promise<T>) => { setActionError(null); return fn().then((v) => Promise.resolve(refresh()).then(() => v), (err: unknown) => {
+  const post = <T,>(fn: () => Promise<T>) => { setActionError(null); return fn().then((v) => Promise.resolve(refresh()).then(() => v), async (err: unknown) => {
+    if (err instanceof Error && /^(Team changed|Team settings changed elsewhere)/.test(err.message)) await refresh();
     setActionError(err instanceof Error ? err.message : String(err));
     throw err;
   }); };

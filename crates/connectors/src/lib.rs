@@ -556,8 +556,13 @@ impl Catalog {
         self.servers
             .iter()
             .filter_map(|(name, server)| {
-                let tools = self.effective_tools(project, name)?;
-                if tools.is_empty() {
+                if matches!(&server.transport, Transport::Pi { project: source, scope, .. } if scope == "project" && source != project) {
+                    return None;
+                }
+                if self
+                    .effective_tools(project, name)
+                    .is_some_and(Vec::is_empty)
+                {
                     return None;
                 }
                 Some((name.as_str(), server.validate().err()?))
@@ -567,17 +572,19 @@ impl Catalog {
 
     pub fn session_config(&self, project: &str) -> Vec<Value> {
         self.servers.iter().filter_map(|(name, server)| {
-            let tools = self.effective_tools(project, name)?;
-            if tools.is_empty() || server.validate().is_err() { return None; }
+            let tools = self.effective_tools(project, name);
+            if tools.is_some_and(Vec::is_empty) || server.validate().is_err() { return None; }
             let mut config = server.config();
             if let Transport::Pi { project: source, scope, .. } = &server.transport && scope == "project" {
                 if source != project { return None; }
                 config["trustEpoch"] = json!(self.trust_epochs.get(project).copied().unwrap_or_default());
             }
-            config["exposure"] = json!("hidden");
-            config["toolExposure"] = Value::Object(
-                tools.iter().map(|name| (name.clone(), json!("direct"))).collect()
-            );
+            config["exposure"] = json!(if tools.is_some() { "hidden" } else { "direct" });
+            if let Some(tools) = tools {
+                config["toolExposure"] = Value::Object(
+                    tools.iter().map(|name| (name.clone(), json!("direct"))).collect()
+                );
+            }
             Some(json!({"name": name, "config": config, "source": "Tiller", "scope": "extension"}))
         }).collect()
     }
@@ -968,6 +975,7 @@ mod tests {
         let store = Store::open(folder.path().join("connectors")).unwrap();
         let mut catalog = Catalog::default();
         catalog.add(server.clone()).unwrap();
+        catalog.defaults.insert("scoped".into(), vec![]);
         assert!(catalog.session_config("first").is_empty());
         let lease = store.probe(&server).unwrap();
         let pi: Value =
@@ -1248,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn only_selected_project_tools_are_exposed() {
+    fn unspecified_access_exposes_all_and_project_selection_restricts_it() {
         let mut catalog = Catalog::default();
         catalog
             .add(Server {
@@ -1261,13 +1269,19 @@ mod tests {
                 },
             })
             .unwrap();
-        assert!(catalog.session_config("first").is_empty());
+        assert_eq!(
+            catalog.session_config("first")[0]["config"]["exposure"],
+            "direct"
+        );
         catalog
             .projects
             .entry("first".into())
             .or_default()
             .insert("shared-tools".into(), vec!["send".into()]);
-        assert!(catalog.session_config("other").is_empty());
+        assert_eq!(
+            catalog.session_config("other")[0]["config"]["exposure"],
+            "direct"
+        );
         let config = catalog.session_config("first");
         assert_eq!(config[0]["config"]["exposure"], "hidden");
         assert_eq!(

@@ -83,7 +83,22 @@ export function addBody(r: ReadyServer): Record<string, unknown> {
 
 /** Whether the engine kept the key references it was sent; a build without them drops the fields silently. */
 export function keptKeys(r: ReadyServer, saved: Record<string, unknown> | undefined): boolean {
-  if (r.sign !== 'token') return true;
   if (!saved) return false;
-  return r.headerKeyRefs ? !!saved.headerKeyRefs : !!saved.envKeyRefs;
+  if (r.sign !== 'token') return true;
+  if (r.headerKeyRefs) {
+    const actual = saved.headerKeyRefs;
+    if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false;
+    return Object.entries(r.headerKeyRefs).every(([name, expected]) => {
+      const value = (actual as Record<string, unknown>)[name];
+      return !!value && typeof value === 'object' && !Array.isArray(value)
+        && (value as Record<string, unknown>).key === expected.key
+        && ((value as Record<string, unknown>).prefix ?? '') === expected.prefix;
+    });
+  }
+  if (r.envKeyRefs) {
+    const actual = saved.envKeyRefs;
+    return !!actual && typeof actual === 'object' && !Array.isArray(actual)
+      && Object.entries(r.envKeyRefs).every(([name, value]) => (actual as Record<string, unknown>)[name] === value);
+  }
+  return false;
 }

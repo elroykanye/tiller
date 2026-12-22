@@ -7,6 +7,7 @@ it('shows reported token totals without inventing subscription spend', async () 
   vi.mocked(request).mockReset().mockResolvedValueOnce({ sessions: [{ id: 's', title: 'Chat', usage: { input: 100, output: 20, cached: 80, cacheWrite: 10, total: 210, replies: 1 } }] });
   render(<UsagePanel />);
   expect(await screen.findByText(/210 tokens/)).toBeInTheDocument();
+  expect(screen.getByText(/exclude separate cache-warming and compaction usage/i)).toHaveTextContent(/Cached context is counted again/);
   expect(screen.getByText(/Subscription spend is not reported/)).toBeInTheDocument();
 });
 it('lists the session used most recently first, sessions with no usage last (preview 14 Dec)', async () => {

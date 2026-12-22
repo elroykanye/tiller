@@ -233,6 +233,18 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   useEffect(() => { setChats(conversations); }, [conversations]);
   // A permission asked of the engine per task, shown as pending until the engine's snapshot reports it.
   const [modeAsked, setModeAsked] = useState<Record<string, PermissionMode>>({});
+  const [modelStatus, setModelStatus] = useState<Record<string, string>>({});
+  const [modelChanging, setModelChanging] = useState<Record<string, boolean>>({});
+  const modelSaves = useRef(new Set<string>());
+  useEffect(() => {
+    setModeAsked((current) => {
+      const confirmed = Object.keys(current).filter((id) => chats[id]?.policy?.mode === current[id]);
+      if (!confirmed.length) return current;
+      const next = { ...current };
+      for (const id of confirmed) delete next[id];
+      return next;
+    });
+  }, [chats]);
   const updateChat = (id: string, f: (c: Conversation) => Conversation) => setChats((all) => (all[id] ? { ...all, [id]: f(all[id]) } : all));
   // The desktop tour marks its labelled fixture content as demo data; read after mount so the static page hydrates as built.
   const [demo, setDemo] = useState(false);
@@ -406,9 +418,9 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     const title = taskText.trim();
     const start = routes.onStartTask;
     if (!title || !start) return;
-    setTaskBusy(true); setTaskError(null); setLocalNotice(null);
     const [first, second] = subscriptionsOf(piModels);
     if (!second) return;
+    setTaskBusy(true); setTaskError(null); setLocalNotice(null);
     const run = (provider: string) => start(title, ...startArgs({ provider, id: null }, routes.chatModes ? chatMode : undefined));
     const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
     try {
@@ -446,7 +458,6 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const current = mainMode === 'home' ? undefined : workspace.tasks.find((t) => t.id === currentId) ?? workspace.tasks[0];
   const taskTeam = current?.team ? team?.teams.find((item) => item.id === current.team) : undefined;
   const teamTask = taskTeam?.tasks.find((item) => item.id === current?.id);
-  useEffect(() => { setLocalNotice((note) => note === MODEL_NOTE ? null : note); }, [current?.id]);
   const taskRetry = taskTeam && teamTask ? retryTaskCommand(taskTeam, teamTask) : null;
   const sendBlocked = teamTask?.state === 'stopped' || (teamTask?.state === 'blocked' && (teamTask.editApproval || taskRetry))
     ? taskRetry ? 'Retry this task before sending a message.' : 'This task is stopped. Your draft stays here.'
@@ -472,7 +483,14 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   // teams' questions, each answered on its own engine route.
   const attention = useAttention(client, !!client, {
     project: (id) => projects?.list.find((p) => p.id === id)?.name ?? null,
-    owner: (id) => workspace.tasks.find((t) => t.id === id || t.chatId === id)?.title ?? null,
+    owner: (id) => {
+      for (const currentTeam of team?.teams ?? []) {
+        if (currentTeam.manager?.id === id) return `${currentTeam.name} · Manager`;
+        const lane = currentTeam.lanes.find((item) => item.id === id || item.session?.id === id);
+        if (lane) return `${currentTeam.name} · ${lane.name}`;
+      }
+      return workspace.tasks.find((t) => t.id === id || t.chatId === id)?.title ?? null;
+    },
   });
   // What the bell lists: every team decision the board shows (including ones with no task), then any task that needs
   // you which no decision already covers (sample data, a solo run).
@@ -628,9 +646,20 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   useEffect(() => { if (view === 'code' && projectId) { setCodeVisited(true); setLastCodeProject(projectId); } }, [view, projectId]);
 
   useEffect(() => {
+    const dropdownEscapes = new WeakSet<KeyboardEvent>();
+    const captureKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && document.querySelector('[role="combobox"][aria-expanded="true"]')) dropdownEscapes.add(e);
+    };
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || dropdownEscapes.has(e)) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
+      const teamSheet = document.querySelector('[data-team-wizard="true"]');
+      if (teamSheet && mod && (k === 'k' || k === 'n' || k === ',') && (teamSheet.hasAttribute('data-team-unsaved') || teamSheet.hasAttribute('data-team-submit-pending') || document.querySelector('[data-team-discard-confirm="true"]'))) {
+        e.preventDefault();
+        if (!document.querySelector('[data-team-submit-pending="true"], [data-team-discard-confirm="true"]')) teamSheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click();
+        return;
+      }
       if (mod && k === 'k') { e.preventDefault(); setQuery(''); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
       else if (mod && k === 'n') { e.preventDefault(); if (hasProject) openNewChat(); }
       else if (mod && k === ',') { e.preventDefault(); setOverlay('settings'); }
@@ -639,10 +668,18 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
       else if (mod && /^[1-9]$/.test(e.key)) {
         const t = workspace.tasks[Number(e.key) - 1];
         if (t) { e.preventDefault(); chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); }
-      } else if (e.key === 'Escape') { if (overlayRef.current) setOverlay(null); else setLaneId(null); }
+      } else if (e.key === 'Escape') {
+        if (document.querySelector('[data-team-submit-pending="true"]')) return;
+        const teamDiscard = document.querySelector('[data-team-discard-confirm="true"]');
+        if (teamDiscard) { teamDiscard.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click(); return; }
+        const teamWizard = document.querySelector('[data-team-wizard="true"]');
+        if (teamWizard) { teamWizard.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click(); return; }
+        if (overlayRef.current) setOverlay(null); else setLaneId(null);
+      }
     };
+    document.addEventListener('keydown', captureKey, true);
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    return () => { document.removeEventListener('keydown', captureKey, true); document.removeEventListener('keydown', onKey); };
   }, [workspace.tasks, hasProject, projectId]);
 
   const commands = useMemo((): PaletteRow[] => [
@@ -845,7 +882,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
             <ul className="c-palette-list" aria-label="Waiting on you">
               {cards.map((q) => (
                 <li key={q.key} className="c-needs-card"><DecisionCard item={q.item} who={q.who} team={q.teamName}
-                  onAnswer={q.answer} onOpen={q.open} /></li>
+                  onAnswer={q.answer} onOpen={q.open} pending={q.pending} /></li>
               ))}
               {decisions.filter((d) => !questions.some((q) => d.key === `inbox:${q.item.id}`) && !cards.some((card) => card.key === d.key)).map((d) => (
                 <li key={d.key}><button type="button" className="c-palette-item" onClick={() => openDecision(d)}>
@@ -1030,7 +1067,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                         // The model note goes once a message is accepted, sent or queued: a refused or failed send keeps it (Reviewer, 18 Dec).
                         beginSend: (kind) => {
                           const done = beginSend(current.id, kind);
-                          return done && ((error?: string) => { if (error === undefined) setLocalNotice((note) => note === MODEL_NOTE ? null : note); done(error); });
+                          return done && ((error?: string) => { if (error === undefined) setModelStatus((all) => all[current.id] === MODEL_NOTE ? { ...all, [current.id]: '' } : all); done(error); });
                         },
                       }}
                       modePending={modeAsked[current.id] && modeAsked[current.id] !== chats[current.id].policy?.mode ? modeAsked[current.id] : null}
@@ -1062,8 +1099,16 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                         // The chat's own model, also when Pi does not list it now: never a fallback the chat is not using (Reviewer, 18 Dec).
                         const listed = pickIn(piModels, chosen);
                         const unlisted = !listed || listed.provider !== chosen.provider || listed.id !== chosen.id;
-                        return <ModelPicker chip models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={chosen} unlisted={unlisted}
-                          onPick={(next) => { setLocalNotice(null); void Promise.resolve(routes.onChatModel!(task, next)).then(() => setLocalNotice(MODEL_NOTE), () => {}); }} />;
+                        return <ModelPicker chip models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={chosen} unlisted={unlisted} disabled={!!modelChanging[task]}
+                          onPick={(next) => {
+                            if (modelSaves.current.has(task)) return;
+                            modelSaves.current.add(task);
+                            setLocalNotice(null); setModelChanging((all) => ({ ...all, [task]: true })); setModelStatus((all) => ({ ...all, [task]: 'Changing model…' }));
+                            void Promise.resolve().then(() => routes.onChatModel!(task, next)).then(
+                              () => setModelStatus((all) => ({ ...all, [task]: MODEL_NOTE })),
+                              (problem: unknown) => setModelStatus((all) => ({ ...all, [task]: `Could not change model: ${problem instanceof Error ? problem.message : String(problem)}` })),
+                            ).finally(() => { modelSaves.current.delete(task); setModelChanging((all) => ({ ...all, [task]: false })); });
+                          }} />;
                       })()}
                       {...chatRoutes} sendBlocked={sendBlocked} />
                   ) : view === 'changes' ? (
@@ -1116,7 +1161,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
       <footer className={classes.status} role="contentinfo">
         {demo && <Badge size="xs" variant="light" color="yellow" radius="sm">Demo data</Badge>}
         {workspace.sample && <span>Sample data</span>}
-        {(notice || localNotice || draftNotice) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice ?? draftNotice}</Text>}
+        {(notice || localNotice || draftNotice || (current && modelStatus[current.id])) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice ?? draftNotice ?? (current && modelStatus[current.id])}</Text>}
         {desk === 'developer' && current?.branch && <UnstyledButton className={`${classes.statusItem} ${classes.statusBranch}`} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
           <GitBranch size={13} aria-hidden="true" /> <span className={classes.branchName}>{current.branch}</span></UnstyledButton>}
         {current?.where && <span aria-label={`Runs in ${current.where}`}>{current.where}</span>}
@@ -1133,7 +1178,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         <div className="c-popup" role="dialog" aria-modal="false" aria-label="A decision for you">
           <DecisionCard key={popups[0].key} item={popups[0].item} who={popups[0].who} team={popups[0].teamName} headingLevel={2}
             position={popups.length > 1 ? `1 of ${popups.length}` : undefined}
-            onAnswer={popups[0].answer}
+            onAnswer={popups[0].answer} pending={popups[0].pending}
             onLater={() => setLater((s) => new Set(s).add(popups[0].key))} />
         </div>
       )}

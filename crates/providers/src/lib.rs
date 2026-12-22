@@ -619,6 +619,10 @@ impl Engine {
             ),
             ("native-mail.mjs", include_str!("../assets/native-mail.mjs")),
             (
+                "pi-compaction-usage.mjs",
+                include_str!("../assets/pi-compaction-usage.mjs"),
+            ),
+            (
                 "native-shell.mjs",
                 include_str!("../assets/native-shell.mjs"),
             ),

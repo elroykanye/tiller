@@ -1,11 +1,12 @@
 // The managed CLI and desktop run this preload before opening any Pi transcript.
 import {
-  closeSync, constants, existsSync, fsyncSync, ftruncateSync, linkSync, openSync,
+  closeSync, constants, existsSync, fsyncSync, ftruncateSync, linkSync, mkdirSync, openSync,
   readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import {basename, dirname, join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {compactionProviders} from './pi-compaction-usage.mjs';
 
 function durableFile(path, bytes, replace) {
   const stage = path + '.tmp-' + randomUUID();
@@ -93,6 +94,8 @@ export function installNativeWriter(Manager, dir, surface) {
     if (dirname(path)!==dir || !basename(path).endsWith(suffix)) throw Error('Open another managed session through Tiller.');
   };
   const proto=Manager.prototype;
+  const unqueuedUsage=new Set();
+  const writerLease={epoch,dir,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>existsSync(join(dir,'team-binding.json')),saveContext(value){durableFile(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){durableFile(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
   const setFile=proto._setSessionFile;
   proto._setSessionFile=function(path,...args){validate(path); return setFile.call(this,path,...args);};
   const create=proto.newSession;
@@ -112,6 +115,10 @@ export function installNativeWriter(Manager, dir, surface) {
   proto._persist=function(entry){
     if(!this.persist||!this.sessionFile)return;
     validate(this.sessionFile);
+    if(entry.type==='compaction' && entry.usage && typeof entry.usage==='object'){
+      const provider=compactionProviders.get(entry.usage);
+      if(typeof provider==='string' && provider && Buffer.byteLength(provider)<=200)entry.tillerProvider=provider;
+    }
     if(this.flushed){
       // Make an acknowledged record durable before Pi reports it to the caller.
       const out=openSync(this.sessionFile,constants.O_APPEND|constants.O_WRONLY|constants.O_NOFOLLOW);
@@ -120,6 +127,17 @@ export function installNativeWriter(Manager, dir, surface) {
       durableFile(this.sessionFile,this.fileEntries.map(e=>JSON.stringify(e)+'\n').join(''),false);
       this.flushed=true;
     } else {persist.call(this,entry);}
+    if(entry.type==='usage' && entry.kind==='cache_warm' && entry.usage && existsSync(join(dir,'team-binding.json'))){
+      unqueuedUsage.add(entry.id);
+      try {
+        const queue=join(dir,'usage-pending');
+        mkdirSync(queue,{recursive:true,mode:0o700});
+        const marker=join(queue,Buffer.from(entry.id).toString('base64url')+'.pending');
+        if(!existsSync(marker))durableFile(marker,'',false);
+        unqueuedUsage.delete(entry.id);
+      } catch { /* The active owner retries the marker before another model request. */ }
+      writerLease.onTeamUsage?.(entry.id);
+    }
   };
-  return {epoch,dir,saveContext(value){durableFile(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){durableFile(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
+  return writerLease;
 }

@@ -31,7 +31,7 @@ describe('the PA screen', () => {
     expect(rows[0]).toHaveTextContent('120k / 1M team budget today');
     expect(rows[1]).toHaveTextContent('Docs');
     expect(rows[1]).toHaveTextContent('site');
-    expect(rows[1]).toHaveTextContent('no daily cap');
+    expect(rows[1]).toHaveTextContent('no overall team cap');
   });
 
   it('counts each team’s lanes at work and the decisions waiting for you', () => {

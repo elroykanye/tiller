@@ -321,7 +321,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
             onChange={(ev) => setText(ev.target.value)}
             onKeyDown={(ev) => {
               if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); void submit(ev.altKey ? (canQueue ? onQueue : undefined) : onSend); }
-              else if (ev.key === 'Tab' && ev.shiftKey) { ev.preventDefault(); nextMode(); }
+              else if (ev.key === 'Tab' && ev.shiftKey && canChange) { ev.preventDefault(); nextMode(); }
               else if (ev.key === 'Escape' && conversation.running && onStop) { onStop(); }
             }} />
           <div className="c-crow">

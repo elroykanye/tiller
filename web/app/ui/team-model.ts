@@ -11,6 +11,14 @@ import type { TaskState } from './sample';
 export type LaneShown = 'running' | 'waiting' | 'queued' | 'paused' | 'pausing' | 'stopped' | 'interrupted' | 'idle';
 export type ManagerShown = 'running' | 'waiting' | 'paused' | 'planning' | 'plan_stopped' | 'stopped';
 
+/** Accept whole token counts, optionally grouped with commas; never guess decimal amounts. */
+export function parseTokenAmount(text: string): number | null {
+  const value = text.trim();
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(value)) return null;
+  const amount = Number(value.replaceAll(',', ''));
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+}
+
 export const STATE_LABEL: Record<LaneShown, string> = {
   waiting: 'waiting on you', running: 'running', idle: 'idle', queued: 'queued', paused: 'paused', pausing: 'pausing',
   stopped: 'stopped', interrupted: 'interrupted',
@@ -38,7 +46,7 @@ export const ENVS: { id: LaneSpec['environment']; label: string }[] = [
 export const WHO: Record<Authority, string> = { manager: 'Manager', ask: 'Ask me', never: 'Never' };
 export const JOBS: { id: Job; label: string; detail: string }[] = [
   { id: 'hourly', label: 'Check every lane each hour', detail: 'posts one status line per lane in the channel' },
-  { id: 'idle', label: 'Give an idle lane its next task', detail: 'lanes never sit idle while there is work' },
+  { id: 'idle', label: 'Give an idle lane its next task', detail: 'the manager checks for work when lanes are idle' },
   { id: 'morning', label: 'Morning summary for you at 08:00', detail: 'what landed, what is blocked, what needs you' },
   { id: 'handover', label: 'Write a handover before a stop or compaction', detail: 'what is done, what is open, the next step' },
 ];
@@ -123,7 +131,7 @@ export function nextLaneSpec(team: Team): LaneSpec {
   const last = team.lanes[team.lanes.length - 1];
   return {
     name: `Lane ${n}`, model: last?.model ?? team.managerModel, scope: '', environment: 'worktree', dockerImage: null,
-    mode: 'ask_edits', dailyTokens: last?.dailyTokens ?? team.limits.dailyTokens, deadline: null, showStatus: false,
+    mode: 'ask_edits', dailyTokens: 0, deadline: null, showStatus: false,
   };
 }
 export const askCount = (team: Team): number => Object.values(team.rules).filter((v) => v === 'ask').length;
@@ -178,7 +186,7 @@ export function sourceLabel(s: Source): string {
 
 export function budgetText(b: Budget, label?: string): string {
   const used = `${b.estimated ? '~' : ''}${formatTokens(b.used)}`;
-  if (!(b.limit > 0)) return `${used} used · no daily cap`;
+  if (!(b.limit > 0)) return `${used} used · ${label ? 'no overall team cap' : 'no separate lane cap'}`;
   return `${used} / ${formatTokens(b.limit)}${label ? ` ${label}` : ''}`;
 }
 /** Ten steps of the prototype's budget scale; null when there is no cap to measure against. */

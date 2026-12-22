@@ -4,11 +4,17 @@ import type { Lane, Team } from '../../lib/teams-api';
 import { mockSnapshot } from './teams-mock';
 import {
   askCount, budgetText, cardState, envLabel, inboxWho, laneDisplayState, laneModelName, letterAuthor, modelLabel, needsYouCount,
-  MANAGER_LABEL, openInbox, parseMention, retryTaskCommand, retryTaskReason, ruleTag, sourceLabel, teamManagerState,
+  MANAGER_LABEL, openInbox, parseMention, parseTokenAmount, retryTaskCommand, retryTaskReason, ruleTag, sourceLabel, teamManagerState,
 } from './team-model';
 
 const team = (): Team => structuredClone(mockSnapshot.teams[0]);
 const lane = (t: Team, id: string): Lane => t.lanes.find((l) => l.id === id)!;
+
+it('accepts whole token amounts with optional comma grouping without guessing malformed numbers', () => {
+  expect(parseTokenAmount('12,000,000')).toBe(12_000_000);
+  expect(parseTokenAmount('12000000')).toBe(12_000_000);
+  for (const value of ['1,5', '1.5', '0', '9,00,000', '9007199254740992']) expect(parseTokenAmount(value)).toBeNull();
+});
 
 describe('retrying saved work', () => {
   it('retries a legacy blocked task with measured edits and a checkpoint when its result is missing', () => {
@@ -79,8 +85,11 @@ describe('labels', () => {
   });
   it('budget text uses raw tokens, flags an estimate, and never invents a cap', () => {
     expect(budgetText({ day: 'd', used: 182_000, limit: 400_000, estimated: false })).toBe('182k / 400k');
+    expect(budgetText({ day: 'd', used: 4_999_999, limit: 5_000_000, estimated: false }, 'today')).toBe('4,999,999 / 5M today');
+    expect(budgetText({ day: 'd', used: 5_000_001, limit: 5_000_000, estimated: false }, 'today')).toBe('5,000,001 / 5M today');
     expect(budgetText({ day: 'd', used: 439_000, limit: 2_000_000, estimated: true }, 'today')).toBe('~439k / 2M today');
-    expect(budgetText({ day: 'd', used: 5_000, limit: 0, estimated: false })).toBe('5k used · no daily cap');
+    expect(budgetText({ day: 'd', used: 5_000, limit: 0, estimated: false })).toBe('5k used · no separate lane cap');
+    expect(budgetText({ day: 'd', used: 5_000, limit: 0, estimated: false }, 'team budget today')).toBe('5k used · no overall team cap');
   });
   it('counts the rules that ask you', () => {
     expect(askCount(team())).toBe(6);

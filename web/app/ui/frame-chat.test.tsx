@@ -1,7 +1,7 @@
 // The Conversation tab of the Calm frame shows the selected task's chat; a task without one keeps its note, and answers
 // stay with their task when you switch away and back.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from './test-render';
+import { render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -62,6 +62,19 @@ describe('changing the permission from the conversation', () => {
     expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Changing to Edit auto…');
     rerender(<CalmFrame workspace={sampleWorkspace} conversations={withPolicy('allow_edits')} routes={{ onTeamCommand }} />);
     expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Edit auto');
+  });
+
+  it('does not revive an old pending permission after a later external change', async () => {
+    const user = userEvent.setup();
+    const onTeamCommand = vi.fn();
+    const view = render(<CalmFrame workspace={sampleWorkspace} conversations={withPolicy('ask_edits')} routes={{ onTeamCommand }} />);
+    await user.click(task(new RegExp(first.title)));
+    await user.click(screen.getByRole('button', { name: /Permission mode/ }));
+    view.rerender(<CalmFrame workspace={sampleWorkspace} conversations={withPolicy('allow_edits')} routes={{ onTeamCommand }} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Edit auto'));
+    view.rerender(<CalmFrame workspace={sampleWorkspace} conversations={withPolicy('ask_edits')} routes={{ onTeamCommand }} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Permission mode/ })).toHaveTextContent('Ask before edits'));
+    expect(screen.getByRole('button', { name: /Permission mode/ })).toBeEnabled();
   });
 
   it('shows each task its own lane permission, not one shared value', async () => {

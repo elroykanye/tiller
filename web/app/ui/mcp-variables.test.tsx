@@ -1,12 +1,14 @@
 // Variables for an added local server (decided 16 Dec): typed here, kept by the keyring, given to that server alone.
-import { fireEvent, render, screen, waitFor, within } from './test-render';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from './test-render';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { McpSettings } from './mcp-settings';
 import { variableProblem } from './mcp-variables';
 import { choose } from './settings-pick';
 import table from '../../../tests/fixtures/mcp-variable-names.json';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';
+import { resetSetupDraftsForTests } from './setup-draft';
+import { resetTrackedSettingsSavesForTests } from './tracked-settings-save';
 
 type Saved = { name: string; type: string; command?: string; variables?: Record<string, string | null>; variableProblem?: string };
 let servers: Record<string, Saved>; let refuse: string | null;
@@ -23,11 +25,14 @@ beforeEach(() => {
     return {} as never;
   });
 });
+afterEach(() => { resetSetupDraftsForTests(); resetTrackedSettingsSavesForTests(); });
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label, { selector: 'input' }), { target: { value } });
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const local = async () => {
   render(<McpSettings />);
   await screen.findByRole('region', { name: 'MCP servers' });
+  const discard = screen.queryByRole('button', { name: 'Discard server draft' });
+  if (discard) fireEvent.click(discard);
   choose('Transport', 'Local executable');
   type('Name', 'images'); type('Executable', '/usr/bin/example');
   fireEvent.click(screen.getByRole('switch', { name: 'I trust this executable' }));
@@ -37,6 +42,106 @@ const addButton = () => screen.getByRole('button', { name: 'Add server' });
 it('judges names like the engine does', () => {
   for (const name of table.allowed) expect(variableProblem(name), name).toBeNull();
   for (const [name, reason] of Object.entries(table.refused)) expect(variableProblem(name), JSON.stringify(name)).toBe(reason);
+});
+
+it('preserves a new variable draft and its in-flight save across reopening', async () => {
+  servers = { images: { name: 'images', type: 'stdio', command: 'x', variables: {} } };
+  const original = vi.mocked(request).getMockImplementation()!;
+  let finish!: () => void;
+  vi.mocked(request).mockImplementation(async (path, body, ...rest) => {
+    if (path === 'connectors/server/images' && (body as { action?: string })?.action === 'add_variable') return new Promise((resolve) => {
+      finish = () => { servers.images.variables = { API_TOKEN: null }; resolve({}); };
+    }) as never;
+    return original(path, body, ...rest);
+  });
+  const first = render(<McpSettings />);
+  let card = await screen.findByRole('region', { name: 'images' });
+  fireEvent.click(within(card).getByRole('button', { name: 'Add variable to images' }));
+  type('New variable name', 'API_TOKEN'); type('New variable value', 'fixture-draft');
+  first.unmount();
+  const second = render(<McpSettings />);
+  card = await screen.findByRole('region', { name: 'images' });
+  fireEvent.click(within(card).getByRole('button', { name: 'Resume variable to images' }));
+  expect(within(card).getByLabelText('New variable value', { selector: 'input' })).toHaveValue('fixture-draft');
+  fireEvent.click(within(card).getByRole('button', { name: 'Save variable' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  // The server can persist the variable before the response reaches the page.
+  servers.images.variables = { API_TOKEN: null };
+  second.unmount(); render(<McpSettings />);
+  card = await screen.findByRole('region', { name: 'images' });
+  expect(within(card).getByRole('status')).toHaveTextContent('Saving variable change for images');
+  expect(within(card).getByRole('button', { name: 'Resume variable to images' })).toBeDisabled();
+  await act(async () => { finish(); });
+  expect(await within(card).findByText('API_TOKEN')).toBeInTheDocument();
+  await waitFor(() => expect(within(card).getByRole('button', { name: 'Add variable to images' })).toBeEnabled());
+  expect(document.body.innerHTML).not.toContain('fixture-draft');
+  expect(vi.mocked(request).mock.calls.filter(([path, body]) => path === 'connectors/server/images' && (body as { action?: string })?.action === 'add_variable')).toHaveLength(1);
+});
+
+it('explains why an open removal confirmation must wait for another server change', async () => {
+  servers = { images: { name: 'images', type: 'stdio', command: 'x', variables: {} } };
+  const original = vi.mocked(request).getMockImplementation()!;
+  let finish!: () => void;
+  vi.mocked(request).mockImplementation(async (path, body, ...rest) => {
+    if (path === 'connectors/server/images' && (body as { action?: string })?.action === 'add_variable') return new Promise((resolve) => {
+      finish = () => { servers.images.variables = { API_TOKEN: null }; resolve({}); };
+    }) as never;
+    return original(path, body, ...rest);
+  });
+  const first = render(<McpSettings />);
+  const firstCard = await within(first.container).findByRole('region', { name: 'images' });
+  fireEvent.click(within(firstCard).getByRole('button', { name: 'Remove' }));
+  const confirmation = within(firstCard).getByRole('dialog', { name: 'Remove MCP server' });
+  const second = render(<McpSettings />);
+  const secondCard = await within(second.container).findByRole('region', { name: 'images' });
+  fireEvent.click(within(secondCard).getByRole('button', { name: 'Add variable to images' }));
+  fireEvent.change(within(secondCard).getByLabelText('New variable name', { selector: 'input' }), { target: { value: 'API_TOKEN' } });
+  fireEvent.change(within(secondCard).getByLabelText('New variable value', { selector: 'input' }), { target: { value: 'fixture' } });
+  fireEvent.click(within(secondCard).getByRole('button', { name: 'Save variable' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(within(confirmation).getByRole('button', { name: 'Remove server' })).toBeDisabled();
+  expect(within(confirmation).getByRole('status')).toHaveTextContent('Wait for the current server change');
+  await act(async () => { finish(); });
+  await waitFor(() => expect(within(confirmation).getByRole('button', { name: 'Remove server' })).toBeEnabled());
+});
+
+it('keeps a replacement value masked and resumable after reopening', async () => {
+  servers = { images: { name: 'images', type: 'stdio', command: 'x', variables: { TOKEN: null } } };
+  const first = render(<McpSettings />);
+  let card = await screen.findByRole('region', { name: 'images' });
+  fireEvent.click(within(card).getByRole('button', { name: 'Replace TOKEN' }));
+  fireEvent.change(within(card).getByLabelText('New value of TOKEN', { selector: 'input' }), { target: { value: 'fixture-replacement' } });
+  first.unmount(); render(<McpSettings />);
+  card = await screen.findByRole('region', { name: 'images' });
+  fireEvent.click(within(card).getByRole('button', { name: 'Resume TOKEN' }));
+  const input = within(card).getByLabelText('New value of TOKEN', { selector: 'input' });
+  expect(input).toHaveAttribute('type', 'password');
+  expect(input).toHaveValue('fixture-replacement');
+  fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+  expect(within(card).getByRole('button', { name: 'Replace TOKEN' })).toBeEnabled();
+});
+
+it('shows a failed variable save after reopening and preserves its draft', async () => {
+  servers = { images: { name: 'images', type: 'stdio', command: 'x', variables: {} } };
+  const original = vi.mocked(request).getMockImplementation()!;
+  let fail!: (error: Error) => void;
+  vi.mocked(request).mockImplementation(async (path, body, ...rest) => {
+    if (path === 'connectors/server/images' && (body as { action?: string })?.action === 'add_variable') return new Promise((_resolve, reject) => { fail = reject; }) as never;
+    return original(path, body, ...rest);
+  });
+  const first = render(<McpSettings />);
+  let card = await screen.findByRole('region', { name: 'images' });
+  fireEvent.click(within(card).getByRole('button', { name: 'Add variable to images' }));
+  type('New variable name', 'API_TOKEN'); type('New variable value', 'fixture-draft');
+  fireEvent.click(within(card).getByRole('button', { name: 'Save variable' }));
+  await waitFor(() => expect(fail).toBeDefined());
+  first.unmount(); render(<McpSettings />);
+  card = await screen.findByRole('region', { name: 'images' });
+  await act(async () => { fail(new Error('Keyring unavailable')); });
+  expect(await within(card).findByRole('alert')).toHaveTextContent('Keyring unavailable');
+  await waitFor(() => expect(within(card).getByRole('button', { name: 'Resume variable to images' })).toBeEnabled());
+  fireEvent.click(within(card).getByRole('button', { name: 'Resume variable to images' }));
+  expect(within(card).getByLabelText('New variable value', { selector: 'input' })).toHaveValue('fixture-draft');
 });
 
 it('adds a server with its variables, and the page then holds names only', async () => {
@@ -82,7 +187,7 @@ it('keeps what was typed when the keyring refuses', async () => {
   press('Add variable'); type('Variable 1 name', 'TOKEN'); type('Variable 1 value', 'fixture-secret');
   refuse = 'Unlock the system keyring and try again.';
   press('Add server');
-  expect(await screen.findByText(refuse)).toBeInTheDocument();
+  expect(await screen.findByText(/Unlock the system keyring and try again/)).toBeInTheDocument();
   expect(screen.getByLabelText('Variable 1 value', { selector: 'input' })).toHaveValue('fixture-secret');
 });
 
@@ -126,13 +231,40 @@ it('adds a variable to a server that is already there, and keeps what was typed 
   type('New variable name', 'LATER');
   refuse = 'Unlock the system keyring and try again.';
   fireEvent.click(save());
-  expect(await within(card).findByText(refuse)).toBeInTheDocument();
+  expect(await within(card).findByText(/Unlock the system keyring and try again/)).toBeInTheDocument();
   expect(screen.getByLabelText('New variable value', { selector: 'input' })).toHaveValue('fixture-later');
   refuse = null;
   await waitFor(() => expect(save()).toBeEnabled());
   fireEvent.click(save());
   await waitFor(() => expect(within(card).queryByRole('group', { name: 'New variable for images' })).toBeNull());
-  expect(request).toHaveBeenLastCalledWith('connectors');
+  expect(request).toHaveBeenLastCalledWith('connectors', undefined, undefined, expect.any(AbortSignal));
   expect(request).toHaveBeenCalledWith('connectors/server/images', { action: 'add_variable', variable: 'LATER', value: 'fixture-later', secret: true });
   expect(document.body.innerHTML).not.toContain('fixture-later');
+});
+
+it('reports a saved variable separately from a failed refresh and clears the secret', async () => {
+  let reads = 0, writes = 0;
+  servers = { images: { name: 'images', type: 'stdio', command: 'x', variables: { TOKEN: null } } };
+  vi.mocked(request).mockReset().mockImplementation(async (path, body) => {
+    if (path === 'connectors') {
+      if (++reads === 2) throw new Error('List unavailable');
+      return { servers, sign_in: {} } as never;
+    }
+    if ((body as { action?: string })?.action === 'set_variable') { writes++; return {} as never; }
+    if (path === 'state') return { projects: [] } as never;
+    if (path === 'keys') return { keys: [] } as never;
+    return { approvals: [] } as never;
+  });
+  render(<McpSettings />);
+  const card = await screen.findByRole('region', { name: 'images' });
+  fireEvent.click(within(card).getByRole('button', { name: 'Replace TOKEN' }));
+  fireEvent.change(within(card).getByLabelText('New value of TOKEN', { selector: 'input' }), { target: { value: 'fixture-replacement-unique' } });
+  fireEvent.click(within(card).getByRole('button', { name: 'Save TOKEN' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('variable change was saved, but the server list could not refresh');
+  await waitFor(() => expect(within(card).queryByLabelText('New value of TOKEN', { selector: 'input' })).toBeNull());
+  expect(within(card).getByRole('button', { name: 'Replace TOKEN' })).toBeDisabled();
+  expect(document.body.innerHTML).not.toContain('fixture-replacement-unique');
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh MCP servers' }));
+  await waitFor(() => expect(within(card).getByRole('button', { name: 'Replace TOKEN' })).toBeEnabled());
+  expect(writes).toBe(1);
 });

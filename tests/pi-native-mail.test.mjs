@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -7,6 +7,86 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {installMail,service,watchFolder} from '../crates/providers/assets/native-mail.mjs';
+
+test('a failed team usage receipt survives restart and is retried before another model request',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'tiller-usage-retry-'));
+  const dir=join(root,'session'),calls=[],notices=[];
+  const server=createServer(socket=>socket.once('data',data=>{
+    const call=JSON.parse(data.toString());calls.push(call);
+    if(call.operation==='team_usage' && calls.filter(c=>c.operation==='team_usage').length<=2)
+      socket.end('{"error":"temporary failure"}\n');
+    else socket.end(JSON.stringify({result:['team_request','team_cache_warm','team_compaction_gate'].includes(call.operation)?{allowed:true}:{receipt:true}})+'\n');
+  }));
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
+  const entry={type:'message',id:'reply-1',message:{role:'assistant',usage:{input:1}}};
+  const history=[entry];
+  let aborted=0;
+  const context={isIdle:()=>false,sessionManager:{getSessionId:()=>'session',getLeafId:()=>history.at(-1).id,getBranch:()=>history,getEntries:()=>history},
+    model:{provider:'fixture',id:'model'},ui:{notify:message=>notices.push(message)},abort:()=>{aborted++;}};
+  const lease={dir,epoch:'fixture',unqueuedUsage:new Set()};
+  function start(){
+    const handlers=new Map();
+    installMail({registerTool(){},registerCommand(){},on(name,handler){handlers.set(name,handler);}},lease);
+    handlers.get('session_start')({},context);
+    return handlers;
+  }
+  let handlers;
+  try{
+    await mkdir(dir);await writeFile(join(dir,'team-binding.json'),'{}');
+    handlers=start();
+    await handlers.get('turn_end')({message:entry.message,toolResults:[]});
+    assert.match(notices[0],/temporary failure/);
+    assert.equal(existsSync(join(dir,'usage-pending','cmVwbHktMQ.pending')),true);
+    handlers.get('session_shutdown')();
+    handlers=start();
+    await handlers.get('before_provider_request')({},context);
+    assert.equal(aborted,1);
+    assert.equal(existsSync(join(dir,'usage-pending','cmVwbHktMQ.pending')),true);
+    await handlers.get('before_provider_request')({},context);
+    assert.equal(aborted,1);
+    assert.deepEqual(calls.map(c=>c.operation),['team_reply','team_usage','team_usage','team_usage','team_request']);
+    assert.equal(calls[1].request,calls[2].request);
+    assert.equal(calls[1].request,calls[3].request);
+    assert.equal(existsSync(join(dir,'usage-pending','cmVwbHktMQ.pending')),false);
+    const compacted={type:'compaction',id:'compact-1',usage:{input:3,output:2}};
+    history.push(compacted);
+    await handlers.get('session_compact')({compactionEntry:compacted},context);
+    assert.equal(calls.at(-2).operation,'team_usage');
+    assert.equal(calls.at(-2).entry,'compact-1');
+    assert.equal(calls.at(-1).operation,'lifecycle_checkpoint');
+    history.push({type:'usage',id:'warm-1',kind:'cache_warm',usage:{cacheRead:9}});
+    lease.onTeamUsage('warm-1');
+    for(let n=0;n<100 && !calls.some(c=>c.operation==='team_usage' && c.entry==='warm-1');n++)await delay(10);
+    assert.ok(calls.some(c=>c.operation==='team_usage' && c.entry==='warm-1'));
+    assert.equal(await lease.allowCacheWarm(),true);
+    assert.equal(calls.at(-1).operation,'team_cache_warm');
+    assert.equal(await lease.allowCompaction('openai-codex'),true);
+    assert.equal(calls.at(-1).operation,'team_compaction_gate');
+    assert.equal(calls.at(-1).args.provider,'openai-codex');
+  }finally{
+    handlers?.get('session_shutdown')();
+    await new Promise(resolve=>server.close(resolve));
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
+test('script failures are tool errors and a timeout warns that the remote result is unknown',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'tiller-script-result-'));
+  const dir=join(root,'session'), tools=new Map();
+  const replies=[{timedOut:true,exitCode:null,warning:'The remote outcome is unknown; check it before retrying a write.'},{timedOut:false,exitCode:2},{timedOut:false,exitCode:0}];
+  const server=createServer(socket=>socket.once('data',()=>socket.end(JSON.stringify({result:replies.shift()})+'\n')));
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
+  try{
+    installMail({registerTool(tool){tools.set(tool.name,tool);},registerCommand(){},on(){}},{dir,epoch:'fixture'});
+    const run=tools.get('script_run');
+    const context={sessionManager:{getSessionId:()=>'session',getLeafId:()=>'entry'}};
+    const timedOut=await run.execute('1',{name:'fixture',arguments:[]},undefined,undefined,context);
+    assert.equal(timedOut.isError,true);
+    assert.match(timedOut.content[0].text,/remote outcome is unknown/);
+    assert.equal((await run.execute('2',{name:'fixture',arguments:[]},undefined,undefined,context)).isError,true);
+    assert.notEqual((await run.execute('3',{name:'fixture',arguments:[]},undefined,undefined,context)).isError,true);
+  }finally{await new Promise(resolve=>server.close(resolve));await rm(root,{recursive:true,force:true});}
+});
 
 test('an independent review gets its durable receipt after a slow project check',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-review-receipt-'));
@@ -104,6 +184,7 @@ test('a settled continuation returns its final answer to the original assignment
 
 test('a notification waits for Pi to settle without restricting the active human turn',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-mail-'));
+  const priorMcp=process.env.TILLER_ALLOW_MCP;
   const dir=join(root,'session');
   const handlers=new Map();
   const sent=[];
@@ -141,6 +222,12 @@ test('a notification waits for Pi to settle without restricting the active human
     assert.equal(sent.length,1);
     assert.deepEqual(sent[0].options,{triggerTurn:true});
     assert.equal(handlers.get('tool_call')({toolName:'background_start'}).block,true);
+    process.env.TILLER_ALLOW_MCP='1';
+    assert.equal(handlers.get('tool_call')({toolName:'mcp__fixture__look'}).block,true);
+    await writeFile(join(dir,'team-binding.json'),'{}');
+    assert.equal(handlers.get('tool_call')({toolName:'mcp__fixture__look'}),undefined);
+    delete process.env.TILLER_ALLOW_MCP;
+    assert.equal(handlers.get('tool_call')({toolName:'mcp__fixture__look'}).block,true);
     await writeFile(join(dir,'stop-fixture'),'stop');
     await writeFile(join(dir,'mail','background:next.json'),JSON.stringify({
       version:1,key:'background:next',target:'session',source:'fixture',text:'Next exit',
@@ -150,6 +237,7 @@ test('a notification waits for Pi to settle without restricting the active human
     await delay(50);
     assert.equal(sent.length,1);
   }finally{
+    if(priorMcp===undefined) delete process.env.TILLER_ALLOW_MCP; else process.env.TILLER_ALLOW_MCP=priorMcp;
     handlers.get('session_shutdown')?.();
     await new Promise(resolve=>server.close(resolve));
     await rm(root,{recursive:true,force:true});

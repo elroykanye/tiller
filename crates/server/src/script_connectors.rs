@@ -38,11 +38,31 @@ pub(super) async fn delete_script(
     Ok(Json(json!({"name":name,"deleted":true})))
 }
 #[derive(Deserialize)]
+pub(super) struct ScriptExpectation {
+    current: Option<bool>,
+    #[serde(rename = "default")]
+    default_access: Option<bool>,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(super) enum ScriptAccess {
-    Default { enabled: bool },
-    Project { project: String, enabled: bool },
-    Inherit { project: String },
+    Default {
+        enabled: bool,
+        #[serde(default)]
+        expected: Option<ScriptExpectation>,
+    },
+    Project {
+        project: String,
+        enabled: bool,
+        #[serde(default)]
+        expected: Option<ScriptExpectation>,
+    },
+    Inherit {
+        project: String,
+        #[serde(default)]
+        expected: Option<ScriptExpectation>,
+    },
 }
 
 pub(super) async fn script_access(
@@ -62,7 +82,9 @@ pub(super) async fn script_access(
         return Err(error(StatusCode::NOT_FOUND, "Script connector not found."));
     }
     let project = match &action {
-        ScriptAccess::Project { project, .. } | ScriptAccess::Inherit { project } => Some(project),
+        ScriptAccess::Project { project, .. } | ScriptAccess::Inherit { project, .. } => {
+            Some(project)
+        }
         _ => None,
     };
     if let Some(project) = project
@@ -85,18 +107,41 @@ pub(super) async fn script_access(
             "Could not read connector settings.",
         )
     })?;
+    let expected = match &action {
+        ScriptAccess::Default { expected, .. }
+        | ScriptAccess::Project { expected, .. }
+        | ScriptAccess::Inherit { expected, .. } => expected.as_ref(),
+    };
+    if let Some(expected) = expected {
+        let current = match project {
+            Some(project) => settings
+                .project_scripts
+                .get(project)
+                .and_then(|entries| entries.get(&name)),
+            None => settings.script_defaults.get(&name),
+        };
+        let inherited = project.and_then(|_| settings.script_defaults.get(&name));
+        if current.copied() != expected.current || inherited.copied() != expected.default_access {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Connector access changed elsewhere. Review the current setting before trying again.",
+            ));
+        }
+    }
     match action {
-        ScriptAccess::Default { enabled } => {
+        ScriptAccess::Default { enabled, .. } => {
             settings.script_defaults.insert(name, enabled);
         }
-        ScriptAccess::Project { project, enabled } => {
+        ScriptAccess::Project {
+            project, enabled, ..
+        } => {
             settings
                 .project_scripts
                 .entry(project)
                 .or_default()
                 .insert(name, enabled);
         }
-        ScriptAccess::Inherit { project } => {
+        ScriptAccess::Inherit { project, .. } => {
             if let Some(overrides) = settings.project_scripts.get_mut(&project) {
                 overrides.remove(&name);
             }
@@ -192,6 +237,13 @@ pub(super) fn prepare(app: &App, args: &Value) -> Result<(Script, Value), String
     let arguments = args["arguments"]
         .as_array()
         .ok_or("Provide script arguments as a list.")?;
+    let timeout = match args.get("timeout_seconds") {
+        None => 300,
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| (1..=600).contains(seconds))
+            .ok_or("Choose a script timeout between 1 and 600 seconds.")?,
+    };
     if arguments.len() > 32
         || arguments.iter().any(|arg| {
             arg.as_str()
@@ -207,7 +259,10 @@ pub(super) fn prepare(app: &App, args: &Value) -> Result<(Script, Value), String
         .find(|s| s.name == name)
         .ok_or("Script connector not found.")?;
     let pin = script.pin()?;
-    Ok((script, json!({"pin":pin,"arguments":arguments})))
+    Ok((
+        script,
+        json!({"pin":pin,"arguments":arguments,"timeout_seconds":timeout}),
+    ))
 }
 
 pub(super) fn list_for_pi(app: &App) -> Result<Value, String> {
@@ -251,6 +306,11 @@ mod tests {
                 .await
                 .is_ok()
         );
+        let stale_default = change(
+            json!({"action":"default","enabled":true,"expected":{"current":null,"default":null}}),
+        )
+        .await;
+        assert_eq!(stale_default.unwrap_err().0, StatusCode::CONFLICT);
         assert!(
             !app.connectors
                 .load()
@@ -261,6 +321,17 @@ mod tests {
             change(json!({"action":"project","project":"p","enabled":true}))
                 .await
                 .is_ok()
+        );
+        let stale_project = change(
+            json!({"action":"inherit","project":"p","expected":{"current":true,"default":true}}),
+        )
+        .await;
+        assert_eq!(stale_project.unwrap_err().0, StatusCode::CONFLICT);
+        assert!(
+            app.connectors
+                .load()
+                .unwrap()
+                .script_enabled("p", "fixture")
         );
         assert!(
             app.connectors

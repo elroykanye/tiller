@@ -45,6 +45,27 @@ fn instant(ms: i64) -> Result<String> {
         .ok_or_else(|| Error::Invalid("Invalid clock".into()))?
         .to_rfc3339())
 }
+
+// Older usage receipts predate provider attribution. A retry can supply the
+// newly available field without creating a second charge or rewriting history.
+fn same_receipt(old: &str, new: &str) -> bool {
+    if old == new {
+        return true;
+    }
+    let (Ok(old), Ok(mut new)) = (
+        serde_json::from_str::<Value>(old),
+        serde_json::from_str::<Value>(new),
+    ) else {
+        return false;
+    };
+    if old["command"]["kind"] == "usage" && old["command"].get("provider").is_none() {
+        if let Some(command) = new["command"].as_object_mut() {
+            command.remove("provider");
+        }
+        return old == new;
+    }
+    false
+}
 pub(crate) fn id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -58,8 +79,7 @@ pub(crate) fn lane(spec: &LaneSpec, ms: i64, tz: &str) -> Result<Value> {
     value.as_object_mut().unwrap().extend(json!({"id":id(),"session":null,"budget":budget(ms,tz,spec.daily_tokens)?,"taskId":null,"state":"idle","status":"","handover":null}).as_object().unwrap().clone());
     Ok(value)
 }
-fn create(mut spec: TeamSpec, project: &str, ms: i64) -> Result<Value> {
-    spec.inherit_lane_budgets();
+fn create(spec: TeamSpec, project: &str, ms: i64) -> Result<Value> {
     spec.validate().map_err(Error::Invalid)?;
     let lanes = spec
         .lanes
@@ -88,6 +108,8 @@ fn rebase_budgets(conn: &Connection, project: &str, team: &mut Value, ms: i64) -
     let today = budget_day(ms, zone).map_err(Error::Invalid)?;
     let mut totals = std::collections::HashMap::<String, (u64, bool)>::new();
     let mut overall = (0u64, false);
+    let mut providers = std::collections::BTreeMap::<String, u64>::new();
+    let mut unattributed = 0u64;
     let mut stmt=conn.prepare("SELECT r.payload,e.data FROM receipts r JOIN events e ON e.seq=json_extract(r.result,'$.cursor') AND e.project=r.project WHERE r.project=? AND json_extract(r.payload,'$.teamId')=? AND json_extract(r.payload,'$.command.kind')='usage'")?;
     for row in stmt.query_map(params![project, team["id"].as_str().unwrap()], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -115,6 +137,15 @@ fn rebase_budgets(conn: &Connection, project: &str, team: &mut Value, ms: i64) -
         total.1 |= estimated;
         overall.0 = overall.0.saturating_add(tokens);
         overall.1 |= estimated;
+        if let Some(provider) = cmd["provider"]
+            .as_str()
+            .filter(|name| !name.is_empty() && name.len() <= 200)
+        {
+            let total = providers.entry(provider.to_owned()).or_default();
+            *total = total.saturating_add(tokens);
+        } else {
+            unattributed = unattributed.saturating_add(tokens);
+        }
     }
     let set = |budget: &mut Value, (used, estimated): (u64, bool)| {
         budget["used"] = json!(used);
@@ -122,6 +153,7 @@ fn rebase_budgets(conn: &Connection, project: &str, team: &mut Value, ms: i64) -
         budget["estimated"] = json!(estimated);
     };
     set(&mut team["budget"], overall);
+    team["budget"]["providerUsage"] = json!({"providers":providers,"unattributed":unattributed});
     for lane in team["lanes"].as_array_mut().unwrap() {
         let usage = std::iter::once(&lane["session"])
             .chain(lane["previousSessions"].as_array().into_iter().flatten())
@@ -355,7 +387,7 @@ impl Store {
             )
             .optional()?
         {
-            if old != payload {
+            if !same_receipt(&old, &payload) {
                 return Err(Error::Conflict(
                     "Request ID was already used for another command".into(),
                 ));

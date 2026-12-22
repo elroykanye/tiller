@@ -1,4 +1,4 @@
-import {watch,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
+import {watch,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {createConnection} from 'node:net';
 import {randomUUID} from 'node:crypto';
@@ -40,7 +40,7 @@ export function service(lease,session,entry,operation,args,request,signal) {
     signal?.addEventListener('abort',cancel,{once:true});
     socket.on('close',()=>signal?.removeEventListener('abort',cancel));
     socket.setTimeout(serviceTimeout(operation),()=>socket.destroy(Error('Tiller service timed out.')));
-    socket.on('error',reject);
+    socket.on('error',error=>{error.tillerTransport=true;reject(error);});
     socket.on('connect',()=>socket.write(JSON.stringify({v:1,session,epoch:lease.epoch,entry,operation,args,request})+'\n'));
     socket.on('data',chunk=>{
       buffer+=chunk;
@@ -48,10 +48,10 @@ export function service(lease,session,entry,operation,args,request,signal) {
       if(buffer.endsWith('\n')){
         socket.end();
         try{const reply=JSON.parse(buffer);if(reply.error)reject(Error(reply.error));else resolve(reply.result);}
-        catch(e){reject(e);}
+        catch(e){e.tillerTransport=true;reject(e);}
       }
     });
-    socket.on('end',()=>{if(!buffer.endsWith('\n'))reject(Error('Tiller service closed the connection.'));});
+    socket.on('end',()=>{if(!buffer.endsWith('\n')){const error=Error('Tiller service closed the connection.');error.tillerTransport=true;reject(error);}});
     if(signal?.aborted)cancel();
   });
 }
@@ -79,11 +79,12 @@ export function installMail(pi,lease){
       async execute(_id,args,_signal,_update,context){
         const result=await service(lease,context.sessionManager.getSessionId(),context.sessionManager.getLeafId(),name,args,_id,
           ['prepare_npm_dependencies','script_run'].includes(name)?_signal:undefined);
-        return {content:[{type:'text',text:JSON.stringify(result)}],details:{}};
+        const failed=name==='script_run' && (result?.timedOut===true || result?.exitCode!==0);
+        return {content:[{type:'text',text:JSON.stringify(result)}],details:{},...(failed?{isError:true}:{})};
       }});
   }
   register('script_list','List built-in and user-configured script connectors.',{});
-  register('script_run','Request approval to run a built-in or configured script with explicit arguments and its declared keys.',{name:txt,arguments:{type:'array',items:txt,maxItems:32}},['name','arguments']);
+  register('script_run','Request approval to run a built-in or configured script with explicit arguments and its declared keys. The default timeout is 300 seconds; choose 1–600 seconds if needed.',{name:txt,arguments:{type:'array',items:txt,maxItems:32},timeout_seconds:{type:'integer',minimum:1,maximum:600}},['name','arguments']);
   register('pa_status','Inspect all open teams, their managers, activity and budgets. Messaging requires a per-team grant.',{});
   register('pa_team_details','Inspect an open team’s overview, or page its tasks, lanes, inbox or channel.',{projectId:txt,teamId:txt,section:txt,id:txt,offset:{type:'integer',minimum:0}},['projectId','teamId']);
   register('pa_message','Ask the manager of a team granted for messaging. The answer returns to this Pi session.',{projectId:txt,teamId:txt,message:txt},['projectId','teamId','message']);
@@ -262,6 +263,35 @@ export function installMail(pi,lease){
     writeFileSync(join(lease.dir,'delivery-error.json'),JSON.stringify({at:Date.now(),reason}),{mode:0o600});
     ctx.ui.notify(reason,'error');
   };
+  // Keep a durable marker until the service has acknowledged the usage receipt.
+  // The service deduplicates by session and Pi entry, including after a timeout.
+  const usageQueue=join(lease.dir,'usage-pending');
+  const unsavedUsage=new Set();
+  const usageFile=entry=>{
+    if(typeof entry!=='string'||!entry||Buffer.byteLength(entry)>128)throw Error('Invalid Pi usage entry.');
+    return Buffer.from(entry).toString('base64url')+'.pending';
+  };
+  const queueUsage=entry=>{
+    mkdirSync(usageQueue,{recursive:true,mode:0o700});
+    writeFileSync(join(usageQueue,usageFile(entry)),'',{flag:'a',mode:0o600});
+  };
+  const sendUsage=async(context,entry)=>{
+    const result=await service(lease,context.sessionManager.getSessionId(),entry,'team_usage',{},'usage-'+entry);
+    if(result==null)throw Error('Tiller could not find the saved usage entry; it will retry before the next request.');
+    try{unlinkSync(join(usageQueue,usageFile(entry)));}catch(error){if(error.code!=='ENOENT')throw error;}
+    unsavedUsage.delete(entry);
+  };
+  const retryUsage=async context=>{
+    for(const entry of lease.unqueuedUsage??[]){queueUsage(entry);lease.unqueuedUsage.delete(entry);}
+    for(const entry of unsavedUsage)queueUsage(entry);
+    if(!existsSync(usageQueue))return;
+    for(const name of readdirSync(usageQueue).sort()){
+      if(!name.endsWith('.pending'))continue;
+      const entry=Buffer.from(name.slice(0,-8),'base64url').toString('utf8');
+      if(usageFile(entry)!==name)throw Error('A pending usage receipt is invalid.');
+      await sendUsage(context,entry);
+    }
+  };
   const startDrain=()=>{void drain().catch(reportError);};
   pi.on('session_start',(_,context)=>{
     ctx=context;
@@ -269,6 +299,28 @@ export function installMail(pi,lease){
     setImmediate(startDrain);
   });
   if(existsSync(join(lease.dir,'team-binding.json'))){
+    lease.allowCompaction=async provider=>{
+      if(!ctx || closing)return false;
+      await retryUsage(ctx);
+      const entry=ctx.sessionManager.getLeafId();
+      if(!entry)return false;
+      const decision=await service(lease,ctx.sessionManager.getSessionId(),entry,'team_compaction_gate',{provider},'compaction-check-'+entry);
+      return decision?.allowed===true;
+    };
+    lease.allowCacheWarm=async()=>{
+      if(!ctx || closing)return false;
+      await retryUsage(ctx);
+      const entry=ctx.sessionManager.getLeafId();
+      if(!entry)return false;
+      const decision=await service(lease,ctx.sessionManager.getSessionId(),entry,'team_cache_warm',{},'warm-check-'+entry);
+      return decision?.allowed===true;
+    };
+    lease.onTeamUsage=entry=>{
+      if(!ctx || closing)return;
+      unsavedUsage.add(entry);
+      try{queueUsage(entry);lease.unqueuedUsage?.delete(entry);void sendUsage(ctx,entry).catch(reportError);}
+      catch(error){reportError(error);}
+    };
     let turnSlot;
     pi.on('agent_settled',async(_,context)=>{
       if(!turnSlot)return;
@@ -280,6 +332,7 @@ export function installMail(pi,lease){
     });
     pi.on('before_provider_request',async(_,context)=>{
       try{
+        await retryUsage(context);
         const entry=context.sessionManager.getLeafId();
         const decision=await service(lease,context.sessionManager.getSessionId(),entry,'team_request',{model:{provider:context.model?.provider,id:context.model?.id}},'provider-'+entry);
         if(decision.allowed){turnSlot=decision.turnSlot??turnSlot;return;}
@@ -314,11 +367,17 @@ export function installMail(pi,lease){
     if(existsSync(join(lease.dir,'team-binding.json'))){
       const message=[...ctx.sessionManager.getBranch()].reverse().find(e=>e.type==='message'&&e.message?.role==='assistant');
       if(message){
+        if(event.message?.usage){
+          unsavedUsage.add(message.id);
+          try{queueUsage(message.id);}catch(error){reportError(error);}
+        }
         const current=live;live=undefined;
         if(current?.timer){clearTimeout(current.timer);current.timer=null;}
         if(current)await flushLive(current).catch(reportError);
         await service(lease,ctx.sessionManager.getSessionId(),message.id,'team_reply',current?{streamId:current.id}:{},'reply-'+message.id).catch(reportError);
-        if(event.message?.usage)await service(lease,ctx.sessionManager.getSessionId(),message.id,'team_usage',{},'usage-'+message.id).catch(reportError);
+        if(event.message?.usage){
+          try{queueUsage(message.id);await sendUsage(ctx,message.id);}catch(error){reportError(error);}
+        }
       }
     }
     if(!external&&event.toolResults.length>0&&event.message?.stopReason==='toolUse')
@@ -363,7 +422,13 @@ export function installMail(pi,lease){
     try{await checkpoint(context,'before_compact');}
     catch(e){context.ui.notify(e.message,'error');return {cancel:true};}
   });
-  pi.on('session_compact',async(_,context)=>{
+  pi.on('session_compact',async(event,context)=>{
+    const compacted=context.sessionManager.getEntries().find(e=>e.id===context.sessionManager.getLeafId() && e.type==='compaction') ?? event.compactionEntry;
+    if(existsSync(join(lease.dir,'team-binding.json')) && compacted?.usage){
+      const entry=compacted.id;
+      unsavedUsage.add(entry);
+      try{queueUsage(entry);await sendUsage(context,entry);}catch(error){reportError(error);}
+    }
     try{await checkpoint(context,'after_compact');}catch(e){context.ui.notify(e.message,'warning');}
   });
   pi.on('session_before_switch',async(_,context)=>{
@@ -384,7 +449,8 @@ export function installMail(pi,lease){
   pi.on('before_agent_start',e=>{external=e.messageType==='custom';});
   pi.on('tool_call',event=>{
     // The native owner's service checks whether this turn has an actual Bash grant.
-    if(external && !['script_list','script_run','team_status','team_contact','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_request_review','team_verify','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','prepare_npm_dependencies','review_assignment','return_assignment','project_roots'].includes(event.toolName))
+    const teamMcp = event.toolName.startsWith('mcp__') && process.env.TILLER_ALLOW_MCP === '1' && existsSync(join(lease.dir,'team-binding.json'));
+    if(external && !teamMcp && !['script_list','script_run','team_status','team_contact','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_request_review','team_verify','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','prepare_npm_dependencies','review_assignment','return_assignment','project_roots'].includes(event.toolName))
       return {block:true,reason:'A session notification cannot authorize this action. A human turn is required.'};
   });
   pi.on('session_shutdown',closeDeliveryWatch);

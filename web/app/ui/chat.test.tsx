@@ -176,6 +176,16 @@ describe('the composer', () => {
     await user.keyboard('{Shift>}{Tab}{/Shift}');
   });
 
+  it('allows normal Shift Tab navigation when permission cannot be changed', () => {
+    const change = vi.fn();
+    const { rerender } = render(<ChatView conversation={base({ policy: null })} onModeChange={change} onAnswer={vi.fn()} />);
+    const box = screen.getByRole('textbox', { name: 'Message' });
+    expect(fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true);
+    rerender(<ChatView conversation={base()} modePending="allow_edits" onModeChange={change} onAnswer={vi.fn()} />);
+    expect(fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it('switches a chat’s own mode, and offers no lane-wide edit answer there', async () => {
     const onModeChange = vi.fn();
     render(<Harness start={base({ policy: { mode: 'allow_all', lane: 'this chat', chatId: 'c7' } })} onModeChange={onModeChange} />);

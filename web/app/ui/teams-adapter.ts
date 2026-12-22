@@ -8,9 +8,11 @@ import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { laneModelName } from './team-model';
 
 export function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(1))}M`;
-  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
-  return String(n);
+  // Only abbreviate when it preserves the exact count; rounding can make a budget
+  // below its limit look exhausted (or hide how far it has exceeded the limit).
+  if (n >= 1_000_000 && n % 100_000 === 0) return `${n / 1_000_000}M`;
+  if (n >= 1_000 && n < 1_000_000 && n % 1_000 === 0) return `${n / 1_000}k`;
+  return n.toLocaleString('en-US');
 }
 
 const STATE: Record<Task['state'], TaskState> = {
@@ -97,10 +99,13 @@ export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: strin
   const tasks = [...snapshot.teams.flatMap((team) => team.tasks.map((task) => taskView(team, task, snapshot.pendingEdits ?? []))),
     ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project, solos[solo.id]?.chatBusy === true))];
   const used = snapshot.teams.reduce((n, t) => n + t.budget.used, 0);
-  const limit = snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);
+  const hasUncapped = snapshot.teams.some((t) => t.budget.limit === 0);
+  const limit = hasUncapped ? 0 : snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);
   const estimated = snapshot.teams.some((t) => t.budget.estimated);
   // The limit is the sum of the teams' daily budgets as set in each team's settings, so the label says whose it is.
-  const spendToday = snapshot.teams.length ? `${estimated ? '~' : ''}${formatTokens(used)} of ${formatTokens(limit)} team budget` : '';
+  const spendToday = snapshot.teams.length ? (hasUncapped
+    ? `${estimated ? '~' : ''}${formatTokens(used)} team tokens · at least one team has no overall cap`
+    : `${estimated ? '~' : ''}${formatTokens(used)} of ${formatTokens(limit)} team budget`) : '';
   const budget = snapshot.teams.length ? { used, limit, estimated } : null;
   return { sample: opts.sample, project: opts.project, tasks, spendToday, budget };
 }

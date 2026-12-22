@@ -22,6 +22,16 @@ function setup(over: Partial<TeamBoardProps> = {}) {
 const col = (name: string) => screen.getByRole('region', { name: `Lane ${name}` });
 
 describe('TeamBoard header', () => {
+  it('explains when the ChatGPT limit holds a lane and links to team settings', async () => {
+    const t=team();
+    t.limits.dailyGptTokens=100;
+    t.budget.providerUsage={providers:{'openai-codex':100,'claude-code-cli':500},unattributed:0};
+    t.lanes[0].session!.model={provider:'openai-codex',id:'gpt'};
+    const {props}=setup({team:t});
+    expect(within(col(t.lanes[0].name)).getByText(/ChatGPT daily limit reached/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button',{name:'ChatGPT daily limit reached · Change limit'}));
+    expect(props.onTeamSettings).toHaveBeenCalled();
+  });
   it('names the team, its manager model, who decides and the team budget, and no slot count (spec: all lanes run at once)', () => {
     setup();
     expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('Release sprint');
@@ -101,7 +111,7 @@ describe('lanes', () => {
   it('a lane with no daily cap says so instead of drawing a scale', () => {
     const t = team(); t.lanes[1].budget = { ...t.lanes[1].budget, limit: 0 };
     setup({ team: t });
-    expect(within(col('Data')).getByText('41k used · no daily cap')).toBeTruthy();
+    expect(within(col('Data')).getByText('41k used · no separate lane cap')).toBeTruthy();
   });
   it('pause and resume submit lane commands', async () => {
     const t = team(); t.lanes[3].state = 'paused';
@@ -170,7 +180,7 @@ describe('lanes', () => {
     const cmd = (props.dispatch as ReturnType<typeof vi.fn>).mock.lastCall![0];
     expect(cmd.kind).toBe('add_lane');
     expect(cmd.spec.name).toBe('Lane 1');
-    expect(cmd.spec.dailyTokens).toBe(400_000);
+    expect(cmd.spec.dailyTokens).toBe(0);
   });
 });
 

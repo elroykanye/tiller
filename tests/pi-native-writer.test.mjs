@@ -17,6 +17,32 @@ const dir=process.env.TILLER_NATIVE_SESSION_DIR,id=process.env.TEST_SESSION;
 const path=SessionManager.findById(process.cwd(),id,dir);
 const manager=path?SessionManager.open(path,dir):SessionManager.create(process.cwd(),dir,{id});`;
 
+test('a real Pi cache-warming record leaves a team usage marker across writer exit',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'tiller-warm-usage-'));
+  const id=randomUUID(),dir=join(root,id);
+  await mkdir(dir);
+  await writeFile(join(dir,'session.json'),JSON.stringify({version:1,id,cwd:root}));
+  await writeFile(join(dir,'team-binding.json'),'{}');
+  const tracker=new URL('../crates/providers/assets/pi-compaction-usage.mjs',import.meta.url).href;
+  const options={cwd:root,env:{...process.env,WORKBENCH_PI_SDK:sdk,TILLER_NATIVE_SESSION_DIR:dir,TILLER_NATIVE_SURFACE:'terminal',TEST_SESSION:id,TEST_TRACKER:tracker}};
+  try{
+    const result=await run(process.execPath,['--import',preload,'--input-type=module','-e',open+`
+      manager.appendMessage({role:'user',content:'fixture',timestamp:Date.now()});
+      const entry=manager.appendUsage('cache_warm','fixture','model',{input:3,output:1,cacheRead:7,cacheWrite:2});
+      const usage={input:4,output:2};
+      const {compactionProviders}=await import(process.env.TEST_TRACKER);
+      compactionProviders.set(usage,'openai-codex');
+      manager.appendCompaction('fixture summary',manager.getLeafId(),20,{},false,usage);
+      console.log(entry.id);`],options);
+    const marker=Buffer.from(result.stdout.trim()).toString('base64url')+'.pending';
+    assert.ok((await readdir(join(dir,'usage-pending'))).includes(marker));
+    const history=await readFile(join(dir,(await readdir(dir)).find(name=>name.endsWith('.jsonl'))),'utf8');
+    assert.ok(history.split('\n').some(line=>line.includes('"kind":"cache_warm"')));
+    const compaction=history.trim().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.type==='compaction');
+    assert.equal(compaction.tillerProvider,'openai-codex');
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
 test('a terminal and desktop share one native writer and preserve acknowledged entries after abrupt exit',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-writer-'));
   const id=randomUUID(),dir=join(root,id);

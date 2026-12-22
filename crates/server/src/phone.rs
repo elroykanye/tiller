@@ -54,7 +54,6 @@ pub(super) async fn configure(
                         "Wait for Tailscale to connect before pairing.",
                     ));
                 }
-                r.key = None;
                 r.code = Some(Uuid::new_v4().simple().to_string());
                 r.expires = evidence_now() + 300000;
             }
@@ -900,6 +899,58 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+    #[tokio::test]
+    async fn replacement_pairing_keeps_existing_phone_until_new_phone_joins() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let worker = tokio::spawn(std::future::pending::<()>()).abort_handle();
+        *app.remote.lock().await = Some(Remote {
+            addr: "100.64.0.1:88".into(),
+            login_url: None,
+            status: "ready".into(),
+            run_id: None,
+            failure: None,
+            code: None,
+            expires: 0,
+            key: Some("old-key".into()),
+            worker,
+        });
+        let mut desktop = HeaderMap::new();
+        desktop.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(receipt) = configure(State(app.clone()), desktop, Json(Action::Pair))
+            .await
+            .unwrap();
+        assert_eq!(receipt["paired"], true);
+        let mut phone = HeaderMap::new();
+        phone.insert(header::HOST, "100.64.0.1:88".parse().unwrap());
+        phone.insert(header::ORIGIN, "http://100.64.0.1:88".parse().unwrap());
+        phone.insert("x-tiller-phone", "old-key".parse().unwrap());
+        assert!(
+            sessions(State(Arc::downgrade(&app)), phone.clone())
+                .await
+                .is_ok()
+        );
+        let Json(joined) = pair(
+            State(Arc::downgrade(&app)),
+            phone.clone(),
+            Json(Pair {
+                code: receipt["code"].as_str().unwrap().into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            sessions(State(Arc::downgrade(&app)), phone.clone())
+                .await
+                .is_err()
+        );
+        phone.insert(
+            "x-tiller-phone",
+            joined["key"].as_str().unwrap().parse().unwrap(),
+        );
+        assert!(sessions(State(Arc::downgrade(&app)), phone).await.is_ok());
     }
     #[tokio::test]
     async fn phone_routes_require_paired_key_and_hide_protected_text() {

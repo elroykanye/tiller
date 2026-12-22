@@ -44,7 +44,7 @@ fn starter(store: &Store, project: &str, id: &str) -> Value {
 }
 
 #[test]
-fn starter_requires_a_chosen_team_budget_and_lanes_inherit_it() {
+fn starter_requires_a_chosen_team_budget_and_lanes_have_no_separate_cap() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let mut spec = starter(&store, "project", "review");
@@ -73,8 +73,92 @@ fn starter_requires_a_chosen_team_budget_and_lanes_inherit_it() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|lane| lane["dailyTokens"] == 125_000)
+            .all(|lane| lane["dailyTokens"] == 0 && lane["budget"]["limit"] == 0)
     );
+}
+
+#[test]
+fn zero_limits_mean_no_local_cap_but_nonzero_team_and_lane_caps_still_apply() {
+    use tiller_teams::budget_exhausted;
+    assert!(!budget_exhausted(&json!({"used":9_000_000,"limit":0})));
+    assert!(budget_exhausted(
+        &json!({"used":9_000_000,"limit":5_000_000})
+    ));
+    assert!(budget_exhausted(&json!({"used":10})));
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let mut spec = starter(&store, "project", "review");
+    spec["limits"]["dailyTokens"] = json!(0);
+    let receipt = command(
+        &store,
+        "unlimited",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = store
+        .team("project", receipt["teamId"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(team["budget"]["limit"], 0);
+    assert!(
+        team["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|lane| lane["budget"]["limit"] == 0)
+    );
+    assert!(!budget_exhausted(&team["budget"]));
+}
+
+#[test]
+fn removing_a_team_cap_preserves_existing_lane_caps_and_allows_resume() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let mut spec = starter(&store, "project", "review");
+    spec["source"] = json!({"kind":"conversation"});
+    spec["lanes"][0]["dailyTokens"] = json!(400_000);
+    let receipt = command(
+        &store,
+        "create-capped",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let id = receipt["teamId"].as_str().unwrap();
+    let team = store.team("project", id).unwrap();
+    command(
+        &store,
+        "pause",
+        Some(id),
+        team["revision"].as_u64(),
+        json!({"kind":"pause_team"}),
+    )
+    .unwrap();
+    let team = store.team("project", id).unwrap();
+    let mut limits = team["limits"].clone();
+    limits["dailyTokens"] = json!(0);
+    command(
+        &store,
+        "remove-cap",
+        Some(id),
+        team["revision"].as_u64(),
+        json!({"kind":"configure","changes":{"limits":limits}}),
+    )
+    .unwrap();
+    let team = store.team("project", id).unwrap();
+    assert_eq!(team["budget"]["limit"], 0);
+    assert_eq!(team["lanes"][0]["budget"]["limit"], 400_000);
+    command(
+        &store,
+        "resume",
+        Some(id),
+        team["revision"].as_u64(),
+        json!({"kind":"resume_team"}),
+    )
+    .unwrap();
+    assert_eq!(store.team("project", id).unwrap()["state"], "active");
 }
 
 #[test]
@@ -326,6 +410,61 @@ fn receipt_replay_is_exact_and_revision_conflicts_do_not_mutate_state() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[test]
+fn guarded_team_settings_reject_an_overwrite_even_with_a_current_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let spec = starter(&store, "project", "two");
+    let created = command(
+        &store,
+        "new-guard",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let id = created["teamId"].as_str().unwrap();
+    let original = store.team("project", id).unwrap();
+    let mut updated = original["limits"].clone();
+    updated["timezone"] = json!("America/Los_Angeles");
+    command(&store, "other-window", Some(id), original["revision"].as_u64(), json!({"kind":"configure","changes":{"limits":updated},"expected":{"limits":original["limits"]}})).unwrap();
+    let current = store.team("project", id).unwrap();
+    let mut stale = original["limits"].clone();
+    stale["dailyTokens"] = json!(5_000_000);
+    assert!(matches!(
+        command(
+            &store,
+            "stale-form",
+            Some(id),
+            current["revision"].as_u64(),
+            json!({"kind":"configure","changes":{"limits":stale},"expected":{"limits":original["limits"]}})
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        store.team("project", id).unwrap()["limits"],
+        current["limits"]
+    );
+    let lane_id = current["lanes"][0]["id"].as_str().unwrap();
+    let old_scope = current["lanes"][0]["scope"].clone();
+    command(&store, "lane-other-window", Some(id), current["revision"].as_u64(), json!({"kind":"edit_lane","laneId":lane_id,"changes":{"scope":"other"},"expected":{"scope":old_scope}})).unwrap();
+    let latest = store.team("project", id).unwrap();
+    assert!(matches!(
+        command(
+            &store,
+            "stale-lane-form",
+            Some(id),
+            latest["revision"].as_u64(),
+            json!({"kind":"edit_lane","laneId":lane_id,"changes":{"scope":"mine"},"expected":{"scope":old_scope}})
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        store.team("project", id).unwrap()["lanes"][0]["scope"],
+        "other"
     );
 }
 
@@ -732,6 +871,21 @@ fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
             before,
         )
         .unwrap();
+    store
+        .record(
+            "p",
+            id,
+            "claude",
+            RuntimeEvent::Usage {
+                session_id: "lane-1".into(),
+                entry_id: "claude".into(),
+                tokens: 7,
+                estimated: false,
+                provider: Some("claude-code-cli".into()),
+            },
+            after,
+        )
+        .unwrap();
     for (key, ms, tokens) in [("early", before, 100), ("late", after, 25)] {
         store
             .record(
@@ -743,6 +897,7 @@ fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
                     entry_id: key.into(),
                     tokens,
                     estimated: false,
+                    provider: None,
                 },
                 ms,
             )
@@ -750,10 +905,68 @@ fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
     }
     drop(store);
     let store = Store::open(dir.path()).unwrap();
+    store
+        .record(
+            "p",
+            id,
+            "early",
+            RuntimeEvent::Usage {
+                session_id: "lane-1".into(),
+                entry_id: "early".into(),
+                tokens: 100,
+                estimated: false,
+                provider: Some("openai-codex".into()),
+            },
+            before,
+        )
+        .unwrap();
+    // A delayed report from yesterday must not roll today's budget backward.
+    // It remains a durable receipt if a time-zone change moves it into today.
+    let delayed = || RuntimeEvent::Usage {
+        session_id: "lane-1".into(),
+        entry_id: "delayed".into(),
+        tokens: 10,
+        estimated: false,
+        provider: Some("openai-codex".into()),
+    };
+    let receipt = store.record("p", id, "delayed", delayed(), before).unwrap();
+    assert_eq!(
+        store.record("p", id, "delayed", delayed(), before).unwrap(),
+        receipt
+    );
+    assert!(matches!(
+        store.record(
+            "p",
+            id,
+            "delayed",
+            RuntimeEvent::Usage {
+                session_id: "lane-1".into(),
+                entry_id: "delayed".into(),
+                tokens: 10,
+                estimated: false,
+                provider: Some("claude-code-cli".into()),
+            },
+            before
+        ),
+        Err(Error::Conflict(_))
+    ));
+    let db = rusqlite::Connection::open(dir.path().join("teams-v1.sqlite3")).unwrap();
+    let stored_provider: Option<String> = db.query_row(
+        "SELECT json_extract(payload,'$.command.provider') FROM receipts WHERE request LIKE '%:delayed'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(stored_provider.as_deref(), Some("openai-codex"));
     let item = store.team("p", id).unwrap();
-    assert_eq!(item["budget"]["used"], 25);
+    assert_eq!(item["budget"]["used"], 32);
+    assert_eq!(item["budget"]["providerUsage"]["unattributed"], 25);
+    assert_eq!(
+        item["budget"]["providerUsage"]["providers"]["claude-code-cli"],
+        7
+    );
+    assert_eq!(item["budget"]["day"], "2026-12-05");
     let mut limits = item["limits"].clone();
     limits["timezone"] = json!("America/Los_Angeles");
+    limits["dailyGptTokens"] = json!(15);
     store
         .execute(
             "p",
@@ -768,8 +981,30 @@ fn changing_time_zone_recounts_midnight_usage_from_durable_pi_receipts() {
         .unwrap();
     let item = store.team("p", id).unwrap();
     assert_eq!(item["budget"]["day"], "2026-12-04");
-    assert_eq!(item["budget"]["used"], 125);
-    assert_eq!(item["lanes"][0]["budget"]["used"], 125);
+    assert_eq!(item["budget"]["used"], 142);
+    assert_eq!(item["limits"]["dailyGptTokens"], 15);
+    assert!(!tiller_teams::provider_budget_exhausted(
+        &item,
+        "openai-codex"
+    ));
+    assert_eq!(item["lanes"][0]["budget"]["used"], 142);
+    assert_eq!(
+        item["budget"]["providerUsage"],
+        json!({"unattributed":125,"providers":{"openai-codex":10,"claude-code-cli":7}})
+    );
+    store
+        .record(
+            "p",
+            id,
+            "next-day",
+            RuntimeEvent::DayBoundary,
+            time("2026-12-06T12:00:00Z"),
+        )
+        .unwrap();
+    assert_eq!(
+        store.team("p", id).unwrap()["budget"]["providerUsage"],
+        json!({"unattributed":0,"providers":{}})
+    );
 }
 
 #[test]

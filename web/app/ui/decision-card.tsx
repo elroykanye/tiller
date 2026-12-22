@@ -32,9 +32,10 @@ export type DecisionCardProps = {
   /** "1 of 3" in the popup when more are waiting. */
   position?: string;
   headingLevel?: 2 | 3;
+  pending?: boolean;
 };
 
-export function DecisionCard({ item, who, team, onAnswer, onLater, onOpen, position, headingLevel = 3 }: DecisionCardProps) {
+export function DecisionCard({ item, who, team, onAnswer, onLater, onOpen, position, headingLevel = 3, pending = false }: DecisionCardProps) {
   const [sending, setSending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const recommended = recommendedChoice(item);
@@ -53,7 +54,7 @@ export function DecisionCard({ item, who, team, onAnswer, onLater, onOpen, posit
       <div className="c-decision-acts">
         {item.choices.map((c) => (
           <span key={c.id} className="c-decision-choice">
-            <Button type="button" variant={c.id === recommended ? 'filled' : 'default'} disabled={sending !== null}
+            <Button type="button" variant={c.id === recommended ? 'filled' : 'default'} disabled={sending !== null || pending}
               aria-describedby={c.id === recommended ? `rec-${item.id}` : undefined} onClick={() => answer(c.id)}>
               {sending === c.id ? 'Sending…' : c.label}
             </Button>
@@ -63,6 +64,7 @@ export function DecisionCard({ item, who, team, onAnswer, onLater, onOpen, posit
         {onLater && <Button type="button" variant="subtle" onClick={onLater}>Later</Button>}
         {onOpen && <Button type="button" variant="subtle" aria-label={`Open ${item.title}`} onClick={onOpen}>Open</Button>}
       </div>
+      {pending && sending === null && <p className="c-meta" role="status">Sending decision…</p>}
       {error && <p className="c-meta" role="alert">{error}</p>}
     </article>
   );

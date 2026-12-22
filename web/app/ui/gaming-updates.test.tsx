@@ -18,11 +18,9 @@ describe('gaming mode', () => {
   });
 });
 describe('updates', () => {
-  it('shows the update check disabled with the reason until the engine can check for a new version', () => {
+  it('explains that update checks are unavailable without showing an inactive control', () => {
     render(<Updates />);
-    const check = screen.getByRole('button', { name: 'Check for updates' });
-    expect(check).toBeDisabled();
-    expect(check).toHaveAccessibleDescription(/comes in a later version/);
-    expect(check).not.toHaveAccessibleDescription(/yet/);
+    expect(screen.getByText(/does not check for updates/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Check for updates' })).toBeNull();
   });
 });

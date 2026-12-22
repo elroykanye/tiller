@@ -301,6 +301,12 @@ async fn native_rpc_uses_runtime_overrides_in_bundled_pi() {
     let agent = state.path().join("test-agent");
     fs::create_dir(&project).unwrap();
     fs::create_dir(&agent).unwrap();
+    fs::create_dir(project.join(".pi")).unwrap();
+    fs::write(
+        project.join(".pi/settings.json"),
+        r#"{"compaction":{"enabled":true}}"#,
+    )
+    .unwrap();
     let adapter =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../providers/assets/pi-runtime.mjs");
     let mut command = Command::new(pi.node);
@@ -313,7 +319,7 @@ async fn native_rpc_uses_runtime_overrides_in_bundled_pi() {
             "--offline",
             "--mode",
             "rpc",
-            "--no-approve",
+            "--approve",
             "--no-session",
             "--no-extensions",
             "--no-mcp",
@@ -330,7 +336,10 @@ async fn native_rpc_uses_runtime_overrides_in_bundled_pi() {
         .request("get_state", json!({}), Duration::from_secs(15))
         .await
         .unwrap();
-    assert_eq!(state["autoCompactionEnabled"], false);
+    assert_eq!(
+        state["autoCompactionEnabled"], true,
+        "the project setting should override the Tiller-wide default"
+    );
     assert_eq!(state["messageCount"], 0);
     let entries = rpc
         .request("get_entries", json!({}), Duration::from_secs(5))

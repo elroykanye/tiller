@@ -9,12 +9,14 @@ import { randomUUID } from 'node:crypto';
 import {installProjectRules} from './project-rules.mjs';
 import {installSkillToggles} from './skill-toggle.mjs';
 import { observeCacheWarming } from './pi-cache.mjs';
+import { observeCompactionProvider } from './pi-compaction-usage.mjs';
 import { observedMcp, observedPackages, observedRules, packageSourceLabel } from './pi-inventory.mjs';
 import { installLiveInputReceipts } from './live-input.mjs';
 
 const sdkUrl = pathToFileURL(process.env.WORKBENCH_PI_SDK);
 const { AgentSession, DefaultResourceLoader, SettingsManager, SessionManager } = await import(sdkUrl.href);
 if(process.env.TILLER_NATIVE_SESSION_DIR){
+  observeCompactionProvider(AgentSession);
   const {installNativeWriter}=await import('./native-writer.mjs');
   globalThis[Symbol.for('tiller.native.owner')]=installNativeWriter(SessionManager,process.env.TILLER_NATIVE_SESSION_DIR,process.env.TILLER_NATIVE_SURFACE);
   const originalPrompt = AgentSession.prototype.prompt;
@@ -87,8 +89,25 @@ if (process.env.TILLER_RPC_BOUNDARY === '1') {
   };
 }
 
+// Tiller settings are defaults: restore only project fields that overlap them.
+// Pi does not apply project cache warming, so that field stays global.
+function projectRuntimeOverrides(project, defaults) {
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const select = (local, general) => {
+    const selected = {};
+    for (const key of Object.keys(general)) {
+      if (!Object.hasOwn(local, key)) continue;
+      selected[key] = object(local[key]) && object(general[key])
+        ? select(local[key], general[key]) : local[key];
+    }
+    return selected;
+  };
+  const { cacheWarming: _globalOnly, ...runtime } = defaults;
+  return select(project, runtime);
+}
 function configure(settings) {
   settings.applyOverrides(overrides);
+  settings.applyOverrides(projectRuntimeOverrides(settings.getProjectSettings(), overrides));
   return settings;
 }
 
@@ -126,7 +145,7 @@ function settingRows(settings, model) {
     return value === null ? { masked:true } : {value};
   };
   const row = (value, path, modelPath, globalOnly = false) => {
-    const layers = [['tiller',overrides], ...(globalOnly ? [] : [['project',project]]), ['user',personal]];
+    const layers = [...(globalOnly ? [] : [['project',project]]), ['tiller',overrides], ['user',personal]];
     for (const location of modelPath ? [modelPath,path] : [path]) {
       for (const [source,document] of layers) {
         const configured = at(document,location);
@@ -175,8 +194,11 @@ function resource(kind, name, path, info = {}, description) {
   };
 }
 
-if (process.env.TILLER_PI_INVENTORY === '1') {
+if (process.env.TILLER_PI_INVENTORY === '1' || process.env.TILLER_NATIVE_SESSION_DIR) {
   const { CacheWarmer } = await import(new URL('./core/cache-warmer.js', sdkUrl));
+  observeCacheWarming(CacheWarmer);
+}
+if (process.env.TILLER_PI_INVENTORY === '1') {
   const { DefaultPackageManager } = await import(new URL('./core/package-manager.js', sdkUrl));
   const { findGitPaths } = await import(new URL('./core/footer-data-provider.js', sdkUrl));
   const { canonicalizePath } = await import(new URL('./utils/paths.js', sdkUrl));
@@ -187,7 +209,6 @@ if (process.env.TILLER_PI_INVENTORY === '1') {
     resolutions.set(this, resolution);
     return resolution;
   };
-  observeCacheWarming(CacheWarmer);
   const discoveredSources = new Map();
   const expandedSkills = new Set();
   globalThis[Symbol.for('tiller.pi.runtime.expanded-skills')] = expandedSkills;

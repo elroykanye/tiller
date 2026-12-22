@@ -13,7 +13,7 @@ const { createDefaultTransport } = await import(new URL("extensions/mcp/runtime.
 const { servers: saved, project } = JSON.parse(await readFile(join(directory, "session.json"), "utf-8"));
 const { servers, secrets: secretValues, unavailable, keyless, reasons } = await prepareServers({sdk, root, servers:saved, project, useAccount, sandboxStdio});
 export { unavailable };
-const grants = new Map(servers.map(server => [server.name, new Set(Object.keys(server.config.toolExposure ?? {}))]));
+const grants = new Map(servers.map(server => [server.name, server.config.exposure === 'direct' ? null : new Set(Object.keys(server.config.toolExposure ?? {}))]));
 const revocable = new Set(saved.filter(({config}) => config.type === "pi" && config.scope === "project").map(server => server.name));
 delete process.env.TILLER_MCP_HOME;
 delete process.env.TILLER_MCP_OPERATION;
@@ -44,7 +44,7 @@ export default function configure(pi) {
     const server = definition.namespace?.aliases?.find(alias => grants.has(alias));
     const prefix = `${server}/`;
     const action = definition.label?.startsWith(prefix) ? definition.label.slice(prefix.length) : undefined;
-    if (server && grants.get(server).has(action)) identities.set(definition.name, { server, action });
+    if (server && typeof action === 'string' && (grants.get(server) === null || grants.get(server).has(action))) identities.set(definition.name, { server, action });
     else identities.delete(definition.name);
   } });
   // After Pi's own handler, which waits for the servers: what is still missing now is missing from this turn.
@@ -89,6 +89,7 @@ export default function configure(pi) {
       return { block: true, reason: "This connector tool is disabled for this project." };
     }
     const connector = identities.get(toolName);
+    if (!connector) return {block:true,reason:"Tiller could not verify which connector owns this tool."};
     const pending = previous.then(() => approve(toolName, input, connector));
     previous = pending.catch(() => false);
     const outcome = await pending;

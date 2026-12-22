@@ -1,6 +1,52 @@
 use super::*;
 use std::io::Write;
 
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stale_quiet_hours_are_rejected_without_losing_the_current_value() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let action = |value| serde_json::from_value::<Action>(value).unwrap();
+        let _ = edit(
+            State(runner.app.clone()),
+            headers.clone(),
+            Json(action(
+                json!({"action":"quiet","hours":["22:00","23:00"],"expected":{"hours":null}}),
+            )),
+        )
+        .await
+        .unwrap();
+        let result = edit(
+            State(runner.app.clone()),
+            headers.clone(),
+            Json(action(
+                json!({"action":"quiet","hours":["08:00","09:00"],"expected":{"hours":null}}),
+            )),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(
+            runner.app.operations.lock().unwrap().quiet,
+            Some(["22:00".into(), "23:00".into()])
+        );
+        let _ = edit(
+            State(runner.app.clone()),
+            headers,
+            Json(action(
+                json!({"action":"quiet","hours":null,"expected":{"hours":["22:00","23:00"]}}),
+            )),
+        )
+        .await
+        .unwrap();
+        assert_eq!(runner.app.operations.lock().unwrap().quiet, None);
+    }
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Policy {
     halted: bool,
@@ -106,6 +152,11 @@ fn update(app: &App, change: impl FnOnce(&mut Policy)) -> io::Result<()> {
     Ok(())
 }
 #[derive(Deserialize)]
+pub(super) struct QuietExpectation {
+    hours: Option<[String; 2]>,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(super) enum Action {
     MobileAlerts {
@@ -122,6 +173,7 @@ pub(super) enum Action {
     Lift,
     Quiet {
         hours: Option<[String; 2]>,
+        expected: Option<QuietExpectation>,
     },
     StopAll,
     Resume,
@@ -182,7 +234,7 @@ pub(super) async fn edit(
             })
             .map_err(problem)?;
         }
-        Action::Quiet { hours } => {
+        Action::Quiet { hours, expected } => {
             if hours
                 .as_ref()
                 .is_some_and(|[a, b]| a == b || minute(a).is_none() || minute(b).is_none())
@@ -190,6 +242,14 @@ pub(super) async fn edit(
                 return Err(error(
                     StatusCode::BAD_REQUEST,
                     "Choose two different UTC times in HH:MM format.",
+                ));
+            }
+            if expected
+                .is_some_and(|expected| app.operations.lock().unwrap().quiet != expected.hours)
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Quiet hours changed in another window. Check the current hours before saving.",
                 ));
             }
             update(&app, |p| p.quiet = hours).map_err(problem)?;

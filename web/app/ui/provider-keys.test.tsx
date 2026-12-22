@@ -1,9 +1,9 @@
 // Settings · Accounts · Other providers, against the engine's routes (crates/server/src/provider_keys.rs):
 // GET /api/providers -> {providers:[{id,name,acceptsKey,models,available,keyed}],problem}; PUT/DELETE /api/providers/{id}/key.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from './test-render';
+import { act, render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
-import { ProviderKeys, type ProviderRow } from './provider-keys';
+import { ProviderKeys, resetProviderKeyOperationForTests, type ProviderRow } from './provider-keys';
 import { MODELS_CHANGED } from './run-model';
 
 const row = (id: string, name: string, over: Partial<ProviderRow> = {}): ProviderRow => ({ id, name, acceptsKey: true, models: 12, available: 0, keyed: false, ...over });
@@ -22,10 +22,120 @@ beforeEach(() => {
     return new Response(JSON.stringify(id ? { id } : { providers, problem }));
   }));
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { resetProviderKeyOperationForTests(); vi.unstubAllGlobals(); });
 const names = async () => within(await screen.findByRole('list', { name: 'Providers' })).getAllByRole('listitem').map((li) => li.querySelector('b')?.textContent);
 
 describe('Other providers', () => {
+  it('checks provider status after a key save response is interrupted', async () => {
+    const user = userEvent.setup();
+    const original = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') { await original(url, init); throw new Error('Connection interrupted'); }
+      return original(url, init);
+    }));
+    render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Add OpenRouter key' }));
+    await user.type(screen.getByLabelText('OpenRouter API key'), 'fixture-key');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm the key change: Connection interrupted');
+    expect(screen.getByRole('region', { name: 'Other providers' })).toHaveTextContent('Key saved');
+    expect(screen.getByLabelText('OpenRouter API key')).toHaveValue('fixture-key');
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  });
+  it('keeps an open key draft from being resubmitted until a failed status check recovers', async () => {
+    const user = userEvent.setup();
+    const original = globalThis.fetch;
+    let failStatus = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') { failStatus = true; throw new Error('Connection interrupted'); }
+      if (url === '/api/providers' && failStatus) throw new Error('Status unavailable');
+      return original(url, init);
+    }));
+    render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Add OpenRouter key' }));
+    await user.type(screen.getByLabelText('OpenRouter API key'), 'fixture-key');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Could not confirm the key change/)).toHaveTextContent('Refresh the provider list before retrying');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    failStatus = false;
+    await user.click(screen.getByRole('button', { name: 'Refresh providers' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    expect(screen.getByLabelText('OpenRouter API key')).toHaveValue('fixture-key');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  });
+  it('keeps a key save pending across navigation and prevents a duplicate', async () => {
+    const user = userEvent.setup();
+    const original = globalThis.fetch;
+    let release!: () => void, writes = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') { writes++; await new Promise<void>((resolve) => { release = resolve; }); }
+      return original(url, init);
+    }));
+    const first = render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Add OpenRouter key' }));
+    await user.type(screen.getByLabelText('OpenRouter API key'), 'fixture-key');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    first.unmount();
+    render(<ProviderKeys />);
+    expect(await screen.findByRole('status')).toHaveTextContent('Updating provider key');
+    expect(await screen.findByRole('button', { name: 'Resume OpenRouter key' })).toBeDisabled();
+    release();
+    expect(await screen.findByText('OpenRouter key saved. Pi has not verified the key.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Replace OpenRouter key' })).toBeEnabled();
+    expect(writes).toBe(1);
+    expect(document.body.innerHTML).not.toContain('fixture-key');
+  });
+
+  it('ignores an older provider list that returns after the post-save refresh', async () => {
+    const user = userEvent.setup();
+    const original = globalThis.fetch;
+    let releaseSave!: () => void, releaseOldList!: () => void, holdNextList = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') { await new Promise<void>((resolve) => { releaseSave = resolve; }); return original(url, init); }
+      if (url === '/api/providers' && holdNextList) {
+        holdNextList = false;
+        const oldResponse = await original(url, init);
+        await new Promise<void>((resolve) => { releaseOldList = resolve; });
+        return oldResponse;
+      }
+      return original(url, init);
+    }));
+    const first = render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Add OpenRouter key' }));
+    await user.type(screen.getByLabelText('OpenRouter API key'), 'fixture-key');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    first.unmount(); holdNextList = true;
+    render(<ProviderKeys />);
+    await waitFor(() => expect(releaseOldList).toBeDefined());
+    releaseSave();
+    expect(await screen.findByRole('button', { name: 'Replace OpenRouter key' })).toBeEnabled();
+    await act(async () => releaseOldList());
+    expect(screen.getByRole('button', { name: 'Replace OpenRouter key' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Add OpenRouter key' })).toBeNull();
+  });
+
+  it('shows a failed key save after navigation and keeps the draft for retry', async () => {
+    const user = userEvent.setup();
+    const original = globalThis.fetch;
+    let fail!: () => void;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return new Promise<Response>((resolve) => { fail = () => resolve(new Response(JSON.stringify({ error: 'Keyring unavailable' }), { status: 503 })); });
+      return original(url, init);
+    }));
+    const first = render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Add OpenRouter key' }));
+    await user.type(screen.getByLabelText('OpenRouter API key'), 'unfinished-fixture');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    first.unmount();
+    render(<ProviderKeys />);
+    expect(await screen.findByRole('status')).toHaveTextContent('Updating provider key');
+    fail();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Keyring unavailable');
+    await user.click(await screen.findByRole('button', { name: 'Resume OpenRouter key' }));
+    expect(screen.getByLabelText('OpenRouter API key')).toHaveValue('unfinished-fixture');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  });
   it('lists Pi’s key providers, the set-up ones first, and says plainly what each state is', async () => {
     render(<ProviderKeys />);
     expect(await names()).toEqual(['Azure', 'Groq', 'Gemini (Google)', 'OpenRouter']);
@@ -52,6 +162,9 @@ describe('Other providers', () => {
     expect(document.body.innerHTML).not.toContain('fixture-key');
     expect(changed).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: 'Remove OpenRouter key' }));
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+    const confirm = screen.getByRole('dialog', { name: 'Remove OpenRouter key' });
+    await user.click(within(confirm).getByRole('button', { name: 'Remove key' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Add OpenRouter key' })).toBeInTheDocument());
     expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/providers/openrouter/key')).toBe(true);
     window.removeEventListener(MODELS_CHANGED, changed);
@@ -66,6 +179,30 @@ describe('Other providers', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Unlock the system keyring and try again.');
     expect(screen.getByLabelText('Gemini (Google) API key', { selector: 'input' })).toHaveValue('fixture-key');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  });
+
+  it('reports a successful key save separately from a failed refresh and recovers without saving twice', async () => {
+    const user = userEvent.setup();
+    render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Add OpenRouter key' }));
+    await user.type(screen.getByLabelText('OpenRouter API key'), 'fixture-key');
+    const original = globalThis.fetch;
+    let failRefresh = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if ((!init?.method || init.method === 'GET') && failRefresh) return new Response(JSON.stringify({ error: 'Service temporarily unavailable' }), { status: 503 });
+      return original(url, init);
+    }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('OpenRouter key saved. Pi has not verified the key. The provider list is out of date');
+    expect(screen.getByRole('alert')).toHaveTextContent('Service temporarily unavailable');
+    expect(screen.getByRole('button', { name: 'Add OpenRouter key' })).toBeDisabled();
+    expect(document.body.innerHTML).not.toContain('fixture-key');
+    failRefresh = false;
+    await user.click(screen.getByRole('button', { name: 'Refresh providers' }));
+    expect(await screen.findByRole('button', { name: 'Replace OpenRouter key' })).toBeEnabled();
+    expect(screen.getByRole('status')).not.toHaveTextContent('out of date');
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
   });
 
   it.each([
@@ -102,6 +239,29 @@ describe('Other providers', () => {
     await user.type(screen.getByLabelText('Gemini (Google) API key'), 'placeholder');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Unlock the system keyring and try again.');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  });
+
+  it('does not hide a separate provider problem just because another key is locked', async () => {
+    providers = [row('xai', 'xAI', { locked: true }), row('google', 'Google')];
+    problem = 'The saved key could not be read for: google.';
+    render(<ProviderKeys />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be read for: google');
+    expect(screen.getByText(/Keyring locked/)).toBeInTheDocument();
+  });
+
+  it('keeps an unfinished key only in memory across reopening and clears it on cancel', async () => {
+    const user = userEvent.setup();
+    const first = render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Add OpenRouter key' }));
+    await user.type(screen.getByLabelText('OpenRouter API key'), 'unfinished-fixture');
+    first.unmount();
+    render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', { name: 'Resume OpenRouter key' }));
+    expect(screen.getByLabelText('OpenRouter API key')).toHaveValue('unfinished-fixture');
+    expect(JSON.stringify(localStorage)).not.toContain('unfinished-fixture');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'Add OpenRouter key' })).toBeInTheDocument();
   });
 
   it('finds a provider by name, and says when saved keys could not be read', async () => {
@@ -145,6 +305,16 @@ describe('Other models on the Models page', () => {
     expect(await names()).toContain('Amazon Bedrock');
   });
 
+  it('searches every provider without first expanding the list', async () => {
+    many();
+    const user = userEvent.setup();
+    render(<ProviderKeys short />);
+    await screen.findByRole('list', { name: 'Providers' });
+    await user.type(screen.getByRole('textbox', { name: 'Find a provider' }), 'bedrock');
+    expect(await names()).toEqual(['Amazon Bedrock']);
+    expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+  });
+
   it('keeps saying "Saving…" until the saved state shows, never "Add key" again in between', async () => {
     many();
     const user = userEvent.setup();
@@ -171,6 +341,6 @@ describe('Other models on the Models page', () => {
     await user.click(await screen.findByRole('button', { name: 'Add DeepSeek key' }));
     await user.type(screen.getByLabelText('DeepSeek API key', { selector: 'input' }), 'fixture-key');
     await user.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByRole('status')).toHaveTextContent('DeepSeek is added. Pick one of its models from the model menu in a chat.');
+    expect(await screen.findByRole('status')).toHaveTextContent('DeepSeek key saved. Pi has not verified the key.');
   });
 });

@@ -76,18 +76,37 @@ export function newRequestId(): string {
 
 export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a)): TeamsClient {
   const e = encodeURIComponent;
-  const call = async <T>(path: string, body?: object): Promise<T> => {
-    const res = await fetcher(path.startsWith('/') ? path : `/api/v1/${path}`, body === undefined ? { cache: 'no-store' }
-      : { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((data as { error?: string }).error || `The engine returned HTTP ${res.status}.`);
-    return data as T;
+  const call = async <T>(path: string, body?: object, bounded = false): Promise<T> => {
+    const controller = bounded ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fetchResult = async () => {
+      let res: Response;
+      try {
+        res = await fetcher(path.startsWith('/') ? path : `/api/v1/${path}`, body === undefined ? { cache: 'no-store', signal: controller?.signal }
+          : { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: controller?.signal });
+      } catch (problem) {
+        if (bounded && body !== undefined) throw new Error('Team request interrupted. The action may still have been applied; check the team board before trying again.');
+        throw problem;
+      }
+      const data = await res.json().catch(() => {
+        if (bounded && res.ok) throw new Error(body === undefined ? 'Tiller returned an unreadable team state.' : 'Team request interrupted. The action may still have been applied; check the team board before trying again.');
+        return {};
+      });
+      if (!res.ok) throw new Error((data as { error?: string }).error || `The engine returned HTTP ${res.status}.`);
+      return data as T;
+    };
+    if (!bounded) return fetchResult();
+    try {
+      return await Promise.race([fetchResult(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { reject(new Error(body === undefined ? 'Tiller did not respond while reading team state.' : 'Team request timed out. The action may still have been applied; check the team board before trying again.')); controller!.abort(); }, 30_000);
+      })]);
+    } finally { if (timer) clearTimeout(timer); }
   };
   const sess = (p: string, s: string) => `projects/${e(p)}/sessions/${e(s)}`;
   return {
-    snapshot: (project) => call(`projects/${e(project)}/teams`),
-    session: (p, s) => call(sess(p, s)),
-    command: (project, request) => call(`projects/${e(project)}/teams/commands`, request),
+    snapshot: (project) => call(`projects/${e(project)}/teams`, undefined, true),
+    session: (p, s) => call(sess(p, s), undefined, true),
+    command: (project, request) => call(`projects/${e(project)}/teams/commands`, request, true),
     input: (p, s, input) => call(`${sess(p, s)}/input`, input),
     stop: (p, s, epoch) => call(`${sess(p, s)}/stop`, { epoch }),
     answerEdit: (p, s, id, answer) => call(`${sess(p, s)}/edits/${e(id)}`, answer),
