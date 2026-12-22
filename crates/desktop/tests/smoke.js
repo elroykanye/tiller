@@ -212,6 +212,72 @@ async function realInput() {
     await realClick(tab, 'Settings ' + name);
     return waitFor(() => dialog.querySelector(`[role="tabpanel"][aria-label="${name}"]`), name + ' did not open');
   };
+  const verifyVariableSave = async () => {
+    let tools, mcp;
+        const addVariableServer = await fetch('/api/connectors', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'fixturevars',type:'stdio',command:'/usr/bin/true',args:[],trusted:true})});
+        if (!addVariableServer.ok) throw Error('Could not create disposable variable server: ' + await addVariableServer.text());
+        const reopenVariableServer = async () => {
+          await openSettingsSection('Appearance');
+          tools = await openSettingsSection('Tools & connections');
+          const manageServers = await waitFor(() => named(tools, 'button', 'Add or manage MCP servers'), 'MCP setup missing for variable test');
+          await reveal(manageServers); await realClick(manageServers, 'Open MCP setup for variable draft');
+          mcp = await waitFor(() => tools.querySelector('section[aria-label="MCP servers"]'), 'MCP setup did not reopen for variable draft');
+          const servers = await waitFor(() => named(mcp, 'summary', 'Configured servers'), 'Configured servers missing for variable draft');
+          if (!servers.parentElement.open) { await reveal(servers); await realClick(servers, 'Open configured servers for variable draft'); }
+          return waitFor(() => mcp.querySelector('section[aria-label="fixturevars"]'), 'Disposable variable server missing');
+        };
+        let variableCard = await reopenVariableServer();
+        const addVariable = named(variableCard, 'button', 'Add variable to fixturevars');
+        await reveal(addVariable); await realClick(addVariable, 'Start disposable variable draft');
+        inputValue(variableCard.querySelector('input[aria-label="New variable name"]'), 'FIXTURE_TOKEN');
+        inputValue(variableCard.querySelector('input[aria-label="New variable value"]'), 'fixture-variable-value');
+        variableCard = await reopenVariableServer();
+        const resumeVariable = await waitFor(() => named(variableCard, 'button', 'Resume variable to fixturevars'), 'Variable draft was not offered after navigation');
+        await reveal(resumeVariable); await realClick(resumeVariable, 'Resume disposable variable draft');
+        if (variableCard.querySelector('input[aria-label="New variable value"]')?.value !== 'fixture-variable-value') throw Error('Variable draft was lost');
+        const variableFetch = window.fetch;
+        let releaseVariable;
+        window.fetch = function(input, init) {
+          if (input === '/api/connectors/server/fixturevars' && init?.body && JSON.parse(init.body).action === 'add_variable') return variableFetch.apply(this, arguments).then(response => new Promise(resolve => { releaseVariable = () => resolve(response); }));
+          return variableFetch.apply(this, arguments);
+        };
+        const saveVariable = named(variableCard, 'button', 'Save variable');
+        await reveal(saveVariable); await realClick(saveVariable, 'Save disposable variable');
+        await waitFor(() => releaseVariable && variableCard.textContent.includes('Saving variable change for fixturevars'), 'Variable save did not stay pending');
+        variableCard = await reopenVariableServer();
+        trace('Reopened the variable server while its save response is held');
+        await waitFor(() => variableCard.textContent.includes('Saving variable change for fixturevars') && named(variableCard, 'button', 'Resume variable to fixturevars')?.disabled, 'Variable save was lost after navigation');
+        trace('The variable save and its disabled draft control remain visible');
+        await reveal(variableCard); await shot('mcp-variable-save-pending');
+        trace('Captured the pending variable save; releasing its response');
+        releaseVariable(); window.fetch = variableFetch;
+        variableCard = await waitFor(() => {
+          const current = document.querySelector('section[aria-label="MCP servers"] section[aria-label="fixturevars"]');
+          const add = current && named(current, 'button', 'Add variable to fixturevars');
+          return current?.textContent.includes('FIXTURE_TOKEN') && add && !add.disabled ? current : null;
+        }, 'Saved variable did not appear after the server list refreshed');
+        mcp = variableCard.closest('section[aria-label="MCP servers"]');
+        const serverList = variableCard.closest('details');
+        if (serverList && !serverList.open) {
+          const summary = serverList.querySelector('summary');
+          await reveal(summary); await realClick(summary, 'Reopen configured servers after the variable save');
+        }
+        if (document.body.innerHTML.includes('fixture-variable-value')) throw Error('Saved variable value remained visible');
+        const removeVariableServer = named(variableCard, 'button', 'Remove');
+        await reveal(removeVariableServer); await realClick(removeVariableServer, 'Remove disposable variable server');
+        const confirmVariableRemoval = await waitFor(() => variableCard.querySelector('[role="dialog"][aria-label="Remove MCP server"]'), 'Variable server removal confirmation missing');
+        await reveal(confirmVariableRemoval); await realClick(named(confirmVariableRemoval, 'button', 'Remove server'), 'Confirm variable server removal');
+        try {
+          await waitFor(() => !mcp.querySelector('section[aria-label="fixturevars"]'), 'Disposable variable server was not removed');
+        } catch (error) {
+          await shot('mcp-variable-removal-failed');
+          throw Error(`${error.message}: ${mcp.textContent.replace(/\s+/g, ' ').slice(-1600)}`);
+        }
+        const openServers = named(mcp, 'summary', 'Configured servers');
+        if (openServers.parentElement.open) { await reveal(openServers); await realClick(openServers, 'Close fixture variable server list'); }
+        trace('A variable draft and pending save survived navigation; its saved secret stayed hidden');
+  };
+  if (window.verifyVariableOnly) { await verifyVariableSave(); return; }
   if (!window.verifySettings) {
   for (const section of ['Models', 'Accounts', 'Permissions', 'Phone access', 'Pi launch', 'Compaction and retries', 'Project overrides', 'Diagnostics', 'Tools & connections', 'Project resources', 'Packages', 'Harness', 'Operations', 'Background tasks', 'Schedules', 'Appearance', 'Keyboard', 'Gaming mode', 'Workspace backup']) {
     const tab = named(dialog, '[role="tab"]', section);
@@ -1354,60 +1420,7 @@ async function realInput() {
       await waitFor(() => draftEmail?.value === 'edited@example.invalid', 'Unfinished key draft was lost after navigation');
       inputValue(draftEmail, '');
       trace('An unfinished key draft survived a delayed key status refresh and navigation');
-      {
-        const addVariableServer = await fetch('/api/connectors', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'fixturevars',type:'stdio',command:'/usr/bin/true',args:[],trusted:true})});
-        if (!addVariableServer.ok) throw Error('Could not create disposable variable server: ' + await addVariableServer.text());
-        const reopenVariableServer = async () => {
-          await openSettingsSection('Appearance');
-          tools = await openSettingsSection('Tools & connections');
-          const manageServers = await waitFor(() => named(tools, 'button', 'Add or manage MCP servers'), 'MCP setup missing for variable test');
-          await reveal(manageServers); await realClick(manageServers, 'Open MCP setup for variable draft');
-          mcp = await waitFor(() => tools.querySelector('section[aria-label="MCP servers"]'), 'MCP setup did not reopen for variable draft');
-          const servers = await waitFor(() => named(mcp, 'summary', 'Configured servers'), 'Configured servers missing for variable draft');
-          if (!servers.parentElement.open) { await reveal(servers); await realClick(servers, 'Open configured servers for variable draft'); }
-          return waitFor(() => mcp.querySelector('section[aria-label="fixturevars"]'), 'Disposable variable server missing');
-        };
-        let variableCard = await reopenVariableServer();
-        const addVariable = named(variableCard, 'button', 'Add variable to fixturevars');
-        await reveal(addVariable); await realClick(addVariable, 'Start disposable variable draft');
-        inputValue(variableCard.querySelector('input[aria-label="New variable name"]'), 'FIXTURE_TOKEN');
-        inputValue(variableCard.querySelector('input[aria-label="New variable value"]'), 'fixture-variable-value');
-        variableCard = await reopenVariableServer();
-        const resumeVariable = await waitFor(() => named(variableCard, 'button', 'Resume variable to fixturevars'), 'Variable draft was not offered after navigation');
-        await reveal(resumeVariable); await realClick(resumeVariable, 'Resume disposable variable draft');
-        if (variableCard.querySelector('input[aria-label="New variable value"]')?.value !== 'fixture-variable-value') throw Error('Variable draft was lost');
-        const variableFetch = window.fetch;
-        let releaseVariable;
-        window.fetch = function(input, init) {
-          if (input === '/api/connectors/server/fixturevars' && init?.body && JSON.parse(init.body).action === 'add_variable') return variableFetch.apply(this, arguments).then(response => new Promise(resolve => { releaseVariable = () => resolve(response); }));
-          return variableFetch.apply(this, arguments);
-        };
-        const saveVariable = named(variableCard, 'button', 'Save variable');
-        await reveal(saveVariable); await realClick(saveVariable, 'Save disposable variable');
-        await waitFor(() => releaseVariable && variableCard.textContent.includes('Saving variable change for fixturevars'), 'Variable save did not stay pending');
-        variableCard = await reopenVariableServer();
-        trace('Reopened the variable server while its save response is held');
-        await waitFor(() => variableCard.textContent.includes('Saving variable change for fixturevars') && named(variableCard, 'button', 'Resume variable to fixturevars')?.disabled, 'Variable save was lost after navigation');
-        trace('The variable save and its disabled draft control remain visible');
-        await reveal(variableCard); await shot('mcp-variable-save-pending');
-        trace('Captured the pending variable save; releasing its response');
-        releaseVariable(); window.fetch = variableFetch;
-        await waitFor(() => variableCard.textContent.includes('FIXTURE_TOKEN') && named(variableCard, 'button', 'Add variable to fixturevars'), 'Saved variable did not appear');
-        if (document.body.innerHTML.includes('fixture-variable-value')) throw Error('Saved variable value remained visible');
-        const removeVariableServer = named(variableCard, 'button', 'Remove');
-        await reveal(removeVariableServer); await realClick(removeVariableServer, 'Remove disposable variable server');
-        const confirmVariableRemoval = await waitFor(() => variableCard.querySelector('[role="dialog"][aria-label="Remove MCP server"]'), 'Variable server removal confirmation missing');
-        await reveal(confirmVariableRemoval); await realClick(named(confirmVariableRemoval, 'button', 'Remove server'), 'Confirm variable server removal');
-        try {
-          await waitFor(() => !mcp.querySelector('section[aria-label="fixturevars"]'), 'Disposable variable server was not removed');
-        } catch (error) {
-          await shot('mcp-variable-removal-failed');
-          throw Error(`${error.message}: ${mcp.textContent.replace(/\s+/g, ' ').slice(-1600)}`);
-        }
-        const openServers = named(mcp, 'summary', 'Configured servers');
-        if (openServers.parentElement.open) { await reveal(openServers); await realClick(openServers, 'Close fixture variable server list'); }
-        trace('A variable draft and pending save survived navigation; its saved secret stayed hidden');
-      }
+      await verifyVariableSave();
       const configured = named(mcp, 'summary', 'Configured servers');
       await reveal(configured); await realClick(configured, 'Open configured MCP servers');
       let fixture = await waitFor(() => mcp.querySelector('section[aria-label="localfixture"]'), 'Fixture MCP server missing');

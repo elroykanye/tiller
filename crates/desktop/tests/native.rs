@@ -275,8 +275,9 @@ esac
     let verify_teams_live = std::env::var_os("TILLER_VERIFY_TEAMS_LIVE").is_some();
     let verify_settings = std::env::var_os("TILLER_VERIFY_SETTINGS").is_some();
     let verify_mcp_settings = std::env::var_os("TILLER_VERIFY_MCP_SETTINGS").is_some();
+    let verify_variable_only = std::env::var_os("TILLER_VERIFY_MCP_VARIABLE").is_some();
     let setup = format!(
-        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamMcp = {team_mcp}; window.verifyTeamGptBudget = {team_gpt_budget}; window.fixtureWorktree = {fixture_worktree}; window.fixtureMcpPort = {fixture_port}; window.verifyTeamsSteps = {steps}; window.verifySettings = {verify_settings}; window.verifyMcpSettings = {verify_mcp_settings}; window.verifyPa = {pa}; window.paService = {pa_service}; window.paCopyProject = {};",
+        "window.testProject = {:?}; window.testTerminalProject = {:?}; window.testNativeSession = {}; window.verifyTeams = {verify_teams}; window.verifyTeamsLive = {verify_teams_live}; window.verifyTeamsParked = {parked}; window.verifyTeamMcp = {team_mcp}; window.verifyTeamGptBudget = {team_gpt_budget}; window.fixtureWorktree = {fixture_worktree}; window.fixtureMcpPort = {fixture_port}; window.verifyTeamsSteps = {steps}; window.verifySettings = {verify_settings}; window.verifyMcpSettings = {verify_mcp_settings}; window.verifyVariableOnly = {verify_variable_only}; window.verifyPa = {pa}; window.paService = {pa_service}; window.paCopyProject = {};",
         project.to_str().unwrap(),
         second_project.to_str().unwrap(),
         serde_json::to_string(&test_native_session).unwrap(),
@@ -414,6 +415,8 @@ esac
     gtk::glib::timeout_add_local_once(
         Duration::from_secs(if verify_teams_live {
             1500
+        } else if verify_settings && verify_mcp_settings && !verify_variable_only {
+            900
         } else if parked || team_mcp || verify_settings {
             360
         } else {
