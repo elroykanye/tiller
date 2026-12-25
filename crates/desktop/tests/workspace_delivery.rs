@@ -1203,7 +1203,7 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
     let mut bundled = tiller_desktop::install_pi(&state).unwrap();
     // Inject a provider extension into this disposable bundle before either
     // provider can make an API request. The real Pi CLI still runs every turn.
-    let barrier = if root.join("planning-chat-case").exists() {
+    let mut barrier = if root.join("planning-chat-case").exists() {
         format!(
             r#"
 import {{existsSync,readdirSync,writeFileSync}} from 'node:fs';
@@ -1241,6 +1241,20 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
     } else {
         String::new()
     };
+    if root.join("expired-edit-case").exists() || root.join("expired-review-case").exists() {
+        // Only this disposable Pi fixture advances the approval timer. The payload
+        // still carries the actual production deadline, which the test asserts.
+        barrier.push_str(
+            r#"
+const realTimeout = globalThis.setTimeout;
+globalThis.setTimeout = function(callback, delay, ...args) {
+  const approvalTimer = typeof delay === 'number' && delay >= 590000 && delay <= 600000
+    && new Error().stack?.includes('/native-owner.mjs:');
+  return realTimeout(callback, approvalTimer ? 30000 : delay, ...args);
+};
+"#,
+        );
+    }
     fixture_pi::wrap_cli(&mut bundled, &provider, &barrier);
     let assets = state.join("provider-assets");
     fixture_pi::write_launch(&state, scenario == ManagedFixture::SkillToggle);
@@ -6590,6 +6604,19 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
             }
         };
         let original = wait_for_approval(None, Duration::from_secs(40)).await;
+        if expire_edit || expire_review {
+            let requested = original["requested_ms"]
+                .as_u64()
+                .expect("approval request time");
+            let expires = original["expires_ms"]
+                .as_u64()
+                .expect("approval expiry time");
+            assert_eq!(
+                expires.checked_sub(requested),
+                Some(600_000),
+                "edit approval must allow ten minutes"
+            );
+        }
         if interrupt_review {
             let current = request(router, &route, None).await;
             let owner = &current["owner"];
