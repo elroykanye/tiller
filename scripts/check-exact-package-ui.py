@@ -88,23 +88,35 @@ def screenshot(name):
     (evidence / f'{name}.txt').write_text(text)
     return text
 
-def crop_ocr(name, geometry):
+def crop_ocr(name, geometry, frame='09-reopened-chat'):
     cropped = evidence / f'{name}-crop.png'
-    subprocess.run(['convert', str(evidence / '09-reopened-chat.png'), '-crop', geometry,
+    subprocess.run(['convert', str(evidence / f'{frame}.png'), '-crop', geometry,
                     '+repage', '-resize', '200%', str(cropped)], check=True)
     text = subprocess.run(['tesseract', str(cropped), 'stdout', '--psm', '6'], check=True, capture_output=True, text=True).stdout
     (evidence / f'{name}-crop.txt').write_text(text)
     return re.sub(r'[^a-z0-9]', '', text.lower())
 
-def click_ocr_word(frame, word):
+def wait_stall_banner(timeout=170):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        screenshot('10-stalled')
+        text = crop_ocr('10-stall-banner', '700x240+290+330', '10-stalled')
+        if 'retry' in text and ('noreply' in text or '2minutes' in text):
+            return
+        time.sleep(1)
+    raise AssertionError('stalled banner or Retry was not recognized; inspect the retained frame and crop')
+
+def click_ocr_word(frame, word, x_offset=0, y_offset=0, scale=1):
     result = subprocess.run(['tesseract', str(evidence / f'{frame}.png'), 'stdout', '--psm', '11', 'tsv'],
                             check=True, capture_output=True, text=True)
+    (evidence / f'{frame}.tsv').write_text(result.stdout)
     matches = [row for row in csv.DictReader(io.StringIO(result.stdout), delimiter='\t')
                if row['text'].strip().lower() == word.lower()]
     if len(matches) != 1:
         raise AssertionError(f'{frame}: expected one visible {word} button, got {len(matches)} OCR matches')
     row = matches[0]
-    click(int(row['left']) + int(row['width']) // 2, int(row['top']) + int(row['height']) // 2)
+    click(x_offset + (int(row['left']) + int(row['width']) // 2) // scale,
+          y_offset + (int(row['top']) + int(row['height']) // 2) // scale)
 
 def wait_screen(name, predicate, timeout=60):
     end = time.monotonic() + timeout
@@ -317,8 +329,8 @@ try:
     run('xdotool', 'key', 'Return')
     wait_event('stall_received')
     stall_pid = next(item['pid'] for item in events() if item['event'] == 'stall_received')
-    wait_screen('10-stalled', lambda text: 'retry' in text and ('no reply' in text or '2 minutes' in text), timeout=170)
-    click_ocr_word('10-stalled', 'Retry')
+    wait_stall_banner()
+    click_ocr_word('10-stall-banner-crop', 'Retry', 290, 330, 2)
     wait_screen('11-retry-refused', lambda text: 'cannot safely identify' in text or 'no work was stopped or retried' in text, timeout=20)
     time.sleep(5)
     if len([item for item in events() if item['event'] == 'stall_received']) != 1:
