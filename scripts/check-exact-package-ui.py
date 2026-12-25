@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Drive the installed package on an isolated X server with a synthetic Claude CLI."""
 import hashlib
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -35,23 +37,28 @@ let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chun
 process.stdin.on('end', () => {
   if (!input.trim()) { note('empty_input'); process.exit(0); }
   const title = input.includes('Write a title for a chat that starts with the user');
-  const slow = !title && input.includes('FIXTURE_SLOW');
-  const purpose = title ? 'title' : slow ? 'slow' : 'first';
+  const stalled = !title && input.includes('FIXTURE_STALL');
+  const slow = !title && !stalled && input.includes('FIXTURE_SLOW');
+  const purpose = title ? 'title' : stalled ? 'stall' : slow ? 'slow' : 'first';
   note(`${purpose}_received`, {prompt_sha256: crypto.createHash('sha256').update(input).digest('hex'), argv: args});
   const out = obj => process.stdout.write(JSON.stringify(obj)+'\n');
-  const text = title ? 'Fixture task' : slow ? `FIXTURE_PARTIAL_PID_${process.pid}` : 'FIXTURE_RECEIPT';
-  out({type:'stream_event',event:{type:'message_start',message:{role:'assistant',content:[]}}});
-  out({type:'stream_event',event:{type:'content_block_start',index:0,content_block:{type:'text',text:''}}});
-  out({type:'stream_event',event:{type:'content_block_delta',index:0,delta:{type:'text_delta',text}}});
-  note(`${purpose}_partial`);
+  const text = title ? 'Fixture task' : stalled ? 'FIXTURE_STALL_COMPLETE' : slow ? `FIXTURE_PARTIAL_PID_${process.pid}` : 'FIXTURE_RECEIPT';
+  const begin = () => {
+    out({type:'stream_event',event:{type:'message_start',message:{role:'assistant',content:[]}}});
+    out({type:'stream_event',event:{type:'content_block_start',index:0,content_block:{type:'text',text:''}}});
+    out({type:'stream_event',event:{type:'content_block_delta',index:0,delta:{type:'text_delta',text}}});
+    note(`${purpose}_partial`);
+  };
+  if (!stalled) begin();
   const finish = () => {
+    if (stalled) begin();
     out({type:'stream_event',event:{type:'content_block_stop',index:0}});
     out({type:'stream_event',event:{type:'message_stop'}});
     out({type:'assistant',message:{content:[{type:'text',text}]}});
     out({type:'result',subtype:'success',is_error:false,result:text,usage:{input_tokens:1,output_tokens:1}});
     note(`${purpose}_completed`); process.exit(0);
   };
-  if (slow) {
+  if (slow || stalled) {
     const timer = setInterval(() => { if (fs.existsSync(release)) { clearInterval(timer); finish(); } }, 100);
   } else setTimeout(finish, 50);
 });
@@ -80,6 +87,24 @@ def screenshot(name):
     text = subprocess.run(['tesseract', str(frame), 'stdout'], check=True, capture_output=True, text=True).stdout
     (evidence / f'{name}.txt').write_text(text)
     return text
+
+def crop_ocr(name, geometry):
+    cropped = evidence / f'{name}-crop.png'
+    subprocess.run(['convert', str(evidence / '09-reopened-chat.png'), '-crop', geometry,
+                    '+repage', '-resize', '200%', str(cropped)], check=True)
+    text = subprocess.run(['tesseract', str(cropped), 'stdout', '--psm', '6'], check=True, capture_output=True, text=True).stdout
+    (evidence / f'{name}-crop.txt').write_text(text)
+    return re.sub(r'[^a-z0-9]', '', text.lower())
+
+def click_ocr_word(frame, word):
+    result = subprocess.run(['tesseract', str(evidence / f'{frame}.png'), 'stdout', '--psm', '11', 'tsv'],
+                            check=True, capture_output=True, text=True)
+    matches = [row for row in csv.DictReader(io.StringIO(result.stdout), delimiter='\t')
+               if row['text'].strip().lower() == word.lower()]
+    if len(matches) != 1:
+        raise AssertionError(f'{frame}: expected one visible {word} button, got {len(matches)} OCR matches')
+    row = matches[0]
+    click(int(row['left']) + int(row['width']) // 2, int(row['top']) + int(row['height']) // 2)
 
 def wait_screen(name, predicate, timeout=60):
     end = time.monotonic() + timeout
@@ -271,18 +296,73 @@ try:
     launch()
     wait_screen('08-reopened', lambda text: 'fixture' in text)
     click(115, 300)
-    after_restart = wait_screen('09-reopened-chat', lambda text:
-        ('fixture_first' in text or 'fixture first' in text)
-        and ('fixture_partial' in text or 'fixture partial' in text)
-        and ('fixture_unsent_draft' in text or 'fixture unsent draft' in text))
+    after_restart = wait_screen('09-reopened-chat', lambda text: 'fixture_partial' in text or 'fixture partial' in text)
     if 'fixture_partial' not in after_restart.lower() and 'fixture partial' not in after_restart.lower():
         raise AssertionError('partial provider output was not visible after reopening')
-    if 'fixture_unsent_draft' not in after_restart.lower() and 'fixture unsent draft' not in after_restart.lower():
-        raise AssertionError('unsent draft was not visible after reopening')
+    crop_deadline = time.monotonic() + 20
+    while True:
+        screenshot('09-reopened-chat')
+        first_visible = 'fixturefirst' in crop_ocr('09-first', '700x260+290+160')
+        draft_visible = 'fixtureunsentdraft' in crop_ocr('09-draft', '670x100+296+690')
+        if first_visible and draft_visible:
+            break
+        if time.monotonic() >= crop_deadline:
+            raise AssertionError('original request or unsent draft was not visible after reopening')
+        time.sleep(.5)
     if len([item for item in events() if item['event'] == 'slow_received']) != 1:
         raise AssertionError('Reopening introduced another unclassified slow-containing invocation')
-    (evidence / 'outcome.txt').write_text('Stop/Escape and reopen checks reached; Retry remains a separate assertion.\n')
-    raise AssertionError('Retry safety was not yet verified through the installed UI')
+    click(450, 716)
+    run('xdotool', 'key', '--clearmodifiers', 'ctrl+a')
+    type_text('FIXTURE_STALL')
+    run('xdotool', 'key', 'Return')
+    wait_event('stall_received')
+    stall_pid = next(item['pid'] for item in events() if item['event'] == 'stall_received')
+    wait_screen('10-stalled', lambda text: 'retry' in text and ('no reply' in text or '2 minutes' in text), timeout=170)
+    click_ocr_word('10-stalled', 'Retry')
+    wait_screen('11-retry-refused', lambda text: 'cannot safely identify' in text or 'no work was stopped or retried' in text, timeout=20)
+    time.sleep(5)
+    if len([item for item in events() if item['event'] == 'stall_received']) != 1:
+        raise AssertionError('stalled Retry led to multiple unclassified provider inputs')
+    if any(item['event'] == 'sigterm' and item['pid'] == stall_pid for item in events()):
+        raise AssertionError('stalled Retry signalled the provider despite reporting refusal')
+    try:
+        if str(cli).encode() not in Path(f'/proc/{stall_pid}/cmdline').read_bytes():
+            raise AssertionError('stalled fixture process identity changed before release')
+    except FileNotFoundError as error:
+        raise AssertionError('stalled fixture exited before release') from error
+    (root / 'release-slow').touch()
+    wait_event('stall_completed')
+    wait_screen('12-stall-complete', lambda text: 'fixture_stall_complete' in text or 'fixture stall complete' in text)
+    deadline = time.monotonic() + 20
+    stall_reply = None
+    while time.monotonic() < deadline:
+        rows = transcript(chat_id)
+        users = [entry for entry in rows if entry.get('type') == 'message' and entry.get('message', {}).get('role') == 'user'
+                 and any(part.get('text') == 'FIXTURE_STALL' for part in entry['message'].get('content', []) if isinstance(part, dict))]
+        replies = [entry for entry in rows if len(users) == 1 and entry.get('parentId') == users[0]['id']
+                   and entry.get('message', {}).get('role') == 'assistant']
+        if len(replies) == 1:
+            stall_reply = replies[0]
+            break
+        time.sleep(.2)
+    if stall_reply is None or stall_reply['message'].get('stopReason') != 'stop' or not any(
+        part.get('text') == 'FIXTURE_STALL_COMPLETE' for part in stall_reply['message'].get('content', []) if isinstance(part, dict)):
+        raise AssertionError('the original stalled request did not save its completed receipt')
+    (evidence / 'stall-receipt.json').write_text(json.dumps({'fixture_pid': stall_pid, 'entry': stall_reply}, indent=2))
+    if len([item for item in events() if item['event'] == 'stall_received']) != 1:
+        raise AssertionError('multiple fixture inputs contained the stall marker; their purposes need classification')
+    os.killpg(app.pid, signal.SIGTERM)
+    app.wait(timeout=15)
+    app = None
+    launch()
+    wait_screen('13-second-reopen', lambda text: 'fixture' in text)
+    click(115, 300)
+    wait_screen('14-stall-reopened', lambda text: 'fixture_stall_complete' in text or 'fixture stall complete' in text)
+    if not any(entry.get('id') == stall_reply['id'] and entry.get('message', {}).get('stopReason') == 'stop' for entry in transcript(chat_id)):
+        raise AssertionError('completed stalled-request receipt did not survive reopening')
+    if len([item for item in events() if item['event'] == 'stall_received']) != 1:
+        raise AssertionError('an additional stall-containing fixture input appeared after reopening')
+    (evidence / 'outcome.txt').write_text(f'Controlled warming-off profile: Escape produced a correlated Pi-aborted receipt; the exact fixture PID state was {process_state}; partial output and an unsent draft appeared after restart. Stalled solo Retry visibly refused; no additional stall-containing fixture input appeared during the bounded observation and reopen. Releasing the original fixture completed it and its receipt survived restart. This does not establish descendant or real-provider termination, or successful Retry.\n')
 finally:
     try:
         screenshot('final')
