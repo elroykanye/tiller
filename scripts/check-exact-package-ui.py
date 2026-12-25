@@ -34,20 +34,22 @@ process.on('SIGTERM', () => note('sigterm'));
 let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => input += chunk);
 process.stdin.on('end', () => {
   if (!input.trim()) { note('empty_input'); process.exit(0); }
-  const slow = input.includes('FIXTURE_SLOW');
-  note(slow ? 'slow_received' : 'first_received', {prompt_sha256: crypto.createHash('sha256').update(input).digest('hex'), argv: args});
+  const title = input.includes('Write a title for a chat that starts with the user');
+  const slow = !title && input.includes('FIXTURE_SLOW');
+  const purpose = title ? 'title' : slow ? 'slow' : 'first';
+  note(`${purpose}_received`, {prompt_sha256: crypto.createHash('sha256').update(input).digest('hex'), argv: args});
   const out = obj => process.stdout.write(JSON.stringify(obj)+'\n');
-  const text = slow ? `FIXTURE_PARTIAL_PID_${process.pid}` : 'FIXTURE_RECEIPT';
+  const text = title ? 'Fixture task' : slow ? `FIXTURE_PARTIAL_PID_${process.pid}` : 'FIXTURE_RECEIPT';
   out({type:'stream_event',event:{type:'message_start',message:{role:'assistant',content:[]}}});
   out({type:'stream_event',event:{type:'content_block_start',index:0,content_block:{type:'text',text:''}}});
   out({type:'stream_event',event:{type:'content_block_delta',index:0,delta:{type:'text_delta',text}}});
-  note(slow ? 'slow_partial' : 'first_partial');
+  note(`${purpose}_partial`);
   const finish = () => {
     out({type:'stream_event',event:{type:'content_block_stop',index:0}});
     out({type:'stream_event',event:{type:'message_stop'}});
     out({type:'assistant',message:{content:[{type:'text',text}]}});
     out({type:'result',subtype:'success',is_error:false,result:text,usage:{input_tokens:1,output_tokens:1}});
-    note(slow ? 'slow_completed' : 'first_completed'); process.exit(0);
+    note(`${purpose}_completed`); process.exit(0);
   };
   if (slow) {
     const timer = setInterval(() => { if (fs.existsSync(release)) { clearInterval(timer); finish(); } }, 100);
@@ -168,6 +170,10 @@ try:
     type_text('FIXTURE_FIRST')
     run('xdotool', 'key', 'Return')
     wait_event('first_completed')
+    wait_event('title_completed')
+    title_requests = [item for item in events() if item['event'] == 'title_received']
+    if len(title_requests) != 1 or '--model' not in title_requests[0]['argv'] or title_requests[0]['argv'][title_requests[0]['argv'].index('--model') + 1] != 'haiku':
+        raise AssertionError('the independent title request was not identified as the fixture Haiku call')
     wait_screen('05-first-receipt', lambda text: 'fixture_receipt' in text or 'fixture receipt' in text)
     before_state = read_state()
     if len(before_state.get('chats', [])) != 1:
@@ -256,15 +262,25 @@ try:
         raise AssertionError('the fixture PID exists but its process identity could not be established')
     if len([item for item in events() if item['event'] == 'slow_received']) != 1:
         raise AssertionError('Multiple provider inputs contained the slow prompt; their purposes need classification')
+    click(450, 716)
+    type_text('FIXTURE_UNSENT_DRAFT')
+    wait_screen('07-unsent-draft', lambda text: 'fixture_unsent_draft' in text or 'fixture unsent draft' in text)
     os.killpg(app.pid, signal.SIGTERM)
     app.wait(timeout=15)
     app = None
     launch()
     wait_screen('08-reopened', lambda text: 'fixture' in text)
     click(115, 300)
-    after_restart = wait_screen('09-reopened-chat', lambda text: 'fixture_first' in text or 'fixture first' in text)
+    after_restart = wait_screen('09-reopened-chat', lambda text:
+        ('fixture_first' in text or 'fixture first' in text)
+        and ('fixture_partial' in text or 'fixture partial' in text)
+        and ('fixture_unsent_draft' in text or 'fixture unsent draft' in text))
     if 'fixture_partial' not in after_restart.lower() and 'fixture partial' not in after_restart.lower():
         raise AssertionError('partial provider output was not visible after reopening')
+    if 'fixture_unsent_draft' not in after_restart.lower() and 'fixture unsent draft' not in after_restart.lower():
+        raise AssertionError('unsent draft was not visible after reopening')
+    if len([item for item in events() if item['event'] == 'slow_received']) != 1:
+        raise AssertionError('Reopening introduced another unclassified slow-containing invocation')
     (evidence / 'outcome.txt').write_text('Stop/Escape and reopen checks reached; Retry remains a separate assertion.\n')
     raise AssertionError('Retry safety was not yet verified through the installed UI')
 finally:
