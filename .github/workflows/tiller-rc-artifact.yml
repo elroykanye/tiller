@@ -1,0 +1,53 @@
+name: Tiller release candidate artifact
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/tiller-rc-artifact.yml
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+      TILLER_BUILD_ID: 93a5473518cb03fa98420131201a269b9bbacad0
+      TILLER_DEB_SMOKE: 1
+      GSETTINGS_BACKEND: memory
+      LIBGL_ALWAYS_SOFTWARE: 1
+      WEBKIT_DISABLE_COMPOSITING_MODE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 93a5473518cb03fa98420131201a269b9bbacad0
+      - name: Verify candidate source
+        run: test "$(git rev-parse HEAD)" = "$TILLER_BUILD_ID"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install package build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils desktop-file-utils dpkg-dev libgtk-3-dev libwebkit2gtk-4.1-dev xvfb xauth x11-utils
+      - name: Build candidate
+        run: |
+          npm ci --prefix web
+          cargo build --locked --release -p tiller-desktop
+      - name: Package and test candidate
+        run: |
+          scripts/package-deb target/release/tiller "$RUNNER_TEMP/candidate"
+          scripts/package-deb target/release/tiller "$RUNNER_TEMP/repack"
+          package="$RUNNER_TEMP/candidate/tiller_0.2.1_amd64.deb"
+          cmp "$package" "$RUNNER_TEMP/repack/$(basename "$package")"
+          xvfb-run -a dbus-run-session -- scripts/check-deb "$package"
+          printf 'source_sha=%s\nversion=%s\n' "$TILLER_BUILD_ID" "$(dpkg-deb --field "$package" Version)" > "$RUNNER_TEMP/candidate/manifest.txt"
+          (cd "$RUNNER_TEMP/candidate" && sha256sum "$(basename "$package")" > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tiller-rc-amd64-93a5473
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 7
