@@ -202,6 +202,7 @@ async fn tick(app: &Arc<App>, now: i64) {
             resume_live_input: false,
             delivery: Some(DeliveryMode::Review),
             context_version: None,
+            recovery_run_id: None,
         };
         match deliver_message(app.clone(), id.clone(), input, true).await {
             Ok(_) => {
@@ -333,6 +334,7 @@ async fn wake_managers(app: &Arc<App>) {
                 resume_live_input: false,
                 delivery: None,
                 context_version: None,
+                recovery_run_id: None,
             },
             true,
         )

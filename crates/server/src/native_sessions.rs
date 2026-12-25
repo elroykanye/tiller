@@ -206,6 +206,7 @@ pub(super) async fn input(
                     resume_live_input: false,
                     delivery: None,
                     context_version: None,
+                    recovery_run_id: None,
                 }),
             )
             .await;

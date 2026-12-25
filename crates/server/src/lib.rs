@@ -2619,6 +2619,25 @@ struct Input {
     recovery_run_id: Option<String>,
 }
 
+fn validate_recovery_run(
+    data: &Workbench,
+    chat_id: &str,
+    run_id: Option<&str>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if let Some(run_id) = run_id
+        && !data
+            .runs
+            .iter()
+            .any(|run| run.id == run_id && run.chat_id == chat_id)
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "This run does not belong to the chat.",
+        ));
+    }
+    Ok(())
+}
+
 async fn send(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -2628,6 +2647,7 @@ async fn send(
     origin(&app, &headers)?;
     let change_provider = {
         let data = app.data.lock().await;
+        validate_recovery_run(&data, &id, input.recovery_run_id.as_deref())?;
         data.chats
             .iter()
             .find(|chat| chat.id == id)
@@ -2716,6 +2736,7 @@ async fn deliver_message(
         .iter()
         .position(|c| c.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
+    validate_recovery_run(&data, &id, input.recovery_run_id.as_deref())?;
     if [&input.chat_model, &input.run_model]
         .iter()
         .any(|provider| !runs_on(&data.chats[chat], provider))
@@ -9857,6 +9878,53 @@ mod solo_native_event_tests {
             .unwrap();
         assert_eq!(answer["steps"][0]["text"], "thinking fixture");
         assert_eq!(answer["steps"][1]["output"], "terminal output");
+    }
+
+    #[tokio::test]
+    async fn a_foreign_recovery_run_is_rejected_before_chat_changes() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            let mut chat = new_chat("chat".into(), None);
+            chat.model = "Claude".into();
+            chat.model_id = Some("sonnet".into());
+            data.chats.push(chat);
+            data.runs.push(Run {
+                id: "other-run".into(),
+                chat_id: "other-chat".into(),
+                status: "Blocked".into(),
+                ..Run::default()
+            });
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let outcome = send(
+            State(Arc::clone(&runner.app)),
+            Path("chat".into()),
+            headers,
+            Json(Input {
+                text: "retry".into(),
+                chat_model: "GPT".into(),
+                run_model: "GPT".into(),
+                auto: true,
+                manual: false,
+                mode: Some("Build".into()),
+                review_model: None,
+                references: vec![],
+                request_id: None,
+                resume_live_input: false,
+                delivery: None,
+                context_version: None,
+                recovery_run_id: Some("other-run".into()),
+            }),
+        )
+        .await;
+        assert_eq!(outcome.unwrap_err().0, StatusCode::BAD_REQUEST);
+        let data = runner.app.data.lock().await;
+        assert_eq!(data.chats[0].model, "Claude");
+        assert_eq!(data.chats[0].title, "New chat");
+        assert!(data.chats[0].messages.is_empty());
     }
 
     #[tokio::test]
