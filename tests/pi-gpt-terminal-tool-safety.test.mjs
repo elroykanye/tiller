@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { stream } from '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/api/openai-codex-responses.js';
 import { runAgentLoop } from '../crates/desktop/pi/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js';
 
-for (const toolExecution of ['parallel', 'sequential']) test(`a GPT terminal tool call cannot invoke ${toolExecution} hooks or tools after Stop`, { timeout: 5000 }, async () => {
+for (const [toolExecution, abortPoint] of [['parallel', 'terminal'], ['sequential', 'terminal'], ['parallel', 'preparation'], ['parallel', 'none'], ['sequential', 'none']]) test(`GPT terminal tool call: ${toolExecution}, Stop ${abortPoint}`, { timeout: 5000 }, async () => {
   const controller = new AbortController();
   const tokenPayload = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-only' } })).toString('base64url');
   const model = { id: 'fixture-model', api: 'openai-codex-responses', provider: 'openai-codex', baseUrl: 'https://unused.invalid',
@@ -16,8 +16,10 @@ for (const toolExecution of ['parallel', 'sequential']) test(`a GPT terminal too
   ];
   let hookCalls = 0;
   let toolCalls = 0;
+  let preparationCalls = 0;
   let terminalReason;
   const tool = { name: 'fixture_tool', label: 'Fixture', description: 'Fixture only', parameters: { type: 'object', properties: {} },
+    prepareArguments(args) { preparationCalls++; if (abortPoint === 'preparation') controller.abort(); return args; },
     async execute() { toolCalls++; return { content: [], details: {} }; } };
   const prompt = { role: 'user', content: [{ type: 'text', text: 'fixture' }], timestamp: 1 };
   await runAgentLoop([prompt], { messages: [], tools: [tool] }, {
@@ -29,9 +31,11 @@ for (const toolExecution of ['parallel', 'sequential']) test(`a GPT terminal too
     fetch: async () => new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
       status: 200, headers: { 'content-type': 'text/event-stream' },
     }),
-    onProviderStreamEvent(event) { if (event.type === 'response.completed') controller.abort(); },
+    onProviderStreamEvent(event) { if (abortPoint === 'terminal' && event.type === 'response.completed') controller.abort(); },
   }));
   assert.equal(terminalReason, 'toolUse', 'the test must actually reach a completed tool call');
-  assert.equal(hookCalls, 0, 'Stop must prevent extension hooks for this tool call');
-  assert.equal(toolCalls, 0, 'Stop must prevent tool execution');
+  assert.equal(preparationCalls, abortPoint === 'terminal' ? 0 : 1, 'argument preparation must reflect the Stop point');
+  assert.equal(controller.signal.aborted, abortPoint !== 'none');
+  assert.equal(hookCalls, abortPoint === 'none' ? 1 : 0, 'hook calls must match Stop state');
+  assert.equal(toolCalls, abortPoint === 'none' ? 1 : 0, 'tool calls must match Stop state');
 });
