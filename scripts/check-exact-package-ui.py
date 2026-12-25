@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -19,8 +20,12 @@ fixture_log = evidence / 'fixture.jsonl'
 cli = root / 'fixture-claude'
 cli.write_text(r'''#!/usr/bin/env node
 const fs = require('fs');
+const crypto = require('crypto');
 const path = FIXTURE_LOG;
-const note = event => fs.appendFileSync(path, JSON.stringify({event, pid: process.pid, at: Date.now()})+'\n');
+const release = RELEASE_PATH;
+const stat = fs.readFileSync('/proc/self/stat', 'utf8').split(') ')[1].split(' ');
+const note = (event, extra = {}) => fs.appendFileSync(path, JSON.stringify({event, pid: process.pid,
+  ppid: process.ppid, pgid: Number(stat[2]), session: Number(stat[3]), at: Date.now(), ...extra})+'\n');
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('2.0.0 (Claude Code)'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai'})); process.exit(0); }
@@ -28,23 +33,27 @@ note('started');
 process.on('SIGTERM', () => note('sigterm'));
 let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => input += chunk);
 process.stdin.on('end', () => {
+  if (!input.trim()) { note('empty_input'); process.exit(0); }
   const slow = input.includes('FIXTURE_SLOW');
-  note(slow ? 'slow_received' : 'first_received');
+  note(slow ? 'slow_received' : 'first_received', {prompt_sha256: crypto.createHash('sha256').update(input).digest('hex'), argv: args});
   const out = obj => process.stdout.write(JSON.stringify(obj)+'\n');
-  const text = slow ? 'FIXTURE_PARTIAL' : 'FIXTURE_RECEIPT';
+  const text = slow ? `FIXTURE_PARTIAL_PID_${process.pid}` : 'FIXTURE_RECEIPT';
   out({type:'stream_event',event:{type:'message_start',message:{role:'assistant',content:[]}}});
   out({type:'stream_event',event:{type:'content_block_start',index:0,content_block:{type:'text',text:''}}});
   out({type:'stream_event',event:{type:'content_block_delta',index:0,delta:{type:'text_delta',text}}});
   note(slow ? 'slow_partial' : 'first_partial');
-  setTimeout(() => {
+  const finish = () => {
     out({type:'stream_event',event:{type:'content_block_stop',index:0}});
     out({type:'stream_event',event:{type:'message_stop'}});
     out({type:'assistant',message:{content:[{type:'text',text}]}});
     out({type:'result',subtype:'success',is_error:false,result:text,usage:{input_tokens:1,output_tokens:1}});
     note(slow ? 'slow_completed' : 'first_completed'); process.exit(0);
-  }, slow ? 45000 : 50);
+  };
+  if (slow) {
+    const timer = setInterval(() => { if (fs.existsSync(release)) { clearInterval(timer); finish(); } }, 100);
+  } else setTimeout(finish, 50);
 });
-'''.replace('FIXTURE_LOG', json.dumps(str(fixture_log))))
+'''.replace('FIXTURE_LOG', json.dumps(str(fixture_log))).replace('RELEASE_PATH', json.dumps(str(root / 'release-slow'))))
 cli.chmod(0o700)
 env = {name: os.environ[name] for name in ('DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS') if name in os.environ}
 env['PATH'] = '/usr/local/bin:/usr/bin:/bin'
@@ -55,6 +64,8 @@ env.update({'HOME': str(root / 'home'), 'XDG_CONFIG_HOME': str(root / 'config'),
             'LIBGL_ALWAYS_SOFTWARE': '1', 'WEBKIT_DISABLE_COMPOSITING_MODE': '1', 'GDK_BACKEND': 'x11'})
 for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'PI_CODING_AGENT_DIR', 'WORKBENCH_RUNTIME'):
     Path(env[name]).mkdir(parents=True, exist_ok=True)
+(Path(env['PI_CODING_AGENT_DIR']) / 'settings.json').write_text(json.dumps({'cacheWarming': 'off'}))
+(evidence / 'fixture-settings.json').write_text(json.dumps({'cacheWarming': 'off'}, indent=2))
 log = (evidence / 'desktop.log').open('wb')
 app = None
 
@@ -93,6 +104,15 @@ def wait_event(event, timeout=60):
 
 def read_state():
     return json.loads((root / 'runtime' / 'state.json').read_text())
+
+def transcript(chat_id):
+    directory = root / 'runtime' / 'native-v1' / chat_id
+    rows = []
+    for path in directory.glob('*.jsonl') if directory.exists() else []:
+        for line in path.read_text().splitlines(keepends=True):
+            if line.endswith('\n'):
+                rows.append(json.loads(line))
+    return rows
 
 def click(x, y):
     run('xdotool', 'mousemove', str(x), str(y), 'click', '1')
@@ -161,6 +181,9 @@ try:
         raise AssertionError('fixture must have exactly one run linked to the chat')
     run_id = linked_runs[0]
     before_run = next(run for run in before_state['runs'] if run['id'] == run_id)
+    usage = before_run.get('context_usage', [])
+    if not usage or usage[-1].get('runtime_settings', {}).get('cache_warming') != 'off':
+        raise AssertionError('cache-warming isolation setting was not observed in the run receipt')
     if before_run.get('stopIntent') or before_run.get('stop_intent'):
         raise AssertionError('fixture already has an unresolved Stop intent')
     prior_requests = {message.get('request_id') for message in chat.get('messages', []) if message.get('request_id')}
@@ -168,49 +191,71 @@ try:
     type_text('FIXTURE_SLOW')
     run('xdotool', 'key', 'Return')
     wait_event('slow_partial')
-    slow_pid = next(item['pid'] for item in events() if item['event'] == 'slow_received')
     deadline = time.monotonic() + 15
     slow_message = None
+    native_user = None
     while time.monotonic() < deadline:
         selected = next(item for item in read_state()['chats'] if item['id'] == chat_id)
         new_inputs = [message for message in selected.get('messages', []) if message.get('speaker') == 'You'
                       and message.get('request_id') and message['request_id'] not in prior_requests]
-        if len(new_inputs) == 1:
+        users = [entry for entry in transcript(chat_id) if entry.get('type') == 'message'
+                 and entry.get('message', {}).get('role') == 'user'
+                 and any(part.get('text') == 'FIXTURE_SLOW' for part in entry['message'].get('content', []) if isinstance(part, dict))]
+        if len(new_inputs) == 1 and len(users) == 1:
             slow_message = new_inputs[0]
+            native_user = users[0]
             break
         time.sleep(.2)
     if slow_message is None:
         raise AssertionError('could not bind the slow request to its durable chat entry')
     (evidence / 'slow-identity.json').write_text(json.dumps({'chat_id': chat_id, 'run_id': run_id,
-        'request_id': slow_message['request_id'], 'native_entry': slow_message.get('native_entry'), 'fixture_pid': slow_pid}, indent=2))
+        'request_id': slow_message['request_id'], 'native_entry': native_user['id']}, indent=2))
     wait_screen('06-before-escape', lambda text: 'fixture_partial' in text or 'fixture partial' in text)
     click(450, 716)
     run('xdotool', 'key', 'Escape')
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 35
     after = ''
-    stop_intent = None
-    observed_signal = False
+    assistant = None
     while time.monotonic() < deadline:
         after = screenshot('07-after-escape').lower()
-        state = read_state()
-        matched = next((run for run in state.get('runs', []) if run.get('id') == run_id and run.get('chat_id') == chat_id), {})
-        stop_intent = matched.get('stopIntent') or matched.get('stop_intent')
-        observed_signal = any(item['event'] == 'sigterm' and item['pid'] == slow_pid for item in events())
-        if stop_intent or observed_signal or 'cancelled the linked run' in after or 'canceled the linked run' in after:
+        replies = [entry for entry in transcript(chat_id) if entry.get('type') == 'message'
+                   and entry.get('parentId') == native_user['id'] and entry.get('message', {}).get('role') == 'assistant']
+        if len(replies) == 1:
+            assistant = replies[0]
+        if assistant or 'cancelled the linked run' in after or 'canceled the linked run' in after:
             break
         time.sleep(.5)
+    if assistant is None:
+        raise AssertionError('Escape produced no matching persisted assistant settlement; see UI feedback')
+    message = assistant['message']
+    reply_text = ''.join(part.get('text', '') for part in message.get('content', []) if isinstance(part, dict))
+    match = re.search(r'FIXTURE_PARTIAL_PID_(\d+)', reply_text)
+    if not match:
+        raise AssertionError('matching assistant settlement lacks the fixture PID marker')
+    slow_pid = int(match.group(1))
+    if not any(item['event'] == 'slow_received' and item['pid'] == slow_pid for item in events()):
+        raise AssertionError('settled assistant PID is not a recorded fixture request')
     try:
-        provider_alive = str(cli).encode() in Path(f'/proc/{slow_pid}/cmdline').read_bytes()
+        proc = Path(f'/proc/{slow_pid}')
+        process_state = proc.joinpath('stat').read_text().split(') ', 1)[1].split(' ', 1)[0]
+        provider_alive = str(cli).encode() in proc.joinpath('cmdline').read_bytes()
     except FileNotFoundError:
+        process_state = 'gone'
         provider_alive = False
-    (evidence / 'stop-observation.json').write_text(json.dumps({'slow_pid': slow_pid, 'provider_alive': provider_alive,
-        'matched_run_intent': stop_intent, 'fixture_sigterm': observed_signal}, indent=2))
+    observed_signal = any(item['event'] == 'sigterm' and item['pid'] == slow_pid for item in events())
+    (evidence / 'stop-observation.json').write_text(json.dumps({'slow_pid': slow_pid, 'provider_alive': provider_alive, 'process_state': process_state,
+        'assistant_entry': assistant['id'], 'parent_entry': assistant['parentId'], 'stop_reason': message.get('stopReason'),
+        'fixture_sigterm': observed_signal}, indent=2))
     if 'cancelled the linked run' in after or 'canceled the linked run' in after:
         raise AssertionError(f'UI claimed the linked run was cancelled; fixture provider alive={provider_alive}')
-    if not (stop_intent or observed_signal):
-        raise AssertionError('Escape did not produce a Stop effect bound to the fixture process or linked run; see UI feedback')
+    if message.get('stopReason') != 'aborted':
+        raise AssertionError('the correlated assistant settlement did not report an aborted reply')
+    if provider_alive:
+        raise AssertionError('Pi persisted an aborted reply while its exact fixture provider PID was alive')
+    if process_state not in ('gone', 'Z'):
+        raise AssertionError('the fixture PID exists but its process identity could not be established')
     if len([item for item in events() if item['event'] == 'slow_received']) != 1:
-        raise AssertionError('Stop caused a duplicate slow provider request')
+        raise AssertionError('Multiple provider inputs contained the slow prompt; their purposes need classification')
     os.killpg(app.pid, signal.SIGTERM)
     app.wait(timeout=15)
     app = None
