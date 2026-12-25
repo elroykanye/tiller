@@ -31,4 +31,4 @@ jobs:
           export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
           unset DISPLAY WAYLAND_DISPLAY
-          node --test tests/claude-stream.test.mjs tests/pi-native-mail.test.mjs
+          node --test tests/claude-stream.test.mjs tests/pi-native-mail.test.mjs tests/pi-lazy-abort.test.mjs

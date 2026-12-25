@@ -11,14 +11,16 @@ manifest = json.loads((patch_dir / "pi-turn-owner-1.4.0-modular.manifest.json").
 patch = (patch_dir / "pi-turn-owner-1.4.0-modular.patch").read_bytes()
 lock = json.loads((pi / "package-lock.json").read_text())
 declared = json.loads((pi / "package.json").read_text())
-names = {"pi-coding-agent", "pi-agent-core"}
+names = {"pi-coding-agent", "pi-agent-core", "pi-ai"}
 expected_files = {
     "pi-coding-agent/dist/core/agent-session.js",
     "pi-coding-agent/dist/modes/rpc/rpc-mode.js",
     "pi-coding-agent/dist/core/extensions/loader.js",
     "pi-coding-agent/dist/core/extensions/runner.js",
+    "pi-coding-agent/dist/core/model-runtime.js",
     "pi-agent-core/dist/agent.js",
     "pi-agent-core/dist/agent-loop.js",
+    "pi-ai/dist/api/lazy.js",
 }
 
 def require(condition, message):
@@ -28,6 +30,7 @@ def require(condition, message):
 require(set(manifest["packages"]) == names, "Unexpected package set")
 require(set(manifest["preimage_sha256"]) == expected_files, "Unexpected patch target set")
 require(declared["dependencies"]["@earendil-works/pi-coding-agent"] == "1.4.0", "Pi pin changed")
+require(declared["dependencies"]["@earendil-works/pi-ai"] == "1.4.0", "Pi AI pin changed")
 for name in names:
     package = pi / "node_modules" / "@earendil-works" / name
     installed = json.loads((package / "package.json").read_text())

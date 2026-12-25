@@ -367,3 +367,84 @@
      const response = await streamFunction(config.model, llmContext, {
          ...config,
          apiKey: resolvedApiKey,
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
+@@ -489,7 +489,7 @@
+             assertChatModel(model);
+             const prepared = await this.prepareRequest(model, options);
+             return prepared.provider.stream(prepared.model, transcript, prepared.options);
+-        });
++        }, undefined, options?.signal);
+     }
+     complete(model, context, options) {
+         return this.stream(model, context, options).result();
+@@ -513,13 +513,13 @@
+                 const { apiKey, headers, env, ...rest } = options ?? {};
+                 const auth = route.model.provider === model.provider ? { apiKey, headers, env } : {};
+                 return this.streamSimple(route.model, context, { ...rest, ...auth, maxTokens, reasoning });
+-            });
++            }, undefined, options?.signal);
+         }
+         return lazyStream(model, async () => {
+             assertChatModel(model);
+             const prepared = await this.prepareRequest(model, options);
+             return prepared.provider.streamSimple(prepared.model, transcript, prepared.options);
+-        });
++        }, undefined, options?.signal);
+     }
+     completeSimple(model, context, options) {
+         return this.streamSimple(model, context, options).result();
+--- a/node_modules/@earendil-works/pi-ai/dist/api/lazy.js
++++ b/node_modules/@earendil-works/pi-ai/dist/api/lazy.js
+@@ -1,5 +1,5 @@
+ import { AssistantMessageEventStream } from "../utils/event-stream.js";
+-function createSetupErrorMessage(model, error, timestamp) {
++function createSetupErrorMessage(model, error, timestamp, aborted = false) {
+     return {
+         role: "assistant",
+         content: [],
+@@ -14,7 +14,7 @@
+             totalTokens: 0,
+             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+         },
+-        stopReason: "error",
++        stopReason: aborted ? "aborted" : "error",
+         errorMessage: error instanceof Error ? error.message : String(error),
+         timestamp,
+     };
+@@ -42,7 +42,7 @@
+  * lazy module loading) behind it. Setup failures terminate the stream with an
+  * error event.
+  */
+-export function lazyStream(model, setup, observer) {
++export function lazyStream(model, setup, observer, signal) {
+     const startedAt = Date.now();
+     const outer = new AssistantMessageEventStream();
+     let observedResult = false;
+@@ -52,16 +52,20 @@
+         observedResult = true;
+         observer?.onResult?.(result);
+     };
+-    setup()
+-        .then((inner) => forwardStream(outer, inner, observer, observeResult))
+-        .catch((error) => {
+-        const message = createSetupErrorMessage(model, error, startedAt);
+-        const event = { type: "error", reason: "error", error: message };
++    const fail = (error, setupFailure) => {
++        // Only the exact request signal reason proves that setup was cancelled.
++        const aborted = setupFailure && signal?.aborted === true && error === signal.reason;
++        const message = createSetupErrorMessage(model, error, startedAt, aborted);
++        const event = { type: "error", reason: message.stopReason, error: message };
+         outer.push(event);
+         observer?.onEvent?.(event);
+         outer.end(message);
+         observeResult(message);
+-    });
++    };
++    setup().then(
++        (inner) => forwardStream(outer, inner, observer, observeResult).catch((error) => fail(error, false)),
++        (error) => fail(error, true),
++    );
+     return outer;
+ }
+ export function lazyApi(load, capabilities) {
