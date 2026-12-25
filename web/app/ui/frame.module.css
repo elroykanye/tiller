@@ -151,3 +151,5 @@
   border-right: 1px solid var(--line-strong); box-shadow: var(--shadow-float); }
 .leftDrawer > .side { flex: 1; min-width: 0; }
 .leftScrim { position: absolute; inset: 0; z-index: 29; background: rgba(0, 0, 0, .12); }
+
+.actionNotice { flex: none; padding: 8px 14px; color: var(--ink); background: var(--surface); border-top: 1px solid var(--line); overflow-wrap: anywhere; }

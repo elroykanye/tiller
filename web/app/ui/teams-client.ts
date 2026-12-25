@@ -24,7 +24,7 @@ export interface TeamsClient {
   /** A follow-up to a chat, such as a solo run's own chat. */
   sendChat?(chatId: string, message: ChatMessage): Promise<unknown>;
   /** Cancels a run, such as a solo task (POST /api/runs/{id} with action cancel). */
-  cancelRun?(runId: string): Promise<unknown>;
+  cancelRun?(runId: string, guardedSoloStop?: boolean): Promise<unknown>;
   /** The bundled Pi version (GET /api/settings/pi `version`); null when the engine names none. */
   piVersion?(): Promise<string | null>;
   /** A chat with no folder: a managed Pi chat (POST /api/runs without a project), named by its chat id. */
@@ -115,7 +115,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     startRun: (p, task, model, permission, modelId) => call(`/api/projects/${e(p)}/runs`, { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
-    cancelRun: (run) => call(`/api/runs/${e(run)}`, { action: 'cancel' }),
+    cancelRun: (run, guardedSoloStop) => call(`/api/runs/${e(run)}`, { action: 'cancel', ...(guardedSoloStop ? { guarded_solo_stop: true } : {}) }),
     piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
     startChat: (task, model, permission, modelId) => call('/api/runs', { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,

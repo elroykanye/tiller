@@ -304,6 +304,7 @@ pub(super) async fn edit(
                     Json(RunAction {
                         action: "cancel".into(),
                         model: None,
+                        guarded_solo_stop: false,
                     }),
                 )
                 .await;

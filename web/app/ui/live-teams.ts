@@ -335,13 +335,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       if (loose) return stopChatWriter('no-project', loose.id);
       const solo = soloOf(taskId);
       if (solo) {
-        const reply = state.current.solos[solo.id];
-        if (reply && reply.status !== 'Running' && reply.chatBusy && reply.nativeSession) {
-          const { projectId, sessionId } = reply.nativeSession;
-          return stopChatWriter(projectId, sessionId);
-        }
+        // Until the server can identify and stop the specific turn, it must not cancel an older run by mistake.
         if (!client.cancelRun) throw new Error('This engine cannot stop a solo task.');
-        await client.cancelRun(solo.id);
+        await client.cancelRun(solo.id, true);
         return;
       }
       const r = session(taskId);
@@ -355,9 +351,10 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     },
     onRetry: (taskId) => post(async () => {
       const loose = looseOf(taskId); const solo = soloOf(taskId);
-      const chat = loose?.id ?? solo?.chatId;
+      if (solo) throw new Error('No work was stopped or retried. Tiller cannot safely identify this solo turn yet.');
+      const chat = loose?.id;
       if (chat) await settled(chat);
-      const model = (chat ? modelOf(chat)?.model : undefined) ?? loose?.model ?? (solo ? state.current.solos[solo.id]?.model : undefined);
+      const model = (chat ? modelOf(chat)?.model : undefined) ?? loose?.model;
       if (!chat || !client.replyAction) throw new Error('This engine cannot retry this task’s reply.');
       if (!model) throw new Error('This chat has not been read yet. Try again in a moment.');
       // The engine retries only a reply that is not running (lib.rs:2248-2255): stop the stalled one first. A stop

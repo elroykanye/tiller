@@ -1158,10 +1158,11 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         </aside>}
       </div>
 
+      {notice && <div className={classes.actionNotice} role="alert">{notice}</div>}
       <footer className={classes.status} role="contentinfo">
         {demo && <Badge size="xs" variant="light" color="yellow" radius="sm">Demo data</Badge>}
         {workspace.sample && <span>Sample data</span>}
-        {(notice || localNotice || draftNotice || (current && modelStatus[current.id])) && <Text span size="xs" fw={600} className={classes.needs} role="status">{notice ?? localNotice ?? draftNotice ?? (current && modelStatus[current.id])}</Text>}
+        {(localNotice || draftNotice || (current && modelStatus[current.id])) && <Text span size="xs" fw={600} className={classes.needs} role="status">{localNotice ?? draftNotice ?? (current && modelStatus[current.id])}</Text>}
         {desk === 'developer' && current?.branch && <UnstyledButton className={`${classes.statusItem} ${classes.statusBranch}`} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
           <GitBranch size={13} aria-hidden="true" /> <span className={classes.branchName}>{current.branch}</span></UnstyledButton>}
         {current?.where && <span aria-label={`Runs in ${current.where}`}>{current.where}</span>}

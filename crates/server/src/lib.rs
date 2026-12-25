@@ -7928,6 +7928,8 @@ async fn run_terminal_command(app: &App, folder: &FsPath, input: &str) -> Result
 struct RunAction {
     action: String,
     model: Option<String>,
+    #[serde(default)]
+    guarded_solo_stop: bool,
 }
 
 fn can_resume_with_direct_edits(run: &Run) -> bool {
@@ -7966,6 +7968,13 @@ async fn control(
     Json(body): Json<RunAction>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    // Until Pi turn identity is bound to a verified cancellation result, do not cancel an older run by mistake.
+    if body.action == "cancel" && body.guarded_solo_stop {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "No work was stopped. Tiller cannot safely stop this solo task yet. Let the current work finish.",
+        ));
+    }
     let applying = if body.action == "cancel" {
         Some(app.applying.lock().await)
     } else {
@@ -9279,6 +9288,7 @@ mod queue_restart_tests {
             Json(RunAction {
                 action: "cancel".into(),
                 model: None,
+                guarded_solo_stop: false,
             }),
         )
         .await
@@ -9882,6 +9892,80 @@ mod solo_native_event_tests {
             .unwrap();
         assert_eq!(answer["steps"][0]["text"], "thinking fixture");
         assert_eq!(answer["steps"][1]["output"], "terminal output");
+    }
+
+    #[tokio::test]
+    async fn run_cancel_does_not_abort_a_different_active_chat_turn() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            let mut chat = new_chat("chat".into(), Some("p".into()));
+            chat.busy = true;
+            data.chats.push(chat);
+            data.runs.push(Run {
+                id: "run".into(),
+                chat_id: "chat".into(),
+                project_id: Some("p".into()),
+                status: "Running".into(),
+                queue_order: Some(1),
+                ..Run::default()
+            });
+        }
+        let mut child = tokio::process::Command::new("/bin/sleep");
+        child.arg("60").kill_on_drop(true);
+        let mut child = child.spawn().unwrap();
+        let pid = child.id().unwrap() as i32;
+        let active = tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        runner.app.chat_jobs.lock().await.insert(
+            "chat".into(),
+            ChatJob {
+                handle: active.abort_handle(),
+                preview: Arc::new(SyncMutex::new(String::new())),
+                interrupted_preview: None,
+                live_session: Some("chat".into()),
+                tool_activity: Arc::new(SyncMutex::new(None)),
+            },
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let applying = runner.app.applying.lock().await;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            control(
+                State(Arc::clone(&runner.app)),
+                Path("run".into()),
+                headers,
+                Json(RunAction {
+                    action: "cancel".into(),
+                    model: None,
+                    guarded_solo_stop: true,
+                }),
+            ),
+        )
+        .await
+        .expect("guarded refusal must not wait for a running apply");
+        drop(applying);
+        let problem = result.unwrap_err();
+        assert_eq!(problem.0, StatusCode::CONFLICT);
+        assert!(
+            problem.1.0["error"]
+                .as_str()
+                .unwrap()
+                .contains("No work was stopped")
+        );
+        let data = runner.app.data.lock().await;
+        assert_eq!(data.runs[0].status, "Running");
+        assert!(data.chats[0].busy);
+        assert!(data.chats[0].messages.is_empty());
+        drop(data);
+        assert!(!active.is_finished());
+        // The guard promised that no work was stopped: a real child is still alive.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        let _ = active.await;
     }
 
     #[tokio::test]

@@ -533,11 +533,11 @@ describe('solo tasks in the live source (audit #6)', () => {
     const { result } = await live(c);
     await waitFor(() => expect(result.current.conversations.r1).toBeDefined());
     await act(() => result.current.routes.onStop!('r1'));
-    expect(c.cancelRun).toHaveBeenCalledWith('r1');
+    expect(c.cancelRun).toHaveBeenCalledWith('r1', true);
     expect(c.stop).not.toHaveBeenCalled();
   });
 
-  it('stops the active native reply after its initial solo run has completed', async () => {
+  it('asks the server to decide how to stop a solo follow-up', async () => {
     const c = soloFake();
     c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
       ...reads[run], status: 'Completed', chatBusy: true, nativeSession: { projectId: 'pi-workbench', sessionId: 'solo-native' },
@@ -549,11 +549,11 @@ describe('solo tasks in the live source (audit #6)', () => {
     const { result } = await live(c);
     await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
     await act(() => result.current.routes.onStop!('r2'));
-    expect(c.stop).toHaveBeenCalledWith('pi-workbench', 'solo-native', 'solo-epoch');
-    expect(c.cancelRun).not.toHaveBeenCalled();
+    expect(c.cancelRun).toHaveBeenCalledWith('r2', true);
+    expect(c.stop).not.toHaveBeenCalled();
   });
 
-  it.each(['Queued', 'Checking', 'Delivering', 'Blocked', 'Paused', 'Ready to apply', 'Cancelled'])('stops a follow-up writer when the original solo run is %s', async (status) => {
+  it.each(['Queued', 'Checking', 'Delivering', 'Blocked', 'Paused', 'Ready to apply', 'Cancelled'])('asks the server to stop work when the original solo run is %s', async (status) => {
     const c = soloFake();
     c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
       ...reads[run], status, chatBusy: true, nativeSession: { projectId: 'pi-workbench', sessionId: 'solo-native' },
@@ -564,8 +564,35 @@ describe('solo tasks in the live source (audit #6)', () => {
     const { result } = await live(c);
     await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
     await act(() => result.current.routes.onStop!('r2'));
-    expect(c.stop).toHaveBeenCalledWith('pi-workbench', 'solo-native', 'solo-epoch');
-    expect(c.cancelRun).not.toHaveBeenCalled();
+    expect(c.cancelRun).toHaveBeenCalledWith('r2', true);
+    expect(c.stop).not.toHaveBeenCalled();
+  });
+
+  it('shows an honest stop failure rather than claiming a separate reply stopped', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
+      ...reads[run], status: 'Blocked', chatBusy: true, nativeSession: { projectId: 'pi-workbench', sessionId: 'solo-native' },
+    } : reads[run]);
+    c.cancelRun.mockRejectedValue(new Error('No work was stopped. The active reply cannot be stopped safely yet.'));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
+    let failure: unknown;
+    await act(async () => { try { await result.current.routes.onStop!('r2'); } catch (error) { failure = error; } });
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No work was stopped') }));
+    expect(c.cancelRun).toHaveBeenCalledWith('r2', true);
+    expect(c.stop).not.toHaveBeenCalled();
+    await waitFor(() => expect(result.current.error).toContain('No work was stopped'));
+  });
+
+  it('does not stop a newer solo reply when a stale stalled turn is retried', async () => {
+    const c = soloFake();
+    c.replyAction = vi.fn(async () => ({}));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    let failure: unknown;
+    await act(async () => { try { await result.current.routes.onRetry!('r2'); } catch (error) { failure = error; } });
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No work was stopped or retried') }));
+    expect(c.replyAction).not.toHaveBeenCalled();
   });
 
   it('keeps a solo run last read and says so when its read fails', async () => {

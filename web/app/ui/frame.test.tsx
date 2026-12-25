@@ -30,6 +30,14 @@ describe('the Calm frame', () => {
     expect(screen.getByRole('contentinfo')).toHaveTextContent('Sample data');
   });
 
+  it('shows a failed stop in an alert outside the narrow status bar', () => {
+    const notice = 'Last action failed: No work was stopped. A Pi writer cannot be identified safely. Wait for it to finish.';
+    render(<CalmFrame workspace={sampleWorkspace} notice={notice} />);
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(notice);
+    expect(screen.getByRole('contentinfo')).not.toContainElement(alert);
+  });
+
   it('offers search with its key and New chat with its key', () => {
     setup();
     const search = screen.getByRole('button', { name: /Search files, tasks and commands/ });
