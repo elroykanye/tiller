@@ -59,14 +59,14 @@ export function service(lease,session,entry,operation,args,request,signal) {
 export function installMail(pi,lease){
   const messages=join(lease.dir,'mail');
   mkdirSync(messages,{recursive:true,mode:0o700});
-  let watcher,ctx,draining=false,again=false,external=false,stopDeferred,stopRetryTimer,stopRetryDelay=250;
+  let watcher,ctx,draining=false,again=false,external=false,stopDeferred,stopRetryTimer,stopRetryDelay=250,stopListening=false;
   const queued=new Set();
   let closing=false;
   function closeDeliveryWatch(){
     closing=true;
     watcher?.close();
     clearTimeout(stopRetryTimer);
-    process.off('tiller:operation-stop-finished',onStopFinished);
+    if(stopListening){process.off('tiller:operation-stop-finished',onStopFinished);stopListening=false;}
   }
   function pendingStopMail(){
     if(stopDeferred && (!existsSync(join(messages,stopDeferred+'.json')) || existsSync(join(messages,stopDeferred+'.received'))))stopDeferred=undefined;
@@ -276,6 +276,7 @@ export function installMail(pi,lease){
     }
   }
   const reportError=e=>{
+    if(closing)return;
     const reason=String(e.message).slice(0,350);
     writeFileSync(join(lease.dir,'delivery-error.json'),JSON.stringify({at:Date.now(),reason}),{mode:0o600});
     ctx.ui.notify(reason,'error');
@@ -312,9 +313,9 @@ export function installMail(pi,lease){
   const startDrain=()=>{void drain().catch(reportError);};
   const scheduleStopRetry=()=>{if(!stopRetryTimer && !closing && pendingStopMail()){const delay=stopRetryDelay;stopRetryDelay=Math.min(stopRetryDelay*2,4000);stopRetryTimer=setTimeout(()=>{stopRetryTimer=undefined;startDrain();scheduleStopRetry();},delay);stopRetryTimer.unref();}};
   const onStopFinished=()=>{if(!closing){if(draining)again=true;else setImmediate(startDrain);}};
-  process.on('tiller:operation-stop-finished',onStopFinished);
   pi.on('session_start',(_,context)=>{
     ctx=context;
+    if(!stopListening){process.on('tiller:operation-stop-finished',onStopFinished);stopListening=true;}
     watcher=watchFolder(messages,name=>{if(!name||name==='.wake'||name.endsWith('.json'))startDrain();});
     setImmediate(startDrain);
   });

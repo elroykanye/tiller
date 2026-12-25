@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,writeFile,rename,rm} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -344,7 +344,9 @@ test('a mail spool survives owner exit after in-memory admission and is not repl
     let first=0,second=0,third=0;
     start(()=>{first++;});
     const spool=join(dir,'mail','background:restart.json');
-    await writeFile(spool,JSON.stringify({version:1,key:'background:restart',target:'session',source:'fixture',text:'Ready'}));
+    const staged=join(dir,'mail','.background-restart.tmp');
+    await writeFile(staged,JSON.stringify({version:1,key:'background:restart',target:'session',source:'fixture',text:'Ready'}));
+    await rename(staged,spool);
     for(let i=0;i<100&&!first;i++)await delay(10);
     assert.equal(first,1);
     stop();

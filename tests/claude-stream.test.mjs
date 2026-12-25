@@ -295,7 +295,15 @@ test('stop during startup preserves the operation identity through aborted settl
     await p.until(() => p.events.some(e => e.type === 'agent_settled' && e.operationId === start.operationId && e.aborted === true), 'matching aborted settlement');
     const receipt = p.events.find(e => e.type === 'operation_message_persisted' && e.operationId === start.operationId);
     assert.ok(receipt?.entryId,'the interrupted assistant receipt is bound to its startup operation');
-    assert.equal((await p.saved()).at(-1)?.stopReason,'aborted');
+    const saved = (await p.saved()).at(-1);
+    assert.equal(saved?.stopReason,'aborted',`startup provider receipt: ${JSON.stringify(saved)}; relevant events: ${JSON.stringify(p.events.filter(e=>['agent_end','agent_settled','operation_message_persisted','operation_scope_unavailable'].includes(e.type)))}`);
+    const settledBefore=p.events.filter(e=>e.type==='agent_settled').length;
+    const next=await p.turn('This is turn number 3.');
+    await p.until(()=>p.events.filter(e=>e.type==='agent_settled').length>settledBefore,'the next turn to settle');
+    assert.equal(streamed(next.events,'text_delta'),'Hello from Fixture for turn number 3.');
+    const history=await p.saved();
+    assert.equal(history.at(-2)?.stopReason,'aborted');
+    assert.equal(history.at(-1)?.stopReason,'stop');
   } finally { await p.close(); }
 });
 
