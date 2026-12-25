@@ -46,10 +46,27 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
           unset DISPLAY WAYLAND_DISPLAY
           TILLER_PROOF_BUNDLED=1 node --test tests/claude-stream.test.mjs
-      - name: Build and smoke-check an isolated Debian package
+      - name: Build and record the candidate Debian package
         run: |
           scripts/package-deb target/release/tiller "$RUNNER_TEMP/tiller-deb"
           packages=("$RUNNER_TEMP"/tiller-deb/*.deb)
           test "${#packages[@]}" -eq 1
-          sha256sum "${packages[0]}"
+          (cd "$RUNNER_TEMP/tiller-deb" && sha256sum "$(basename "${packages[0]}")" > SHA256SUMS)
+          printf 'source_sha=%s\nworkflow_run=%s\nworkflow_attempt=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/tiller-deb/SOURCE"
+          cat "$RUNNER_TEMP/tiller-deb/SHA256SUMS" "$RUNNER_TEMP/tiller-deb/SOURCE"
+      - name: Retain the exact candidate and source receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiller-bundled-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/tiller-deb/*.deb
+            ${{ runner.temp }}/tiller-deb/SHA256SUMS
+            ${{ runner.temp }}/tiller-deb/SOURCE
+          if-no-files-found: error
+          retention-days: 14
+      - name: Smoke-check the retained Debian package
+        run: |
+          (cd "$RUNNER_TEMP/tiller-deb" && sha256sum -c SHA256SUMS)
+          packages=("$RUNNER_TEMP"/tiller-deb/*.deb)
+          test "${#packages[@]}" -eq 1
           xvfb-run -a dbus-run-session -- env TILLER_DEB_SMOKE=1 GSETTINGS_BACKEND=memory LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 scripts/check-deb "${packages[0]}"

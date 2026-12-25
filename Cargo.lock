@@ -3087,6 +3087,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "include_dir",
+ "libc",
  "mime_guess",
  "serde_json",
  "tar",
@@ -3141,6 +3142,7 @@ dependencies = [
  "tempfile",
  "tiller-native-sessions",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

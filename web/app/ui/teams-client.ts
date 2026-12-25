@@ -25,6 +25,8 @@ export interface TeamsClient {
   sendChat?(chatId: string, message: ChatMessage): Promise<unknown>;
   /** Cancels a run, such as a solo task (POST /api/runs/{id} with action cancel). */
   cancelRun?(runId: string, guardedSoloStop?: boolean): Promise<unknown>;
+  stopChatTurn?(chatId: string, turnId: string): Promise<unknown>;
+  stopRunTurn?(runId: string, generation: string, turnId: string): Promise<unknown>;
   /** The bundled Pi version (GET /api/settings/pi `version`); null when the engine names none. */
   piVersion?(): Promise<string | null>;
   /** A chat with no folder: a managed Pi chat (POST /api/runs without a project), named by its chat id. */
@@ -116,15 +118,17 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
     cancelRun: (run, guardedSoloStop) => call(`/api/runs/${e(run)}`, { action: 'cancel', ...(guardedSoloStop ? { guarded_solo_stop: true } : {}) }),
+    stopChatTurn: (chat, turnId) => call(`/api/chats/${e(chat)}/stop-turn`, { turn_id: turnId }),
+    stopRunTurn: (run, generation, turnId) => call(`/api/runs/${e(run)}/stop-turn`, { generation, turn_id: turnId }),
     piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
     startChat: (task, model, permission, modelId) => call('/api/runs', { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
     setChatModel: async (chat, provider, modelId) => (await call<{ chat: { model: string; model_id: string } }>(`/api/chats/${e(chat)}`, { action: 'model', provider, model_id: modelId })).chat,
     renameChat: async (chat, title) => (await call<{ chat: { title: string } }>(`/api/chats/${e(chat)}`, { action: 'rename', title })).chat,
     liveReply: async (chat) => {
-      const r = await call<{ text?: string | null; activity?: string | null; streamProblem?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
+      const r = await call<{ text?: string | null; activity?: string | null; stopTurnId?: string | null; stopRun?: LiveReply['stopRun']; streamProblem?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
       const steps = readSteps(r.steps);
-      return { text: r.text || null, activity: r.activity || null, ...(r.streamProblem ? { streamProblem: r.streamProblem } : {}), ...(steps ? { steps } : {}) };
+      return { text: r.text || null, activity: r.activity || null, ...(r.stopTurnId ? { stopTurnId: r.stopTurnId } : {}), ...(r.stopRun ? { stopRun: r.stopRun } : {}), ...(r.streamProblem ? { streamProblem: r.streamProblem } : {}), ...(steps ? { steps } : {}) };
     },
     replyAction: (chat, action) => call(`/api/chats/${e(chat)}/reply`, action),
     pa: () => call('/api/pa'),

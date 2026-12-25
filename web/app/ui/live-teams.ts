@@ -82,6 +82,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [readError, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
+  const observedStopTurns = useRef<Record<string, string>>({});
+  const observedRunStops = useRef<Record<string, { runId: string; generation: string; turnId: string }>>({});
   const state = useRef({ snapshot, natives, solos, loose });
   state.current = { snapshot, natives, solos, loose };
   const [models, setModels] = useState<Model[]>([]);
@@ -335,7 +337,17 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       if (loose) return stopChatWriter('no-project', loose.id);
       const solo = soloOf(taskId);
       if (solo) {
-        // Until the server can identify and stop the specific turn, it must not cancel an older run by mistake.
+        const turn = observedStopTurns.current[taskId];
+        if (turn && client.stopChatTurn) {
+          await client.stopChatTurn(solo.chatId, turn);
+          return;
+        }
+        const run = observedRunStops.current[taskId];
+        if (run && run.runId === solo.id && client.stopRunTurn) {
+          await client.stopRunTurn(run.runId, run.generation, run.turnId);
+          return;
+        }
+        // Starting, run-owned and unknown turns remain fail-closed until they have a safe cancellation boundary.
         if (!client.cancelRun) throw new Error('This engine cannot stop a solo task.');
         await client.cancelRun(solo.id, true);
         return;
@@ -347,7 +359,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     }),
     live: async (taskId) => {
       const chat = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
-      return chat && client.liveReply ? client.liveReply(chat) : null;
+      const reply = chat && client.liveReply ? await client.liveReply(chat) : null;
+      if (reply?.stopTurnId) observedStopTurns.current[taskId] = reply.stopTurnId;
+      else delete observedStopTurns.current[taskId];
+      if (reply?.stopRun) observedRunStops.current[taskId] = reply.stopRun;
+      else delete observedRunStops.current[taskId];
+      return reply;
     },
     onRetry: (taskId) => post(async () => {
       const loose = looseOf(taskId); const solo = soloOf(taskId);

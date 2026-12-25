@@ -115,6 +115,12 @@ describe('solo run routes (audit #6)', () => {
     await client.cancelRun!('r2', true);
     expect(calls[3][0]).toBe('/api/runs/r2');
     expect(JSON.parse(String(calls[3][1]?.body))).toEqual({ action: 'cancel', guarded_solo_stop: true });
+    await client.stopChatTurn!('c1', 'turn-a');
+    expect(calls[4][0]).toBe('/api/chats/c1/stop-turn');
+    expect(JSON.parse(String(calls[4][1]?.body))).toEqual({ turn_id: 'turn-a' });
+    await client.stopRunTurn!('r2', 'generation-a', 'operation-a');
+    expect(calls[5][0]).toBe('/api/runs/r2/stop-turn');
+    expect(JSON.parse(String(calls[5][1]?.body))).toEqual({ generation: 'generation-a', turn_id: 'operation-a' });
   });
 });
 

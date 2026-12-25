@@ -81,7 +81,7 @@ use std::{
 pub use tiller_core::workspace_backup::MAX_BACKUP_BYTES;
 use tiller_core::{
     Chat, ChatBranch, DeliveryMode, IntegrationReference, Message, Project, ProjectReference,
-    ProjectRouting, Run, RunEnd, RunEvidence, RunFailure, RunPhase, RunToolActivity,
+    ProjectRouting, Run, RunEnd, RunEvidence, RunFailure, RunPhase, RunStopIntent, RunToolActivity,
     VerificationPlan, Workbench, active, add_message, load, store,
 };
 use tiller_integrations::{Integrations, Tool};
@@ -188,9 +188,29 @@ fn check_checkout_verification(app: &App, id: &str) -> Result<(), (StatusCode, J
 struct RunJob {
     abort: tokio::task::AbortHandle,
     project: Option<String>,
+    generation: String,
+    stop_allowed: bool,
+    stop_in_flight: bool,
+    stop_response_seen: bool,
+    stop_known_unsent: bool,
+    pending_terminal: bool,
+}
+
+#[derive(Clone)]
+enum RunExecutionError {
+    Other(String),
+    Aborted { generation: String, operation_id: String, transcript_id: String, partial: String, workspace: String },
+    StopUnknown { generation: String },
+}
+impl From<String> for RunExecutionError {
+    fn from(value: String) -> Self { Self::Other(value) }
+}
+impl From<&str> for RunExecutionError {
+    fn from(value: &str) -> Self { Self::Other(value.into()) }
 }
 
 struct ChatJob {
+    turn_id: String,
     handle: tokio::task::AbortHandle,
     preview: Arc<SyncMutex<String>>,
     interrupted_preview: Option<String>,
@@ -1074,6 +1094,10 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
             .clone()
     });
     let session = jobs.get(&id).and_then(|job| job.live_session.clone());
+    let job_turn = jobs.get(&id).map(|job| job.turn_id.clone());
+    let stopping = jobs
+        .get(&id)
+        .is_some_and(|job| job.interrupted_preview.is_some());
     let activity = jobs.get(&id).and_then(|job| {
         job.tool_activity
             .lock()
@@ -1082,9 +1106,11 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
     });
     drop(jobs);
     // No chat job: a project task's turn that is live now (its run id is its Pi session), then a terminal-owned Pi.
+    let run_candidate = run_session.clone();
     let session = session.or_else(|| {
         run_session.filter(|run| {
             !app.engine.pi_live_steps(run).is_empty() || app.engine.pi_accepts_live_input(run)
+                || app.engine.pi_live_turn_id(run).is_some()
         })
     });
     if let Some(session) = session {
@@ -1092,8 +1118,22 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
         let retry = app.engine.pi_retry_status(&session);
         let pending = app.engine.pi_pending_input(&session);
         let steps = app.engine.pi_live_steps(&session);
+        let stop_turn = job_turn.and_then(|expected| {
+            (app.engine.native_registry().get(&session).is_ok()
+                && app.engine.pi_live_registration_id(&session).as_deref() == Some(expected.as_str()))
+                .then(|| app.engine.pi_live_turn_id(&session)).flatten()
+        });
+        let stop_run = if stop_turn.is_none() && run_candidate.as_deref() == Some(session.as_str()) {
+            let jobs = app.jobs.lock().await;
+            jobs.get(&session).filter(|job| job.stop_allowed).and_then(|job| {
+                (app.engine.pi_live_registration_id(&session).as_deref() == Some(job.generation.as_str()))
+                    .then(|| app.engine.pi_live_turn_id(&session).map(|turn| json!({
+                        "runId": session, "generation": job.generation, "turnId": turn
+                    }))).flatten()
+            })
+        } else { None };
         return Json(
-            json!({"text":text,"retry":retry,"steering":steering,"activity":activity,"pending":pending,"steps":steps}),
+            json!({"text":text,"retry":retry,"steering":steering,"activity":if stopping { Some("Stopping; waiting for Pi".to_owned()) } else { activity },"pending":pending,"steps":steps,"stopTurnId":stop_turn,"stopRun":stop_run}),
         );
     }
     let session = app
@@ -2740,6 +2780,9 @@ async fn deliver_message(
         .position(|c| c.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
     validate_recovery_run(&data, &id, input.recovery_run_id.as_deref())?;
+    if data.runs.iter().any(|run| run.chat_id == id && run.stop_intent.is_some()) {
+        return Err(error(StatusCode::CONFLICT, "The previous Stop outcome is unknown. Inspect the saved session before continuing this task."));
+    }
     if [&input.chat_model, &input.run_model]
         .iter()
         .any(|provider| !runs_on(&data.chats[chat], provider))
@@ -3062,6 +3105,8 @@ fn launch_chat(
     completion: Option<chat_workflow::ChatCompletion>,
 ) {
     let preview = Arc::new(SyncMutex::new(String::new()));
+    let turn_id = Uuid::new_v4().to_string();
+    let active_turn_id = turn_id.clone();
     let active_preview = Arc::clone(&preview);
     let tool_activity = Arc::new(SyncMutex::new(None));
     let live_tool = Arc::clone(&tool_activity);
@@ -3204,11 +3249,11 @@ fn launch_chat(
         let used_dedicated_router = routed.is_some();
         let response = if let Some((router, reply)) = routed {
             reply_provider = router;
-            reply.map_err(|problem| problem.to_string())
+            reply
         } else {
             match (workflow.transpose(), mcp) {
                 (Ok(workflow), Ok(operation)) => {
-                    let turn = app.engine.call_with_chat_tools(
+                    let turn = app.engine.call_with_chat_tools_tagged(
                         &provider,
                         &folder,
                         &session,
@@ -3234,6 +3279,7 @@ fn launch_chat(
                                 system_prompt: &system_prompt,
                                 model: None,
                             }),
+                        &active_turn_id,
                         |_, event| {
                             if let Some(ToolEvent::Started { tool, path, .. }) = event {
                                 let label = path.map_or_else(
@@ -3269,34 +3315,29 @@ fn launch_chat(
                     } else {
                         turn.await
                     };
-                    reply.map_err(|problem| problem.to_string())
+                    reply
                 }
                 (Err(_), _) => Err("Could not start Tiller's chat tools.".into()),
-                (_, Err(problem)) => Err(problem),
+                (_, Err(problem)) => Err(problem.into()),
             }
         };
         let mut jobs = app.chat_jobs.lock().await;
-        let Some(job) = jobs
+        let Some(_job) = jobs
             .get(&job_id)
             .filter(|job| Arc::ptr_eq(&job.preview, &active_preview))
         else {
             return;
         };
-        let interrupted = job
-            .interrupted_preview
-            .as_deref()
-            .filter(|_| response.is_err());
+        // An RPC acknowledgement is not an outcome. Preserve streamed text only for Pi's settled aborted result.
+        let interrupted = match &response {
+            Err(TurnError::Aborted { partial, .. }) => Some(partial.clone()),
+            _ => None,
+        };
         let outcome = completion.as_ref().map(|_| {
             response
                 .as_ref()
                 .map(|reply| reply.text.clone())
-                .map_err(|problem| {
-                    if interrupted.is_some() {
-                        "Reply stopped.".to_owned()
-                    } else {
-                        problem.clone()
-                    }
-                })
+                .map_err(|problem| problem.to_string())
         });
         let mut data = app.data.lock().await;
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == job_id) {
@@ -3331,12 +3372,12 @@ fn launch_chat(
                         );
                     }
                 }
-                Err(problem) => match interrupted {
+                Err(problem) => match &interrupted {
                     Some(partial) if !partial.trim().is_empty() => {
                         add_message(chat, &reply_provider, partial, None);
                     }
                     Some(_) => {}
-                    None => add_message(chat, "Tiller", problem, None),
+                    None => add_message(chat, "Tiller", problem.to_string(), None),
                 },
             }
             if let (Some(start), Some(request)) = (previous_entries, request_index)
@@ -3346,7 +3387,12 @@ fn launch_chat(
                 native_sessions::bind_turn(chat, turn, request);
             }
             if interrupted.is_some() {
-                add_message(chat, "Tiller", "Reply stopped.", None);
+                add_message(
+                    chat,
+                    "Tiller",
+                    "Pi reported that the reply was aborted.",
+                    None,
+                );
             }
         }
         if let (Some(completion), Some(outcome)) = (&completion, &outcome) {
@@ -3371,6 +3417,7 @@ fn launch_chat(
     jobs.insert(
         id,
         ChatJob {
+            turn_id,
             handle: task.abort_handle(),
             preview,
             interrupted_preview: None,
@@ -3378,6 +3425,140 @@ fn launch_chat(
             tool_activity,
         },
     );
+}
+
+#[derive(Deserialize)]
+struct ChatTurnStop {
+    turn_id: String,
+}
+
+#[derive(Deserialize)]
+struct RunTurnStop {
+    generation: String,
+    turn_id: String,
+}
+
+/// Requests Stop for the observed run generation and provider operation; completion is separate.
+async fn stop_run_turn(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<RunTurnStop>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    {
+        let mut jobs = app.jobs.lock().await;
+        if !jobs.get(&id).is_some_and(|job| job.generation == input.generation && job.stop_allowed && !job.stop_in_flight)
+            || app.engine.pi_live_registration_id(&id).as_deref() != Some(input.generation.as_str())
+            || app.engine.pi_live_turn_id(&id).as_deref() != Some(input.turn_id.as_str()) {
+            return Err(error(StatusCode::CONFLICT, "The run changed or is starting. No stop was sent."));
+        }
+        let mut data = app.data.lock().await;
+        let run = data.runs.iter_mut().find(|run| run.id == id && run_queue::working(&run.status))
+            .ok_or_else(|| error(StatusCode::CONFLICT, "The run changed. No stop was sent."))?;
+        if run.stop_intent.is_some() {
+            return Err(error(StatusCode::CONFLICT, "A Stop outcome is already pending for this run."));
+        }
+        run.stop_intent = Some(RunStopIntent {
+            generation: input.generation.clone(), operation_id: input.turn_id.clone(),
+            transcript_id: if run.permission.is_some() { run.chat_id.clone() } else { id.clone() },
+        });
+        if let Err(problem) = persist(&app, &mut data) {
+            if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) { run.stop_intent = None; }
+            return Err(error(StatusCode::CONFLICT, format!("Could not save the Stop request ({:?}); no stop was sent.", problem.kind())));
+        }
+        // The general state writer tolerates a directory fsync failure after rename.
+        // Stop must not be dispatched unless the intent's directory is durable.
+        if let Err(problem) = app.file.parent().ok_or_else(|| io::Error::other("No state directory"))
+            .and_then(fs::File::open).and_then(|directory| directory.sync_all()) {
+            jobs.get_mut(&id).unwrap().stop_known_unsent = true;
+            return Err(error(StatusCode::CONFLICT, format!("Could not confirm Stop request storage ({:?}); no stop was sent. The saved request needs recovery.", problem.kind())));
+        }
+        jobs.get_mut(&id).unwrap().stop_in_flight = true;
+        jobs.get_mut(&id).unwrap().stop_response_seen = false;
+        jobs.get_mut(&id).unwrap().stop_known_unsent = false;
+    }
+    if let Err(problem) = app.engine.abort_pi_turn_scoped(&id, &input.generation, &input.turn_id).await {
+        let mut jobs = app.jobs.lock().await;
+        if let Some(job) = jobs.get_mut(&id).filter(|job| job.generation == input.generation) { job.stop_response_seen = true; }
+        if problem.kind != tiller_providers::PiStopFailure::Unknown {
+            let mut data = app.data.lock().await;
+            let may_clear = jobs.get(&id).is_some_and(|job| job.generation == input.generation && job.stop_in_flight);
+            if may_clear && let Some(run) = data.runs.iter_mut().find(|run| run.id == id && run.stop_intent.as_ref().is_some_and(|intent| intent.generation == input.generation && intent.operation_id == input.turn_id)) {
+                let intent = run.stop_intent.take();
+                if persist(&app, &mut data).is_ok() {
+                    if let Some(job) = jobs.get_mut(&id).filter(|job| job.generation == input.generation) { job.stop_in_flight = false; }
+                } else {
+                    if let Some(run) = data.runs.iter_mut().find(|run| run.id == id) { run.stop_intent = intent; }
+                    if let Some(job) = jobs.get_mut(&id).filter(|job| job.generation == input.generation) {
+                        job.stop_known_unsent = true;
+                        job.stop_in_flight = false;
+                    }
+                }
+            }
+        }
+        return Err(error(StatusCode::CONFLICT, problem.message));
+    }
+    if let Some(job) = app.jobs.lock().await.get_mut(&id).filter(|job| job.generation == input.generation) { job.stop_response_seen = true; }
+    Ok(Json(json!({"requested":true,"note":"Pi acknowledged the request; the run outcome is pending."})))
+}
+
+/// Acknowledges only the abort RPC for the observed chat job; the job persists its provider outcome separately.
+async fn stop_chat_turn(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ChatTurnStop>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let (session, job_turn) = {
+        let mut jobs = app.chat_jobs.lock().await;
+        let job = jobs
+            .get_mut(&id)
+            .ok_or_else(|| {
+                error(
+                    StatusCode::CONFLICT,
+                    "The reply changed. No stop was sent; refresh and try again.",
+                )
+            })?;
+        let session = job.live_session.clone().ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "This reply cannot be stopped through Pi yet. No stop was sent.",
+            )
+        })?;
+        if app.engine.native_registry().get(&session).is_err()
+            || app.engine.pi_live_registration_id(&session).as_deref() != Some(job.turn_id.as_str())
+            || app.engine.pi_live_turn_id(&session).as_deref() != Some(input.turn_id.as_str()) {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "This reply is starting or has already finished. No stop was sent.",
+            ));
+        }
+        (session, job.turn_id.clone())
+    };
+    app.engine
+        .abort_pi_turn(&session, &job_turn, &input.turn_id)
+        .await
+        .map_err(|problem| error(StatusCode::CONFLICT, problem))?;
+    // The command was acknowledged, but the provider result is still pending.
+    if let Some(job) = app
+        .chat_jobs
+        .lock()
+        .await
+        .get_mut(&id)
+        .filter(|job| job.turn_id == job_turn)
+    {
+        let preview = job
+            .preview
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        job.interrupted_preview.get_or_insert(preview);
+    }
+    Ok(Json(
+        json!({"requested":true,"note":"Pi acknowledged the request; the reply outcome is pending."}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -3409,6 +3590,12 @@ async fn reply_action(
                 return Err(error(
                     StatusCode::CONFLICT,
                     "There is no ongoing reply to stop.",
+                ));
+            }
+            if jobs.get(&id).is_some_and(|job| job.live_session.is_some()) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "This reply needs a turn-specific Stop request. Refresh and use Stop again.",
                 ));
             }
             data.chats[index].busy = false;
@@ -4198,20 +4385,29 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
         for (id, project, _, _) in admitted {
             let launch_app = Arc::clone(&app);
             let worker_id = id.clone();
+            let generation = Uuid::new_v4().to_string();
+            let completion_generation = generation.clone();
+            let worker_generation = generation.clone();
             let worker = tokio::spawn(async move {
-                let summary = execute(&launch_app, &worker_id).await?;
-                prepare_delivery(&launch_app, &worker_id, summary).await
+                let summary = execute(&launch_app, &worker_id, &worker_generation).await?;
+                prepare_delivery(&launch_app, &worker_id, summary).await.map_err(RunExecutionError::from)
             });
             jobs.insert(
                 id.clone(),
                 RunJob {
                     abort: worker.abort_handle(),
                     project,
+                    generation,
+                    stop_allowed: false,
+                    stop_in_flight: false,
+                    stop_response_seen: false,
+                    stop_known_unsent: false,
+                    pending_terminal: false,
                 },
             );
             let task_app = Arc::clone(&app);
             tokio::spawn(async move {
-                finish_job(&task_app, &id, worker.await).await;
+                finish_job(&task_app, &id, &completion_generation, worker.await).await;
                 schedule(task_app).await;
             });
         }
@@ -4221,21 +4417,59 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
 async fn finish_job(
     app: &App,
     id: &str,
-    result: Result<Result<(&'static str, String), String>, tokio::task::JoinError>,
+    generation: &str,
+    result: Result<Result<(&'static str, String), RunExecutionError>, tokio::task::JoinError>,
 ) {
+    let result = result.map_err(|_| ());
+    loop {
     let mut jobs = app.jobs.lock().await;
+    if !jobs.get(id).is_some_and(|job| job.generation == generation) { return; }
+    let mut confirmed_abort = match &result {
+        Ok(Err(RunExecutionError::Aborted { generation: owner, operation_id, transcript_id, partial, workspace })) if owner == generation => Some((operation_id.clone(), transcript_id.clone(), partial.clone(), workspace.clone())),
+        _ => None,
+    };
+    let mut unknown_stop = confirmed_abort.is_none()
+        && jobs.get(id).is_some_and(|job| job.stop_in_flight);
+    if confirmed_abort.is_some() || unknown_stop {
+        jobs.get_mut(id).unwrap().pending_terminal = true;
+    }
     let mut data = app.data.lock().await;
+    if confirmed_abort.as_ref().is_some_and(|(operation, transcript, _, _)| !data.runs.iter().any(|run| run.id == id && run.stop_intent.as_ref().is_some_and(|intent| intent.generation == generation && intent.operation_id == *operation && intent.transcript_id == *transcript))) {
+        confirmed_abort = None;
+        unknown_stop = true;
+        jobs.get_mut(id).unwrap().pending_terminal = true;
+    }
+    // A pre-dispatch fsync failure can leave a visible intent even though the
+    // command was never sent. Clear it atomically with the real worker outcome.
+    let clear_unsent_intent = !unknown_stop && confirmed_abort.is_none()
+        && jobs.get(id).unwrap().stop_known_unsent
+        && data.runs.iter().any(|run| run.id == id && run.stop_intent.is_some());
+    if clear_unsent_intent { jobs.get_mut(id).unwrap().pending_terminal = true; }
+    let previous = (confirmed_abort.is_some() || unknown_stop || clear_unsent_intent).then(|| data.clone());
     if let Some(run) = data
         .runs
         .iter_mut()
         .find(|run| run.id == id && run_queue::working(&run.status))
     {
-        let text = match result {
+        if clear_unsent_intent { run.stop_intent = None; }
+        let text = match result.clone() {
+            _ if unknown_stop => {
+                run.status = "Blocked".into();
+                run.checks = "Verification did not complete; inspect retained work.".into();
+                "The Stop outcome is unknown. Inspect the saved session and working files before continuing.".into()
+            }
             Ok(Ok((status, summary))) => {
                 run.status = status.into();
                 run.evidence.finish(RunEnd::Completed, evidence_now());
                 run.review_pending = false;
                 summary
+            }
+            Ok(Err(RunExecutionError::Aborted { .. })) if confirmed_abort.is_some() => {
+                run.status = "Cancelled".into();
+                run.stop_intent = None;
+                run.evidence.finish(RunEnd::Cancelled, evidence_now());
+                run.checks = "Verification did not complete after Stop; inspect retained work.".into();
+                format!("Pi confirmed the request was stopped. {}", confirmed_abort.as_ref().unwrap().3)
             }
             Ok(Err(problem)) => {
                 run.status = "Blocked".into();
@@ -4247,7 +4481,11 @@ async fn finish_job(
                         .unwrap_or(RunFailure::Worker);
                     run.evidence.fail(category, evidence_now());
                 }
-                problem
+                match problem {
+                    RunExecutionError::Other(message) => message,
+                    RunExecutionError::Aborted { .. } => "The stopped result did not match this run generation.".into(),
+                    RunExecutionError::StopUnknown { .. } => "The Stop outcome did not match this run generation.".into(),
+                }
             }
             Err(_) => {
                 run.status = "Blocked".into();
@@ -4259,13 +4497,31 @@ async fn finish_job(
         run.events.push(text.clone());
         let chat_id = run.chat_id.clone();
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == chat_id) {
+            if let Some((_, _, partial, _)) = confirmed_abort.filter(|(_, _, text, _)| !text.trim().is_empty()) {
+                add_message(chat, "Pi", partial, Some(id.to_owned()));
+            }
             add_message(chat, "Tiller", text, Some(id.to_owned()));
         }
-        if let Err(problem) = persist(app, &mut data) {
+        let saved = persist(app, &mut data).and_then(|()| {
+            if previous.is_some() {
+                app.file.parent().ok_or_else(|| io::Error::other("No state directory"))
+                    .and_then(fs::File::open).and_then(|directory| directory.sync_all())
+            } else { Ok(()) }
+        });
+        if let Err(problem) = saved {
             eprintln!("Could not save result: {}", problem.kind());
+            if let Some(previous) = previous {
+                *data = previous;
+                drop(data);
+                drop(jobs);
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                continue;
+            }
         }
     }
     jobs.remove(id);
+    return;
+    }
 }
 
 fn evidence_now() -> u64 {
@@ -4413,7 +4669,7 @@ async fn update_run(app: &App, id: &str, apply: impl FnOnce(&mut Run)) -> Result
     Ok(snapshot)
 }
 
-async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
+async fn execute(app: &Arc<App>, id: &str, generation: &str) -> Result<String, RunExecutionError> {
     let run = update_run(app, id, |r| {
         r.status = "Running".into();
         r.events.push(format!("Connecting to {}.", r.model));
@@ -4536,7 +4792,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
             run.evidence.begin(RunPhase::Review, evidence_now())
         })
         .await?;
-        return finish_review(app, id, &dir, &run).await;
+        return finish_review(app, id, &dir, &run).await.map_err(Into::into);
     }
 
     let access = if run.mode != "Build" {
@@ -4636,7 +4892,31 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     } else {
         (None, 0)
     };
-    let (answer, answering_model) = turn_with_instructions(app, id, &dir, &prompt, access).await?;
+    let turn = turn_with_instructions(app, id, generation, &dir, &prompt, access, true).await;
+    let (answer, answering_model) = match turn {
+        Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, partial, .. }) => {
+            let workspace = if native_workspace_edit {
+                let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
+                let after = (tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots))
+                    .await.ok().flatten(), project_roots::grant_epoch(run.project_id.as_deref()));
+                let state = if before_turn.0.is_none() || after.0.is_none() {
+                    "The workspace could not be fully measured."
+                } else if workspace_change::turn_changed(&before_turn, &after) {
+                    "The workspace changed during the turn."
+                } else {
+                    "The workspace digest did not change."
+                };
+                let paths = app.data.lock().await.runs.iter().find(|saved| saved.id == id)
+                    .map(direct_edit_paths).unwrap_or_default();
+                if paths.is_empty() { format!("{state} Verification did not complete; inspect the working files.") }
+                else { format!("{state} Reported edited paths: {}. Verification did not complete; inspect the working files.", paths.join(", ")) }
+            } else {
+                "Verification did not complete. Inspect any retained work before continuing.".into()
+            };
+            return Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, partial, workspace });
+        }
+        other => other?,
+    };
     let summary: String = answer.text.chars().take(4000).collect();
     let is_plan = if run.permission.is_some() {
         let data = app.data.lock().await;
@@ -4701,13 +4981,13 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
                 .await?;
                 return Ok(reply);
             }
-            DirectEdit::Failed(problem) => return Err(problem),
+            DirectEdit::Failed(problem) => return Err(problem.into()),
             DirectEdit::Changed => {}
         }
         verify_workspace_delivery(app, id, &run, &dir).await?;
         if let Some(reviewer) = &run.review_model {
             return start_review(app, id, &dir, reviewer, "Pi finished the direct edit turn.")
-                .await;
+                .await.map_err(Into::into);
         }
         return Ok(summary);
     }
@@ -4734,7 +5014,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
                     problem.message, run.goal
                 );
                 let (answer, model) =
-                    turn_with_instructions(app, id, &dir, &repair, access).await?;
+                    turn_with_instructions(app, id, generation, &dir, &repair, access, false).await?;
                 update_run(app, id, |run| {
                     run.evidence.begin(RunPhase::Output, evidence_now())
                 })
@@ -4749,7 +5029,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
                     })?;
                 (proposal, model)
             }
-            Err(problem) => return Err(problem.message),
+            Err(problem) => return Err(problem.message.into()),
         };
         let (patch, corrected_hunks, corrected_headers, files) = proposal;
         let manifest = files
@@ -4780,7 +5060,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
         })
         .await?;
         if let Some(reviewer) = &edited.review_model {
-            return start_review(app, id, &dir, reviewer, "Validated the proposed patch.").await;
+            return start_review(app, id, &dir, reviewer, "Validated the proposed patch.").await.map_err(Into::into);
         }
         return Ok(format!(
             "{answering_model} proposed changes to {} file(s).",
@@ -4821,7 +5101,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
     .await?;
     if skip_verification {
         if let Some(reviewer) = &edited.review_model {
-            return start_review(app, id, &dir, reviewer, "No test command configured.").await;
+            return start_review(app, id, &dir, reviewer, "No test command configured.").await.map_err(Into::into);
         }
         return Ok(format!(
             "Built with {}. Verification skipped. {summary}",
@@ -4846,7 +5126,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
                 run.evidence.fail(category, evidence_now());
             })
             .await?;
-            return Err(format!("{message} {problem}"));
+            return Err(format!("{message} {problem}").into());
         }
     };
     let verified = format!(
@@ -4866,7 +5146,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
         return Err("The change is retained in the run checkout. Its checks did not pass.".into());
     }
     if let Some(review_model) = &updated.review_model {
-        return start_review(app, id, &dir, review_model, "Checks passed.").await;
+        return start_review(app, id, &dir, review_model, "Checks passed.").await.map_err(Into::into);
     }
     Ok(format!(
         "Built with {}. {} checks passed. {summary}",
@@ -4882,10 +5162,12 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<String, String> {
 async fn turn_with_instructions(
     app: &Arc<App>,
     id: &str,
+    generation: &str,
     dir: &FsPath,
     base: &str,
     access: ToolAccess,
-) -> Result<(tiller_providers::Response, String), String> {
+    stop_allowed: bool,
+) -> Result<(tiller_providers::Response, String), RunExecutionError> {
     let mut first = true;
     let mut pending = update_run(app, id, |run| run.accepting_input = true).await?;
     let images = app.image_references.attachments(&pending.references)?;
@@ -4914,11 +5196,13 @@ async fn turn_with_instructions(
         let answer = routed_turn(
             app,
             id,
+            generation,
             &pending,
             dir,
             &prompt,
             access,
             if first { &images } else { &[] },
+            stop_allowed && first,
         )
         .await?;
         pending = update_run(app, id, |run| {
@@ -4937,23 +5221,25 @@ async fn turn_with_instructions(
 async fn routed_turn(
     app: &Arc<App>,
     id: &str,
+    generation: &str,
     run: &Run,
     dir: &FsPath,
     prompt: &str,
     access: ToolAccess,
     images: &[ImageAttachment],
-) -> Result<tiller_providers::Response, String> {
+    stop_allowed: bool,
+) -> Result<tiller_providers::Response, RunExecutionError> {
     let transcript = if run.permission.is_some() {
         run.chat_id.as_str()
     } else {
         id
     };
-    let outcome = observed_turn(app, id, transcript, &run.model, dir, prompt, access, images).await;
+    let outcome = observed_turn(app, id, transcript, &run.model, dir, prompt, access, images, stop_allowed).await;
     let Err(TurnError::Limit {
         connector_started, ..
     }) = outcome
     else {
-        return outcome.map_err(|problem| problem.to_string());
+        return outcome.map_err(|problem| run_turn_error(problem, generation, transcript));
     };
     let location = if run.workspace_root.is_some() {
         "working project"
@@ -4991,13 +5277,44 @@ Tiller switched providers after a usage limit. Continue from the existing Pi his
         &continuation,
         access,
         images,
+        stop_allowed,
     )
     .await
     {
         Err(TurnError::Limit { .. }) => Err(format!(
             "{alternate} also reported a usage limit. Both providers were tried for this turn."
-        )),
-        outcome => outcome.map_err(|problem| problem.to_string()),
+        ).into()),
+        outcome => outcome.map_err(|problem| run_turn_error(problem, generation, transcript)),
+    }
+}
+
+fn run_turn_error(problem: TurnError, generation: &str, transcript: &str) -> RunExecutionError {
+    match problem {
+        TurnError::Aborted { partial, operation_id, .. } => RunExecutionError::Aborted {
+            generation: generation.into(), operation_id, transcript_id: transcript.into(), partial, workspace: String::new(),
+        },
+        TurnError::StopUnknown { .. } => RunExecutionError::StopUnknown { generation: generation.into() },
+        other => RunExecutionError::Other(other.to_string()),
+    }
+}
+
+async fn run_stop_outcome_unknown(app: &App, id: &str, generation: &str, aborted: bool) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(9);
+    loop {
+        let state = {
+            let mut jobs = app.jobs.lock().await;
+            jobs.get_mut(id).filter(|job| job.generation == generation).map(|job| {
+                job.stop_allowed = false;
+                (job.stop_in_flight, job.stop_response_seen)
+            })
+        };
+        match state {
+            Some((false, _)) | None => return false,
+            Some((true, _)) if aborted => return false,
+            Some((true, true)) => return true,
+            Some((true, false)) if tokio::time::Instant::now() >= deadline => return true,
+            Some((true, false)) => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
     }
 }
 
@@ -5010,8 +5327,11 @@ async fn observed_turn(
     prompt: &str,
     access: ToolAccess,
     images: &[ImageAttachment],
+    stop_allowed: bool,
 ) -> Result<tiller_providers::Response, TurnError> {
     let (send, mut events) = mpsc::unbounded_channel();
+    let generation = app.jobs.lock().await.get(id)
+        .map(|job| job.generation.clone()).ok_or("Run is no longer active.")?;
     let (project, stage, source) = {
         let data = app.data.lock().await;
         let run = data
@@ -5051,7 +5371,10 @@ async fn observed_turn(
     } else {
         None
     };
-    let call = app.engine.call_with_transcript(
+    if let Some(job) = app.jobs.lock().await.get_mut(id).filter(|job| job.generation == generation) {
+        job.stop_allowed = stop_allowed;
+    }
+    let call = app.engine.call_with_transcript_tagged(
         model,
         dir,
         id,
@@ -5072,6 +5395,7 @@ async fn observed_turn(
                 system_prompt: &harness.run_guidance,
                 model: None,
             }),
+        &generation,
         |summary, tool| {
             let _ = send.send((summary.map(str::to_owned), tool));
         },
@@ -5106,10 +5430,14 @@ async fn observed_turn(
             }
             Err(mut outcome) => {
                 while let Ok((summary, tool)) = events.try_recv() {
-                    update_run(app, id, |run| {
+                    let saved = update_run(app, id, |run| {
                         record_tool_activity(run, model, &mut pending_tools, summary, tool)
                     })
-                    .await?;
+                    .await;
+                    if let Err(problem) = saved {
+                        if !matches!(&outcome, Err(TurnError::Aborted { .. })) { return Err(problem.into()); }
+                        eprintln!("Could not save final tool activity before the stopped receipt: {problem}");
+                    }
                 }
                 let metered_tokens = match &mut outcome {
                     Ok(response) => {
@@ -5124,7 +5452,7 @@ async fn observed_turn(
                     .and_then(|response| response.context.as_ref())
                     .and_then(|context| serde_json::to_value(context).ok());
                 if metered_tokens.is_some() || sample.is_some() {
-                    update_run(app, id, |run| {
+                    let saved = update_run(app, id, |run| {
                         if let Some(tokens) = metered_tokens {
                             run.routing_tokens =
                                 Some(run.routing_tokens.unwrap_or(0).saturating_add(tokens));
@@ -5142,7 +5470,16 @@ async fn observed_turn(
                             run.context_usage.push(sample);
                         }
                     })
-                    .await?;
+                    .await;
+                    if let Err(problem) = saved {
+                        if !matches!(&outcome, Err(TurnError::Aborted { .. })) { return Err(problem.into()); }
+                        eprintln!("Could not save usage before the stopped receipt: {problem}");
+                    }
+                }
+                // A rejection and completion can arrive in either order. Give the
+                // stop caller time to record its response before classifying this turn.
+                if run_stop_outcome_unknown(app, id, &generation, matches!(&outcome, Err(TurnError::Aborted { .. }))).await {
+                    return Err(TurnError::StopUnknown { metered_tokens });
                 }
                 return outcome;
             }
@@ -5454,6 +5791,7 @@ async fn finish_review(
         &inventory_prompt,
         ToolAccess::IndependentReview,
         &[],
+        false,
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -5494,6 +5832,7 @@ async fn finish_review(
             &prompt,
             ToolAccess::IndependentReview,
             &[],
+            false,
         )
         .await
         .map_err(|problem| problem.to_string())?;
@@ -7981,6 +8320,9 @@ async fn control(
         None
     };
     let jobs = app.jobs.lock().await;
+    if jobs.get(&id).is_some_and(|job| job.stop_in_flight || job.pending_terminal) {
+        return Err(error(StatusCode::CONFLICT, "Tiller is waiting for the Stop outcome or saving it. Try again when it is complete."));
+    }
     let mut data = app.data.lock().await;
     let index = data
         .runs
@@ -7988,6 +8330,9 @@ async fn control(
         .position(|run| run.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
     let previous = data.runs[index].clone();
+    if previous.stop_intent.is_some() {
+        return Err(error(StatusCode::CONFLICT, "The Stop outcome is unknown. Inspect the saved session and working files before continuing."));
+    }
     match body.action.as_str() {
         "pause" if active(&previous.status) => {
             data.runs[index].status = "Paused".into();
@@ -8463,6 +8808,13 @@ impl Runner {
             }
         }
         for run in &mut data.runs {
+            if run.stop_intent.is_some() {
+                run.status = "Blocked".into();
+                run.accepting_input = false;
+                run.checks = "Verification did not complete; inspect retained work.".into();
+                run.events.push("Tiller restarted before the Stop outcome was saved. Inspect the saved session and working files before continuing.".into());
+                continue;
+            }
             if run.status == "Queued" && run.queue_order.is_some() {
                 continue;
             }
@@ -8816,10 +9168,12 @@ impl Runner {
             )
             .route("/api/chats/{id}/context/trim", post(chat_context::trim))
             .route("/api/chats/{id}/live", get(live_reply))
+            .route("/api/chats/{id}/stop-turn", post(stop_chat_turn))
             .route("/api/chats/{id}/live-input", post(pi_runtime::chat_input))
             .route("/api/chats/{id}/reply", post(reply_action))
             .route("/api/chats/{id}/messages/{index}", post(message_action))
             .route("/api/runs/{id}", post(control))
+            .route("/api/runs/{id}/stop-turn", post(stop_run_turn))
             .route(
                 "/api/runs/{id}/approve",
                 post(approve_plan).layer(DefaultBodyLimit::max(32 * 1024)),
@@ -9277,6 +9631,12 @@ mod queue_restart_tests {
             RunJob {
                 abort: occupied.abort_handle(),
                 project: None,
+                generation: "fixture-generation".into(),
+                stop_allowed: false,
+                stop_in_flight: false,
+                stop_response_seen: false,
+                stop_known_unsent: false,
+                pending_terminal: false,
             },
         );
         let mut headers = HeaderMap::new();
@@ -9383,6 +9743,36 @@ mod queue_restart_tests {
         assert_eq!(restored.runs[0].queue_order, Some(2));
         assert_eq!(restored.runs[1].status, "Paused");
         assert_eq!(restored.runs[2].status, "Paused");
+    }
+
+    #[test]
+    fn restart_with_unsaved_stop_outcome_preserves_history_and_reports_uncertainty() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(temp.path());
+        let session = registry.create(project.path()).unwrap();
+        let transcript = registry.directory(&session.id).unwrap().join(format!("fixture_{}.jsonl", session.id));
+        let header = json!({"type":"session","id":session.id,"cwd":session.cwd});
+        let saved = json!({"type":"message","id":"entry-a","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"saved partial"}]}});
+        fs::write(&transcript, format!("{header}\n{saved}\n")).unwrap();
+        let chat_id = session.id.clone();
+        store(&temp.path().join("state.json"), &Workbench {
+            chats: vec![new_chat(chat_id.clone(), None)],
+            runs: vec![Run {
+                id: "run".into(), chat_id: chat_id.clone(), status: "Running".into(),
+                stop_intent: Some(RunStopIntent { generation: "gen".into(), operation_id: "op".into(), transcript_id: chat_id.clone() }),
+                ..Run::default()
+            }],
+            ..Workbench::default()
+        }).unwrap();
+        let runner = Runner::open(temp.path(), "tiller://app".into()).unwrap();
+        let state = load(&temp.path().join("state.json")).unwrap();
+        assert_eq!(state.runs[0].status, "Blocked");
+        assert!(state.runs[0].stop_intent.is_some());
+        assert!(state.runs[0].events.iter().any(|event| event.contains("Stop outcome was saved")));
+        assert!(fs::read_to_string(&transcript).unwrap().contains("saved partial"));
+        assert!(!state.chats[0].messages.iter().any(|message| message.text.contains("Pi confirmed")));
+        drop(runner);
     }
 }
 
@@ -9895,6 +10285,323 @@ mod solo_native_event_tests {
     }
 
     #[tokio::test]
+    async fn chat_turn_stop_rejects_stale_and_not_yet_registered_jobs_without_side_effects() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.chat_jobs.lock().await.insert(
+            "chat".into(),
+            ChatJob {
+                turn_id: "new-turn".into(),
+                handle: active.abort_handle(),
+                preview: Arc::new(SyncMutex::new("partial".into())),
+                interrupted_preview: None,
+                live_session: Some("session".into()),
+                tool_activity: Arc::new(SyncMutex::new(None)),
+            },
+        );
+        for expected in ["old-turn", "new-turn"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+            let response = stop_chat_turn(
+                State(Arc::clone(&runner.app)),
+                Path("chat".into()),
+                headers,
+                Json(ChatTurnStop {
+                    turn_id: expected.into(),
+                }),
+            )
+            .await;
+            assert_eq!(response.unwrap_err().0, StatusCode::CONFLICT);
+            let jobs = runner.app.chat_jobs.lock().await;
+            assert!(jobs["chat"].interrupted_preview.is_none());
+            assert!(!active.is_finished());
+        }
+        active.abort();
+    }
+
+    #[tokio::test]
+    async fn run_stop_rejects_stale_generation_and_unregistered_operation() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("run".into(), RunJob {
+            abort: active.abort_handle(), project: None, generation: "new".into(), stop_allowed: true, stop_in_flight: false, stop_response_seen: false, stop_known_unsent: false, pending_terminal: false,
+        });
+        for generation in ["old", "new"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+            let result = stop_run_turn(State(Arc::clone(&runner.app)), Path("run".into()), headers,
+                Json(RunTurnStop { generation: generation.into(), turn_id: "operation".into() })).await;
+            assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+            assert!(!active.is_finished());
+            assert!(runner.app.jobs.lock().await["run"].stop_allowed);
+        }
+        runner.app.jobs.lock().await.get_mut("run").unwrap().stop_allowed = false;
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let result = stop_run_turn(State(Arc::clone(&runner.app)), Path("run".into()), headers,
+            Json(RunTurnStop { generation: "new".into(), turn_id: "operation".into() })).await;
+        assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+        assert!(!active.is_finished(), "review and repair are not initial turns");
+        active.abort();
+    }
+
+    #[tokio::test]
+    async fn rejection_and_completion_in_either_order_do_not_rewrite_the_result() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("run".into(), RunJob {
+            abort: active.abort_handle(), project: None, generation: "gen".into(), stop_allowed: true,
+            stop_in_flight: false, stop_response_seen: true, stop_known_unsent: false, pending_terminal: false,
+        });
+        assert!(!run_stop_outcome_unknown(&runner.app, "run", "gen", false).await);
+        {
+            let mut jobs = runner.app.jobs.lock().await;
+            let job = jobs.get_mut("run").unwrap();
+            job.stop_in_flight = true;
+            job.stop_response_seen = false;
+        }
+        let app = Arc::clone(&runner.app);
+        let waiting = tokio::spawn(async move { run_stop_outcome_unknown(&app, "run", "gen", false).await });
+        tokio::task::yield_now().await;
+        {
+            let mut jobs = runner.app.jobs.lock().await;
+            let job = jobs.get_mut("run").unwrap();
+            job.stop_in_flight = false;
+            job.stop_response_seen = true;
+        }
+        assert!(!tokio::time::timeout(Duration::from_secs(2), waiting).await.unwrap().unwrap());
+        {
+            let mut jobs = runner.app.jobs.lock().await;
+            let job = jobs.get_mut("run").unwrap();
+            job.stop_in_flight = true;
+            job.stop_response_seen = true;
+        }
+        assert!(run_stop_outcome_unknown(&runner.app, "run", "gen", false).await);
+        assert!(!run_stop_outcome_unknown(&runner.app, "run", "gen", true).await);
+        active.abort();
+    }
+
+    #[tokio::test]
+    async fn only_matching_run_generation_persists_a_confirmed_abort_and_partial() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats.push(new_chat("chat".into(), None));
+            data.runs.push(Run { id: "run".into(), chat_id: "chat".into(), status: "Running".into(), stop_intent: Some(RunStopIntent { generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into() }), ..Run::default() });
+        }
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("run".into(), RunJob {
+            abort: active.abort_handle(), project: None, generation: "new".into(), stop_allowed: true, stop_in_flight: false, stop_response_seen: false, stop_known_unsent: false, pending_terminal: false,
+        });
+        finish_job(&runner.app, "run", "old", Ok(Err(RunExecutionError::Other("old outcome".into())))).await;
+        assert_eq!(runner.app.data.lock().await.runs[0].status, "Running");
+        assert!(runner.app.jobs.lock().await.contains_key("run"));
+        finish_job(&runner.app, "run", "new", Ok(Err(RunExecutionError::Aborted {
+            generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), partial: "saved partial".into(), workspace: "Verification did not complete.".into(),
+        }))).await;
+        let data = runner.app.data.lock().await;
+        assert_eq!(data.runs[0].status, "Cancelled");
+        assert!(data.chats[0].messages.iter().any(|message| message.text == "saved partial"));
+        drop(data);
+        let stored = fs::read_to_string(runtime.path().join("state.json")).unwrap();
+        assert!(stored.contains("saved partial"));
+        assert!(stored.contains("Cancelled"));
+        active.abort();
+    }
+
+    #[tokio::test]
+    async fn wrong_generation_abort_cannot_rewrite_the_run_outcome() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats.push(new_chat("chat".into(), None));
+            data.runs.push(Run { id: "run".into(), chat_id: "chat".into(), status: "Running".into(), ..Run::default() });
+        }
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("run".into(), RunJob {
+            abort: active.abort_handle(), project: None, generation: "new".into(), stop_allowed: false, stop_in_flight: false, stop_response_seen: false, stop_known_unsent: false, pending_terminal: false,
+        });
+        finish_job(&runner.app, "run", "new", Ok(Err(RunExecutionError::Aborted {
+            generation: "old".into(), operation_id: "op".into(), transcript_id: "chat".into(), partial: "wrong partial".into(), workspace: String::new(),
+        }))).await;
+        let data = runner.app.data.lock().await;
+        assert_eq!(data.runs[0].status, "Blocked");
+        assert!(!data.chats[0].messages.iter().any(|message| message.text == "wrong partial"));
+        active.abort();
+    }
+
+    #[tokio::test]
+    async fn wrong_transcript_cannot_clear_a_stop_intent_or_claim_partial() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats.push(new_chat("chat".into(), None));
+            data.runs.push(Run { id: "run".into(), chat_id: "chat".into(), status: "Running".into(),
+                stop_intent: Some(RunStopIntent { generation: "gen".into(), operation_id: "op".into(), transcript_id: "expected".into() }), ..Run::default() });
+        }
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("run".into(), RunJob {
+            abort: active.abort_handle(), project: None, generation: "gen".into(), stop_allowed: false, stop_in_flight: false, stop_response_seen: true, stop_known_unsent: true, pending_terminal: false,
+        });
+        finish_job(&runner.app, "run", "gen", Ok(Err(RunExecutionError::Aborted {
+            generation: "gen".into(), operation_id: "op".into(), transcript_id: "other".into(), partial: "wrong transcript".into(), workspace: String::new(),
+        }))).await;
+        let data = runner.app.data.lock().await;
+        assert_eq!(data.runs[0].status, "Blocked");
+        assert!(data.runs[0].stop_intent.is_some());
+        assert!(!data.chats[0].messages.iter().any(|message| message.text == "wrong transcript"));
+        active.abort();
+    }
+
+    #[tokio::test]
+    async fn unsent_stop_intent_is_cleared_with_the_real_result_before_restart() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats.push(new_chat("chat".into(), None));
+            data.runs.push(Run { id: "run".into(), chat_id: "chat".into(), status: "Running".into(),
+                stop_intent: Some(RunStopIntent { generation: "gen".into(), operation_id: "op".into(), transcript_id: "chat".into() }), ..Run::default() });
+        }
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("run".into(), RunJob {
+            abort: active.abort_handle(), project: None, generation: "gen".into(), stop_allowed: false,
+            stop_in_flight: false, stop_response_seen: false, stop_known_unsent: true, pending_terminal: false,
+        });
+        finish_job(&runner.app, "run", "gen", Ok(Ok(("Completed", "actual completion".into())))).await;
+        active.abort();
+        drop(runner);
+        let reopened = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let data = reopened.app.data.lock().await;
+        assert_eq!(data.runs[0].status, "Completed");
+        assert!(data.runs[0].stop_intent.is_none());
+        assert!(data.chats[0].messages.iter().any(|message| message.text == "actual completion"));
+    }
+
+    #[tokio::test]
+    async fn confirmed_abort_keeps_its_job_until_receipt_can_be_saved() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats.push(new_chat("chat".into(), None));
+            data.runs.push(Run { id: "run".into(), chat_id: "chat".into(), status: "Running".into(), stop_intent: Some(RunStopIntent { generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into() }), ..Run::default() });
+        }
+        let state = runtime.path().join("state.json");
+        if state.is_file() { fs::remove_file(&state).unwrap(); }
+        fs::create_dir(&state).unwrap();
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("run".into(), RunJob {
+            abort: active.abort_handle(), project: None, generation: "new".into(), stop_allowed: false, stop_in_flight: false, stop_response_seen: false, stop_known_unsent: false, pending_terminal: false,
+        });
+        let app = Arc::clone(&runner.app);
+        let saving = tokio::spawn(async move {
+            finish_job(&app, "run", "new", Ok(Err(RunExecutionError::Aborted {
+                generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), partial: "durable partial".into(), workspace: "Verification did not complete.".into(),
+            }))).await;
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if runner.app.jobs.lock().await.get("run").is_some_and(|job| job.pending_terminal) { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(runner.app.data.lock().await.runs[0].status, "Running");
+        assert!(!saving.is_finished());
+        fs::remove_dir(&state).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(6), saving).await.unwrap().unwrap();
+        assert!(!runner.app.jobs.lock().await.contains_key("run"));
+        let stored = fs::read_to_string(&state).unwrap();
+        assert!(stored.contains("durable partial") && stored.contains("Cancelled"));
+        active.abort();
+    }
+
+    #[tokio::test]
+    async fn restart_after_failed_stop_receipt_recovers_intent_and_preserves_partial_history() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let transcript = registry.directory(&session.id).unwrap().join(format!("fixture_{}.jsonl", session.id));
+        let header = json!({"type":"session","id":session.id,"cwd":session.cwd});
+        let entry = json!({"type":"message","id":"entry-a","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial retained"}]}});
+        fs::write(&transcript, format!("{header}\n{entry}\n")).unwrap();
+        let state = runtime.path().join("state.json");
+        store(&state, &Workbench {
+            chats: vec![new_chat(session.id.clone(), None)],
+            runs: vec![Run { id: "run".into(), chat_id: session.id.clone(), status: "Running".into(),
+                stop_intent: Some(RunStopIntent { generation: "gen".into(), operation_id: "op".into(), transcript_id: session.id.clone() }), ..Run::default() }],
+            ..Workbench::default()
+        }).unwrap();
+        // Open before the simulated terminal save fails, then retain the earlier durable intent.
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.runs[0].status = "Running".into();
+            store(&state, &data).unwrap();
+        }
+        let backup = runtime.path().join("state-before-failure.json");
+        fs::rename(&state, &backup).unwrap();
+        fs::create_dir(&state).unwrap();
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.jobs.lock().await.insert("run".into(), RunJob {
+            abort: active.abort_handle(), project: None, generation: "gen".into(), stop_allowed: false, stop_in_flight: true, stop_response_seen: false, stop_known_unsent: false, pending_terminal: false,
+        });
+        let app = Arc::clone(&runner.app);
+        let saving = tokio::spawn(async move {
+            finish_job(&app, "run", "gen", Ok(Err(RunExecutionError::Aborted {
+                generation: "gen".into(), operation_id: "op".into(), transcript_id: session.id.clone(), partial: "partial retained".into(), workspace: "Verification did not complete.".into(),
+            }))).await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !runner.app.jobs.lock().await.get("run").is_some_and(|job| job.pending_terminal) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        saving.abort();
+        let _ = saving.await;
+        active.abort();
+        drop(runner);
+        fs::remove_dir(&state).unwrap();
+        fs::rename(&backup, &state).unwrap();
+        let reopened = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let recovered = load(&state).unwrap();
+        assert_eq!(recovered.runs[0].status, "Blocked");
+        assert_eq!(recovered.runs[0].stop_intent.as_ref().unwrap().operation_id, "op");
+        assert!(fs::read_to_string(&transcript).unwrap().contains("partial retained"));
+        assert!(!recovered.chats[0].messages.iter().any(|message| message.text.contains("Pi confirmed")));
+        drop(reopened);
+    }
+
+    #[tokio::test]
+    async fn legacy_stop_cannot_claim_a_live_pi_reply_was_stopped() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut chat = new_chat("chat".into(), None);
+        chat.busy = true;
+        runner.app.data.lock().await.chats.push(chat);
+        let active = tokio::spawn(std::future::pending::<()>());
+        runner.app.chat_jobs.lock().await.insert("chat".into(), ChatJob {
+            turn_id: "job".into(), handle: active.abort_handle(),
+            preview: Arc::new(SyncMutex::new("partial".into())), interrupted_preview: None,
+            live_session: Some("session".into()), tool_activity: Arc::new(SyncMutex::new(None)),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let response = reply_action(State(Arc::clone(&runner.app)), Path("chat".into()), headers, Json(ReplyAction::Stop)).await;
+        assert_eq!(response.unwrap_err().0, StatusCode::CONFLICT);
+        assert!(runner.app.data.lock().await.chats[0].busy);
+        assert!(!active.is_finished());
+        active.abort();
+    }
+
+    #[tokio::test]
     async fn run_cancel_does_not_abort_a_different_active_chat_turn() {
         let runtime = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
@@ -9922,6 +10629,7 @@ mod solo_native_event_tests {
         runner.app.chat_jobs.lock().await.insert(
             "chat".into(),
             ChatJob {
+                turn_id: Uuid::new_v4().to_string(),
                 handle: active.abort_handle(),
                 preview: Arc::new(SyncMutex::new(String::new())),
                 interrupted_preview: None,
@@ -10322,6 +11030,12 @@ mod run_base_branch_tests {
             RunJob {
                 abort: occupied.abort_handle(),
                 project: Some("p".into()),
+                generation: "fixture-generation".into(),
+                stop_allowed: false,
+                stop_in_flight: false,
+                stop_response_seen: false,
+                stop_known_unsent: false,
+                pending_terminal: false,
             },
         );
         let mut headers = HeaderMap::new();

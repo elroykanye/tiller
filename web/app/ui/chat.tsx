@@ -137,6 +137,9 @@ function Entry({ e, onAnswer, policy, project }: { e: ChatEntry; onAnswer: (id: 
  */
 /** What the engine reports about a turn still running (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
 export type LiveReply = { text: string | null; activity: string | null; streamProblem?: string | null;
+  /** Opaque identity of the currently observed stoppable chat turn. */
+  stopTurnId?: string | null;
+  stopRun?: { runId: string; generation: string; turnId: string } | null;
   /** The current turn's steps, in order, when the engine reports them; absent from an engine without them. */
   steps?: TurnStep[] };
 

@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   modular-fixtures:
-    if: "!contains(github.event.head_commit.message, '[bundled-proof]')"
+    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -33,3 +33,25 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
           unset DISPLAY WAYLAND_DISPLAY
           node --test tests/claude-stream.test.mjs tests/pi-native-mail.test.mjs tests/pi-lazy-abort.test.mjs
+  rust-checkpoint:
+    if: "contains(github.event.head_commit.message, '[rust-checkpoint]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run scoped provider regressions
+        run: |
+          set -o pipefail
+          for case in uncertain_stop_responses_never_claim_rejection private_abort_history_requires_one_regular_matching_transcript a_settled_aborted_assistant_is_distinct_from_completion_or_error abort_registration_rejects_stale_identity queued_reply_does_not_become_the_original_jobs_stop_target queued_follow_up_invalidates_the_observed_stop explicitly_rejected_abort_allows_live_input; do
+            cargo test --locked -p tiller-providers --lib "$case" -- --nocapture | tee "$RUNNER_TEMP/provider-test.log"
+            grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/provider-test.log"
+          done
+      - name: Compile and run scoped server regressions
+        run: |
+          set -o pipefail
+          for case in run_stop_rejects_stale_generation rejection_and_completion_in_either_order only_matching_run_generation wrong_generation_abort wrong_transcript_cannot_clear unsent_stop_intent confirmed_abort_keeps_its_job restart_after_failed_stop_receipt restart_with_unsaved_stop_outcome; do
+            cargo test --locked -p tiller-server --lib "$case" -- --nocapture | tee "$RUNNER_TEMP/server-test.log"
+            grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/server-test.log"
+          done

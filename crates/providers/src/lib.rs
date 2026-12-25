@@ -5,7 +5,7 @@ pub use harness_settings::{HarnessSettings, RoutingMode};
 mod pi_runtime_controls;
 pub use pi_runtime_controls::{
     LivePiInput, PackageAction, PiCacheActivity, PiInventory, PiPendingInput, PiRetryStatus, PiRpc,
-    ProjectTrust, RuntimeOptions,
+    PiStopError, PiStopFailure, ProjectTrust, RuntimeOptions,
 };
 
 mod pi_settings;
@@ -19,7 +19,7 @@ use std::{
     collections::{HashMap, HashSet},
     env, fs,
     io::{BufRead, Read},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -164,6 +164,12 @@ pub struct McpSession<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TurnError {
+    StopUnknown { metered_tokens: Option<u64> },
+    Aborted {
+        metered_tokens: Option<u64>,
+        partial: String,
+        operation_id: String,
+    },
     Limit {
         connector_started: bool,
         metered_tokens: Option<u64>,
@@ -177,6 +183,8 @@ pub enum TurnError {
 impl std::fmt::Display for TurnError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::StopUnknown { .. } => out.write_str("Pi did not establish the Stop outcome. Inspect the saved session before continuing."),
+            Self::Aborted { .. } => out.write_str("Pi reported that the reply was aborted."),
             Self::Limit { .. } => {
                 out.write_str("The subscription provider reported a usage limit.")
             }
@@ -205,9 +213,10 @@ impl From<String> for TurnError {
 impl TurnError {
     pub fn metered_tokens(&self) -> Option<u64> {
         match self {
-            Self::Limit { metered_tokens, .. } | Self::Other { metered_tokens, .. } => {
-                *metered_tokens
-            }
+            Self::StopUnknown { metered_tokens } => *metered_tokens,
+            Self::Aborted { metered_tokens, .. }
+            | Self::Limit { metered_tokens, .. }
+            | Self::Other { metered_tokens, .. } => *metered_tokens,
         }
     }
 }
@@ -1788,6 +1797,40 @@ impl Engine {
         .await
     }
 
+    /// A chat-owned turn whose cancellation token is allocated by its server job.
+    pub async fn call_with_chat_tools_tagged(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        turn_id: &str,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        let model = chat_tools.as_ref().and_then(|tools| tools.model);
+        self.call_on_model(
+            provider,
+            dir,
+            session,
+            session,
+            prompt,
+            access,
+            mcp,
+            images,
+            chat_tools,
+            model,
+            Some(turn_id),
+            observe,
+            delta,
+        )
+        .await
+    }
+
     /// One short question to a provider: no tools, no saved session, no thinking. Uses the provider's small model where
     /// Pi offers one, else `model`, else its default.
     pub async fn ask_once(
@@ -1819,6 +1862,7 @@ impl Engine {
             &[],
             None,
             model,
+            None,
             |_, _| {},
             |_| {},
         )
@@ -1845,9 +1889,30 @@ impl Engine {
         let model = chat_tools.as_ref().and_then(|tools| tools.model);
         self.call_on_model(
             provider, dir, session, transcript, prompt, access, mcp, images, chat_tools, model,
-            observe, delta,
+            None, observe, delta,
         )
         .await
+    }
+
+    /// Bind a run generation to the registration that owns this transcript turn.
+    pub async fn call_with_transcript_tagged(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        transcript: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        turn_id: &str,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        let model = chat_tools.as_ref().and_then(|tools| tools.model);
+        self.call_on_model(provider, dir, session, transcript, prompt, access, mcp, images,
+            chat_tools, model, Some(turn_id), observe, delta).await
     }
 
     async fn call_on_model(
@@ -1862,6 +1927,7 @@ impl Engine {
         images: &[ImageAttachment],
         chat_tools: Option<ChatTools<'_>>,
         model_override: Option<&str>,
+        turn_id: Option<&str>,
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
@@ -2311,7 +2377,7 @@ impl Engine {
                 (child, stdout, stderr, stdin, binding, None, None)
             };
         let (live_registration, mut live_inputs) = if use_rpc {
-            let (registration, inputs) = self.register_live_pi(session);
+            let (registration, inputs) = self.register_live_pi(session, turn_id);
             (Some(registration), Some(inputs))
         } else {
             (None, None)
@@ -2328,13 +2394,20 @@ impl Engine {
         let live_steps = live_registration
             .as_ref()
             .map(|registration| registration.steps.clone());
-        let _live_registration = live_registration;
+        let _live_registration = &live_registration;
         let prompt_id = format!("tiller-turn-{}", lease.epoch.number);
         let input_prefix = format!("tiller-live-{}-", lease.epoch.number);
         let turn = async {
             let (finished, mut draining) = tokio::sync::watch::channel(false);
             let mut close_input = draining.clone();
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum PendingInputKind {
+                Queued,
+                RetryCancel,
+                AbortTurn,
+            }
             let pending_input = std::sync::Mutex::new(HashMap::new());
+            let abort_written = std::sync::atomic::AtomicBool::new(false);
             let send_prompt = async {
                 let mut stdin = stdin;
                 if let Some(input) = &mut stdin {
@@ -2371,7 +2444,7 @@ impl Engine {
                                         .lock()
                                         .unwrap_or_else(|error| error.into_inner())
                                         .values()
-                                        .any(|(_, require_queue)| !require_queue)
+                                        .any(|(_, kind)| *kind == PendingInputKind::RetryCancel)
                                     {
                                         let _ = update
                                             .result
@@ -2393,9 +2466,20 @@ impl Engine {
                                         request_id,
                                         (
                                             update.result,
-                                            !matches!(update.input, LivePiInput::AbortRetry),
+                                            match &update.input {
+                                                LivePiInput::AbortRetry => {
+                                                    PendingInputKind::RetryCancel
+                                                }
+                                                LivePiInput::AbortTurn { .. } => {
+                                                    PendingInputKind::AbortTurn
+                                                }
+                                                _ => PendingInputKind::Queued,
+                                            },
                                         ),
                                     );
+                                if matches!(update.input, LivePiInput::AbortTurn { .. }) {
+                                    abort_written.store(true, std::sync::atomic::Ordering::Release);
+                                }
                                 if input.write_all(line.as_bytes()).await.is_err() {
                                     break;
                                 }
@@ -2413,12 +2497,58 @@ impl Engine {
                 let mut lines = stdout;
                 let mut result = PiEvents::default();
                 let mut handled_command = false;
-                while let Some(line) = lines
-                    .next_line()
-                    .await
-                    .map_err(|_| "Could not read Pi output.")?
-                {
+                let mut completed_prompt: Option<Value> = None;
+                let mut abort_drain_deadline = None;
+                loop {
+                    let next = if let Some(deadline) = abort_drain_deadline {
+                        match tokio::time::timeout_at(deadline, lines.next_line()).await {
+                            Ok(Ok(line)) => line,
+                            Ok(Err(_)) => {
+                                let _ = finished.send(true);
+                                return Err("Could not read Pi output.".into());
+                            }
+                            Err(_) => {
+                                let mut pending = pending_input
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner());
+                                let abort = pending.iter().find_map(|(number, (_, kind))| {
+                                    (*kind == PendingInputKind::AbortTurn).then_some(*number)
+                                });
+                                if let Some((ack, _)) =
+                                    abort.and_then(|number| pending.remove(&number))
+                                {
+                                    let _ = ack.send(Err("Pi did not confirm the stop request; the outcome is unknown."));
+                                }
+                                let _ = finished.send(true);
+                                let success = completed_prompt
+                                    .as_ref()
+                                    .is_some_and(|value| value["success"] == true);
+                                return Ok((result, success, None));
+                            }
+                        }
+                    } else {
+                        match lines.next_line().await {
+                            Ok(line) => line,
+                            Err(_) => {
+                                let _ = finished.send(true);
+                                return Err("Could not read Pi output.".into());
+                            }
+                        }
+                    };
+                    let Some(line) = next else { break };
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if let Some(registration) = _live_registration.as_ref() {
+                            match value["type"].as_str() {
+                                Some("operation_started") => registration.operation_event(&value, &prompt_id),
+                                Some("operation_stop_requested") => {
+                                    if let Some(id) = value["operationId"].as_str().filter(|id| registration.owns_operation(id)) {
+                                        result.owned_stop_id = Some(id.to_owned());
+                                    }
+                                }
+                                Some("operation_queued" | "operation_scope_unavailable" | "operation_failed" | "agent_settled") => registration.clear_operation(),
+                                _ => {}
+                            }
+                        }
                         if let Some(steps) = &live_steps {
                             steps
                                 .lock()
@@ -2459,10 +2589,9 @@ impl Engine {
                                 let mut pending = pending_input
                                     .lock()
                                     .unwrap_or_else(|error| error.into_inner());
-                                let cancel =
-                                    pending.iter().find_map(|(number, (_, require_queue))| {
-                                        (!require_queue).then_some(*number)
-                                    });
+                                let cancel = pending.iter().find_map(|(number, (_, kind))| {
+                                    (*kind == PendingInputKind::RetryCancel).then_some(*number)
+                                });
                                 if let Some((ack, _)) =
                                     cancel.and_then(|number| pending.remove(&number))
                                 {
@@ -2523,23 +2652,47 @@ impl Engine {
                             if value["success"] == true
                                 && pending
                                     .get(&number)
-                                    .is_some_and(|(_, require_queue)| !require_queue)
+                                    .is_some_and(|(_, kind)| *kind == PendingInputKind::RetryCancel)
                             {
                                 continue;
                             }
-                            let Some((ack, requires_queue)) = pending.remove(&number) else {
+                            let Some((ack, kind)) = pending.remove(&number) else {
                                 continue;
                             };
                             drop(pending);
                             let success = value["success"] == true
-                                && (!requires_queue || value["data"]["disposition"] == "queued");
-                            let note = match (success, requires_queue) {
-                                (true, true) => "Pi queued the live instruction.",
-                                (_, false) => "Pi rejected the retry cancellation request.",
-                                (false, _) if value["data"]["disposition"] == "handled" => {
+                                && (kind != PendingInputKind::Queued
+                                    || value["data"]["disposition"] == "queued");
+                            if kind == PendingInputKind::AbortTurn && value["success"] == false
+                                && let Some(registration) = _live_registration.as_ref()
+                            {
+                                registration.abort_rejected();
+                            }
+                            let note = match (success, kind) {
+                                (true, PendingInputKind::AbortTurn) => {
+                                    "Pi acknowledged the stop request; the reply outcome is still being checked."
+                                }
+                                (false, PendingInputKind::AbortTurn) => {
+                                    if value["success"] == false {
+                                        "Pi rejected the stop request."
+                                    } else {
+                                        "Pi returned an unclear stop response; the outcome is unknown."
+                                    }
+                                }
+                                (true, PendingInputKind::Queued) => {
+                                    "Pi queued the live instruction."
+                                }
+                                (_, PendingInputKind::RetryCancel) => {
+                                    "Pi rejected the retry cancellation request."
+                                }
+                                (false, PendingInputKind::Queued)
+                                    if value["data"]["disposition"] == "handled" =>
+                                {
                                     "A Pi extension consumed the instruction before it could be queued."
                                 }
-                                (false, _) => "Pi did not queue the live instruction.",
+                                (false, PendingInputKind::Queued) => {
+                                    "Pi did not queue the live instruction."
+                                }
                             };
                             let _ = ack.send(if success { Ok(()) } else { Err(note) });
                             result.events.push(note.into());
@@ -2560,8 +2713,21 @@ impl Engine {
                             if let Some(ready) = &live_ready {
                                 ready.store(false, std::sync::atomic::Ordering::Release);
                             }
+                            let abort_pending = pending_input
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .values()
+                                .any(|(_, kind)| *kind == PendingInputKind::AbortTurn);
+                            if abort_pending {
+                                completed_prompt = Some(value);
+                                abort_drain_deadline =
+                                    Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                                continue;
+                            }
                             let _ = finished.send(true);
+                            // An abort reply may arrive after prompt completion. Never park this worker with unread RPC output.
                             let can_reuse = !handled_command
+                                && !abort_written.load(std::sync::atomic::Ordering::Acquire)
                                 && value["session"] == transcript
                                 && value["provider"] == namespace
                                 && value["model"] == selected_model
@@ -2572,12 +2738,26 @@ impl Engine {
                                 can_reuse.then_some(lines),
                             ));
                         }
+                        if let Some(complete) = &completed_prompt {
+                            let abort_pending = pending_input
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .values()
+                                .any(|(_, kind)| *kind == PendingInputKind::AbortTurn);
+                            if !abort_pending {
+                                let _ = finished.send(true);
+                                return Ok((result, complete["success"] == true, None));
+                            }
+                        }
                     }
                 }
                 let _ = finished.send(true);
-                let success = child
-                    .wait()
+                if let Some(complete) = &completed_prompt {
+                    return Ok((result, complete["success"] == true, None));
+                }
+                let success = tokio::time::timeout(Duration::from_secs(2), child.wait())
                     .await
+                    .map_err(|_| "Pi closed its output but did not exit.")?
                     .map_err(|_| "Pi process did not exit cleanly.")?
                     .success();
                 Ok::<_, TurnError>((result, success && !use_rpc, None))
@@ -2801,6 +2981,16 @@ impl Engine {
                 }
             }
             let (mut turn, success, stdout) = turn?;
+            if turn.owned_stop_id.is_some() {
+                let entries = if managed.is_some() {
+                    self.native_registry().entries(transcript).ok()
+                } else {
+                    private_transcript_entries(&self.sessions, dir, transcript)
+                };
+                if let Some(entries) = entries {
+                    turn.verify_owned_abort(&entries);
+                }
+            }
             turn.cache_warm_usage = warming_usage;
             if unavailable_model {
                 return Err("The selected model is no longer available. Choose another model in Pi settings.".into());
@@ -2856,6 +3046,39 @@ impl Engine {
             turn.await
         }
     }
+}
+
+// Read only a uniquely named transcript in Pi's private session directory. Missing,
+// ambiguous, oversized or malformed history cannot establish a cancellation receipt.
+fn private_transcript_entries(sessions: &Path, dir: &Path, session: &str) -> Option<Vec<Value>> {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    if session.is_empty() || session.len() > 200
+        || !session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return None;
+    }
+    let suffix = format!("_{session}.jsonl");
+    let mut matches = fs::read_dir(sessions).ok()?.filter_map(Result::ok).filter(|entry| {
+        entry.file_name().to_str().is_some_and(|name| name.ends_with(&suffix))
+    });
+    let path = matches.next()?.path();
+    if matches.next().is_some() { return None; }
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT { return None; }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT { return None; }
+    let mut entries = Vec::new();
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if !line.ends_with(b"\n") { break; }
+        entries.push(serde_json::from_slice::<Value>(line).ok()?);
+    }
+    let header = entries.first()?;
+    if header["type"] != "session" || header["id"] != session
+        || fs::canonicalize(header["cwd"].as_str()?).ok()? != dir.canonicalize().ok()? {
+        return None;
+    }
+    Some(entries)
 }
 
 fn saved_tool_activity(
@@ -2995,6 +3218,13 @@ struct PiEvents {
     final_text: Option<String>,
     settled: bool,
     provider_failure: bool,
+    provider_aborted: bool,
+    settlement_aborted: bool,
+    owned_stop_id: Option<String>,
+    persisted_abort_id: Option<String>,
+    persisted_abort_entry: Option<String>,
+    verified_abort_partial: Option<String>,
+    settled_operation_id: Option<String>,
     network_failure: bool,
     key_refusal: Option<&'static str>,
     claude_safety_rejection: bool,
@@ -3045,6 +3275,7 @@ impl PiEvents {
                 {
                     self.provider_failure =
                         matches!(message["stopReason"].as_str(), Some("error" | "aborted"));
+                    self.provider_aborted = message["stopReason"] == "aborted";
                     self.network_failure = message["stopReason"] == "error"
                         && message["errorMessage"]
                             .as_str()
@@ -3091,7 +3322,16 @@ impl PiEvents {
                 self.events.push(format!("Pi retry {outcome}."));
                 return self.events.last().map(String::as_str);
             }
-            Some("agent_settled") => self.settled = value["aborted"] != true,
+            Some("operation_message_persisted") if value["stopReason"] == "aborted"
+                && value["entryId"].as_str().is_some_and(|id| !id.is_empty()) => {
+                self.persisted_abort_id = value["operationId"].as_str().map(str::to_owned);
+                self.persisted_abort_entry = value["entryId"].as_str().map(str::to_owned);
+            }
+            Some("agent_settled") => {
+                self.settlement_aborted = value["aborted"] == true;
+                self.settled_operation_id = value["operationId"].as_str().map(str::to_owned);
+                self.settled = value["aborted"] != true;
+            }
             Some("compaction_end") if value["aborted"] != true && !value["result"].is_null() => {
                 self.compactions += 1;
                 if let Some(usage) = ResponseUsage::parse(&value["result"]) {
@@ -3104,6 +3344,19 @@ impl PiEvents {
         }
         None
     }
+    fn verify_owned_abort(&mut self, entries: &[Value]) {
+        let Some(entry_id) = self.persisted_abort_entry.as_deref() else { return };
+        let mut matching = entries.iter().filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some(entry) = matching.next() else { return };
+        if matching.next().is_some() || entry["message"]["role"] != "assistant"
+            || entry["message"]["stopReason"] != "aborted" { return; }
+        let content = &entry["message"]["content"];
+        self.verified_abort_partial = Some(content.as_str().map(str::to_owned).unwrap_or_else(|| {
+            content.as_array().into_iter().flatten().filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n")
+        }));
+    }
+
     fn finish(
         self,
         success: bool,
@@ -3119,6 +3372,12 @@ impl PiEvents {
                 .add(usage);
         }
         let metered_tokens = token_use.as_ref().map(ResponseUsage::total);
+        if self.provider_aborted && self.settlement_aborted && self.owned_stop_id.is_some()
+            && self.owned_stop_id == self.persisted_abort_id
+            && self.owned_stop_id == self.settled_operation_id
+            && let Some(partial) = self.verified_abort_partial {
+            return Err(TurnError::Aborted { metered_tokens, partial, operation_id: self.owned_stop_id.unwrap() });
+        }
         if self.retry_cancelled {
             return Err(TurnError::Other {
                 message: "Pi retry cancelled.".into(),
@@ -3940,6 +4199,27 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
     }
 
     #[test]
+    fn private_abort_history_requires_one_regular_matching_transcript() {
+        use std::os::unix::fs::symlink;
+        let sessions = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let header = serde_json::json!({"type":"session","id":"one","cwd":project.path()});
+        let entry = serde_json::json!({"type":"message","id":"partial","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"saved"}]}});
+        let path = sessions.path().join("first_one.jsonl");
+        std::fs::write(&path, format!("{header}\n{entry}\n")).unwrap();
+        let entries = super::private_transcript_entries(sessions.path(), project.path(), "one").unwrap();
+        assert_eq!(entries[1]["id"], "partial");
+        assert!(super::private_transcript_entries(sessions.path(), other.path(), "one").is_none());
+        std::fs::write(sessions.path().join("second_one.jsonl"), format!("{header}\n")).unwrap();
+        assert!(super::private_transcript_entries(sessions.path(), project.path(), "one").is_none());
+        std::fs::remove_file(sessions.path().join("second_one.jsonl")).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        symlink(other.path(), &path).unwrap();
+        assert!(super::private_transcript_entries(sessions.path(), project.path(), "one").is_none());
+    }
+
+    #[test]
     fn live_reply_selects_assistant_text_deltas_only() {
         let mut event = serde_json::json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"part"}});
         assert_eq!(assistant_delta(&event), Some("part"));
@@ -4006,6 +4286,60 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
                 "{provider}: {message}"
             );
         }
+    }
+
+    #[test]
+    fn an_abort_ack_is_not_a_provider_cancellation_receipt() {
+        let mut events = PiEvents::default();
+        events.record(
+            &serde_json::json!({"type":"response","id":"stop","command":"abort","success":true}),
+        );
+        assert!(!matches!(
+            events.finish(true, None),
+            Err(TurnError::Aborted { .. })
+        ));
+    }
+
+    #[test]
+    fn a_settled_aborted_assistant_is_distinct_from_completion_or_error() {
+        let mut events = PiEvents::default();
+        events.owned_stop_id = Some("request-a".into());
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}]}));
+        events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"request-a","entryId":"entry-a","stopReason":"aborted"}));
+        events.record(&serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"request-a"}));
+        events.verify_owned_abort(&[serde_json::json!({"id":"entry-a","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}})]);
+        assert!(matches!(
+            events.finish(false, None),
+            Err(TurnError::Aborted { .. })
+        ));
+        let mut completed = PiEvents::default();
+        completed.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}]}]}));
+        completed.record(&serde_json::json!({"type":"agent_settled","aborted":false}));
+        assert!(!matches!(
+            completed.finish(true, None),
+            Err(TurnError::Aborted { .. })
+        ));
+    }
+
+    #[test]
+    fn a_different_operations_abort_receipt_is_not_the_owned_stop() {
+        let mut events = PiEvents::default();
+        events.owned_stop_id = Some("request-a".into());
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted"}]}));
+        events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"request-b","entryId":"entry-b","stopReason":"aborted"}));
+        events.record(&serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"request-b"}));
+        assert!(!matches!(events.finish(false, None), Err(TurnError::Aborted { .. })));
+    }
+
+    #[test]
+    fn contradictory_abort_and_normal_settlement_are_not_a_confirmed_stop() {
+        let mut events = PiEvents::default();
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted"}]}));
+        events.record(&serde_json::json!({"type":"agent_settled","aborted":false}));
+        assert!(!matches!(
+            events.finish(true, None),
+            Err(TurnError::Aborted { .. })
+        ));
     }
 
     #[test]

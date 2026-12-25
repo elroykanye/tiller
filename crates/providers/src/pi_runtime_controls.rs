@@ -2,7 +2,7 @@ use super::{Engine, ResponseUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs, io,
     io::{BufRead, Read},
     os::unix::fs::MetadataExt,
@@ -1130,6 +1130,7 @@ pub enum LivePiInput {
         follow_up: bool,
     },
     AbortRetry,
+    AbortTurn { operation_id: String },
 }
 
 impl LivePiInput {
@@ -1146,6 +1147,7 @@ impl LivePiInput {
                 "type":if *follow_up {"follow_up"} else {"steer"},
                 "message":format!("\0tiller:live:{request_id}:{text}"),
             }),
+            Self::AbortTurn { operation_id } => json!({"id":id,"type":"abort_if_current","expectedOperationId":operation_id}),
             Self::AbortRetry => {
                 let retry_id = retry_id.expect("a native retry operation has a scoped ID");
                 let message = format!("\0tiller:cancel-retry:{retry_id}");
@@ -1241,11 +1243,41 @@ pub struct PiPendingInput {
 }
 
 pub(super) struct LivePiSlot {
+    pub turn_id: String,
+    operation_id: Option<String>,
+    input_id: Option<String>,
+    owned_operations: HashSet<String>,
+    stop_scope_valid: bool,
+    abort_enqueued: bool,
     pub sender: Sender<LivePiRequest>,
     pub ready: Arc<AtomicBool>,
     retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
     pending: Arc<std::sync::Mutex<PiPendingInput>>,
     steps: Arc<std::sync::Mutex<crate::live_steps::TurnSteps>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiStopFailure { NotSent, Rejected, Unknown }
+
+#[derive(Debug, Clone, Copy)]
+pub struct PiStopError {
+    pub kind: PiStopFailure,
+    pub message: &'static str,
+}
+
+impl PiStopError {
+    fn classify(message: &'static str) -> Self {
+        let kind = match message {
+            "An exact Pi turn is required to request stop."
+            | "Pi is not accepting live input for this turn."
+            | "The Pi registration changed. No stop was sent."
+            | "The Pi turn changed. No stop was sent."
+            | "Pi’s live input queue is full or closed." => PiStopFailure::NotSent,
+            "Pi rejected the stop request." => PiStopFailure::Rejected,
+            _ => PiStopFailure::Unknown,
+        };
+        Self { kind, message }
+    }
 }
 
 pub(super) struct LivePiRegistration<'a> {
@@ -1274,12 +1306,55 @@ impl Drop for LivePiRegistration<'_> {
     }
 }
 
+impl LivePiRegistration<'_> {
+    /// Update only the registration that received this provider event.
+    pub(super) fn operation_event(&self, event: &Value, prompt_id: &str) {
+        let mut live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(slot) = live.get_mut(self.session).filter(|slot| slot.sender.same_channel(&self.sender)) {
+            let id = event["operationId"].as_str();
+            let startup = event["requestId"].as_str() == Some(prompt_id);
+            if startup { slot.input_id = id.map(str::to_owned); }
+            let owned = startup || event["inputIds"].as_array().is_some_and(|ids| {
+                ids.len() == 1 && ids[0].as_str() == slot.input_id.as_deref() && slot.input_id.is_some()
+            });
+            slot.operation_id = if owned { id.map(str::to_owned) } else { None };
+            slot.stop_scope_valid = slot.operation_id.is_some();
+            if let Some(id) = &slot.operation_id { slot.owned_operations.insert(id.clone()); }
+        }
+    }
+
+    pub(super) fn clear_operation(&self) {
+        let mut live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(slot) = live.get_mut(self.session).filter(|slot| slot.sender.same_channel(&self.sender)) {
+            slot.operation_id = None;
+            slot.stop_scope_valid = false;
+        }
+    }
+
+    pub(super) fn owns_operation(&self, operation_id: &str) -> bool {
+        let live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
+        live.get(self.session).filter(|slot| slot.sender.same_channel(&self.sender))
+            .is_some_and(|slot| slot.owned_operations.contains(operation_id))
+    }
+
+    pub(super) fn abort_rejected(&self) {
+        let mut live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(slot) = live.get_mut(self.session).filter(|slot| slot.sender.same_channel(&self.sender)) {
+            slot.abort_enqueued = false;
+        }
+    }
+}
+
 impl Engine {
     pub(super) fn register_live_pi<'a>(
         &'a self,
         session: &'a str,
+        requested_turn_id: Option<&str>,
     ) -> (LivePiRegistration<'a>, Receiver<LivePiRequest>) {
         let (sender, receiver) = mpsc::channel(8);
+        let turn_id = requested_turn_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let ready = Arc::new(AtomicBool::new(false));
         let retry = Arc::new(std::sync::Mutex::new(None));
         let pending = Arc::new(std::sync::Mutex::new(PiPendingInput::default()));
@@ -1292,6 +1367,12 @@ impl Engine {
             .insert(
                 session.into(),
                 LivePiSlot {
+                    turn_id,
+                    operation_id: None,
+                    input_id: None,
+                    owned_operations: HashSet::new(),
+                    stop_scope_valid: true,
+                    abort_enqueued: false,
                     sender: sender.clone(),
                     ready: Arc::clone(&ready),
                     retry: Arc::clone(&retry),
@@ -1343,7 +1424,42 @@ impl Engine {
         session: &str,
         input: LivePiInput,
     ) -> Result<(), &'static str> {
-        self.submit_live_pi_input(session, input, None).await
+        self.submit_live_pi_input(session, input, None, None, None).await
+    }
+
+    /// The provider-owned operation token for this live registration.
+    pub fn pi_live_turn_id(&self, session: &str) -> Option<String> {
+        self.live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session)
+            .filter(|slot| {
+                slot.stop_scope_valid && !slot.abort_enqueued
+            })
+            .and_then(|slot| slot.operation_id.clone())
+    }
+
+    /// Distinguish a server job from a replacement registration on the same session.
+    pub fn pi_live_registration_id(&self, session: &str) -> Option<String> {
+        self.live_pi.lock().unwrap_or_else(|error| error.into_inner()).get(session).map(|slot| slot.turn_id.clone())
+    }
+
+    /// A successful return acknowledges the abort RPC only; the provider result remains authoritative.
+    pub async fn abort_pi_turn(
+        &self,
+        session: &str,
+        expected_registration: &str,
+        expected_turn: &str,
+    ) -> Result<(), &'static str> {
+        self.submit_live_pi_input(session, LivePiInput::AbortTurn { operation_id: expected_turn.to_owned() }, None, Some(expected_turn), Some(expected_registration))
+            .await
+    }
+
+    /// Classify failures conservatively: an unrecognised response is an unknown outcome.
+    pub async fn abort_pi_turn_scoped(
+        &self, session: &str, expected_registration: &str, expected_turn: &str,
+    ) -> Result<(), PiStopError> {
+        self.abort_pi_turn(session, expected_registration, expected_turn).await.map_err(PiStopError::classify)
     }
 
     pub fn pi_retry_status(&self, session: &str) -> Option<PiRetryStatus> {
@@ -1377,7 +1493,7 @@ impl Engine {
         session: &str,
         expected_retry: &str,
     ) -> Result<(), &'static str> {
-        self.submit_live_pi_input(session, LivePiInput::AbortRetry, Some(expected_retry))
+        self.submit_live_pi_input(session, LivePiInput::AbortRetry, Some(expected_retry), None, None)
             .await
     }
 
@@ -1386,21 +1502,46 @@ impl Engine {
         session: &str,
         input: LivePiInput,
         expected_retry: Option<&str>,
+        expected_turn: Option<&str>,
+        expected_registration: Option<&str>,
     ) -> Result<(), &'static str> {
+        if matches!(input, LivePiInput::AbortTurn { .. }) && expected_turn.is_none() {
+            return Err("An exact Pi turn is required to request stop.");
+        }
         if matches!(&input, LivePiInput::Steer(text) | LivePiInput::FollowUp(text) if text.contains('\0'))
         {
             return Err("Live instructions cannot contain a null character.");
         }
         let (result, reply) = oneshot::channel();
+        let registered_sender;
         {
-            let live = self
+            let mut live = self
                 .live_pi
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let is_abort = matches!(input, LivePiInput::AbortTurn { .. });
             let slot = live
-                .get(session)
-                .filter(|slot| slot.ready.load(Ordering::Acquire))
+                .get_mut(session)
+                .filter(|slot| is_abort || slot.ready.load(Ordering::Acquire))
                 .ok_or("Pi is not accepting live input for this turn.")?;
+            if expected_registration.is_some_and(|expected| expected != slot.turn_id.as_str()) {
+                return Err("The Pi registration changed. No stop was sent.");
+            }
+            if expected_turn.is_some_and(|expected| slot.operation_id.as_deref() != Some(expected)) {
+                return Err("The Pi turn changed. No stop was sent.");
+            }
+            let abort = is_abort;
+            // All other live inputs can enqueue a Pi message or alter retry flow.
+            // Once one is accepted, this invocation no longer identifies one visible turn.
+            let changes_turn = !abort;
+            if abort && (!slot.stop_scope_valid || slot.abort_enqueued) {
+                return Err("This reply has changed or is already stopping. No stop was sent.");
+            }
+            if changes_turn && slot.abort_enqueued {
+                return Err(
+                    "This reply is stopping. Wait for its outcome before sending another instruction.",
+                );
+            }
             let retry_id = if matches!(input, LivePiInput::AbortRetry) {
                 let retry = slot.retry.lock().unwrap_or_else(|error| error.into_inner());
                 let waiting = retry
@@ -1420,16 +1561,186 @@ impl Engine {
                     result,
                 })
                 .map_err(|_| "Pi’s live input queue is full or closed.")?;
+            if changes_turn {
+                slot.stop_scope_valid = false;
+            }
+            if abort {
+                slot.abort_enqueued = true;
+            }
+            registered_sender = slot.sender.clone();
         }
-        tokio::time::timeout(Duration::from_secs(8), reply).await
+        let outcome = tokio::time::timeout(Duration::from_secs(8), reply).await
             .map_err(|_| "Pi has not confirmed the instruction. Check the activity before sending it again.")?
-            .map_err(|_| "The active Pi turn ended before confirming the instruction.")?
+            .map_err(|_| "The active Pi turn ended before confirming the instruction.")?;
+        if expected_turn.is_some() && outcome == Err("Pi rejected the stop request.") {
+            let mut live = self
+                .live_pi
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(slot) = live
+                .get_mut(session)
+                .filter(|slot| slot.sender.same_channel(&registered_sender))
+            {
+                slot.abort_enqueued = false;
+            }
+        }
+        outcome
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uncertain_stop_responses_never_claim_rejection() {
+        for message in [
+            "Pi did not confirm the stop request; the outcome is unknown.",
+            "Pi returned an unclear stop response; the outcome is unknown.",
+            "Pi has not confirmed the instruction. Check the activity before sending it again.",
+            "The active Pi turn ended before confirming the instruction.",
+            "A future unrecognised Pi response",
+        ] {
+            assert_eq!(PiStopError::classify(message).kind, PiStopFailure::Unknown);
+        }
+        assert_eq!(PiStopError::classify("Pi rejected the stop request.").kind, PiStopFailure::Rejected);
+        assert_eq!(PiStopError::classify("The Pi turn changed. No stop was sent.").kind, PiStopFailure::NotSent);
+    }
+
+    fn owner(registration: &LivePiRegistration<'_>, input: &str, operation: &str) {
+        registration.operation_event(&json!({"requestId":"prompt","operationId":input}), "prompt");
+        registration.operation_event(&json!({"operationId":operation,"inputIds":[input]}), "prompt");
+    }
+
+    #[tokio::test]
+    async fn abort_registration_rejects_stale_identity_and_acknowledges_only_the_matching_request()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            root.path().into(),
+            "/bin/false".into(),
+            root.path().join("absent"),
+        )
+        .unwrap();
+        let (first, _first_rx) = engine.register_live_pi("chat", Some("turn-a"));
+        first.ready.store(true, Ordering::Release);
+        owner(&first, "input-a", "op-a");
+        assert_eq!(engine.pi_live_registration_id("chat").as_deref(), Some("turn-a"));
+        assert_eq!(engine.pi_live_turn_id("chat").as_deref(), Some("op-a"));
+        drop(first);
+        let (second, mut receiver) = engine.register_live_pi("chat", Some("turn-b"));
+        second.ready.store(true, Ordering::Release);
+        owner(&second, "input-b", "op-b");
+        assert_eq!(
+            engine.abort_pi_turn("chat", "turn-b", "op-a").await.unwrap_err(),
+            "The Pi turn changed. No stop was sent."
+        );
+        assert!(receiver.try_recv().is_err());
+        let (result, ()) = tokio::join!(engine.abort_pi_turn("chat", "turn-b", "op-b"), async {
+            let request = receiver.recv().await.unwrap();
+            assert!(matches!(request.input, LivePiInput::AbortTurn { operation_id } if operation_id == "op-b"));
+            let _ = request.result.send(Ok(()));
+        });
+        assert!(
+            result.is_ok(),
+            "only the RPC acknowledgement is represented by this return"
+        );
+    }
+
+    #[test]
+    fn queued_reply_does_not_become_the_original_jobs_stop_target() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::new(root.path().into(), "/bin/false".into(), root.path().join("absent")).unwrap();
+        let (registration, _receiver) = engine.register_live_pi("chat", Some("job-a"));
+        owner(&registration, "input-a", "request-a");
+        assert_eq!(engine.pi_live_turn_id("chat").as_deref(), Some("request-a"));
+        registration.clear_operation();
+        registration.operation_event(&json!({"operationId":"request-b","inputIds":["input-b"]}), "prompt");
+        assert!(engine.pi_live_turn_id("chat").is_none());
+        assert!(!registration.owns_operation("request-b"));
+        registration.operation_event(&json!({"operationId":"combined","inputIds":["input-a","input-b"]}), "prompt");
+        assert!(engine.pi_live_turn_id("chat").is_none());
+    }
+
+    #[tokio::test]
+    async fn queued_follow_up_invalidates_the_observed_stop_and_stop_blocks_later_input() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            root.path().into(),
+            "/bin/false".into(),
+            root.path().join("absent"),
+        )
+        .unwrap();
+        let (first, mut receiver) = engine.register_live_pi("chat", Some("turn-a"));
+        first.ready.store(true, Ordering::Release);
+        owner(&first, "input-a", "op-a");
+        let (queued, ()) = tokio::join!(
+            engine.live_pi_input("chat", LivePiInput::FollowUp("next".into())),
+            async {
+                receiver.recv().await.unwrap().result.send(Ok(())).unwrap();
+            },
+        );
+        assert!(queued.is_ok());
+        assert!(engine.pi_live_turn_id("chat").is_none());
+        assert!(engine.abort_pi_turn("chat", "turn-a", "op-a").await.is_err());
+        assert!(receiver.try_recv().is_err());
+        drop(first);
+        let (second, mut receiver) = engine.register_live_pi("chat", Some("turn-b"));
+        second.ready.store(true, Ordering::Release);
+        owner(&second, "input-b", "op-b");
+        let (stopped, ()) = tokio::join!(engine.abort_pi_turn("chat", "turn-b", "op-b"), async {
+            let request = receiver.recv().await.unwrap();
+            assert!(
+                engine
+                    .live_pi_input("chat", LivePiInput::FollowUp("next".into()))
+                    .await
+                    .is_err()
+            );
+            request.result.send(Ok(())).unwrap();
+        });
+        assert!(stopped.is_ok());
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn explicitly_rejected_abort_allows_live_input_on_the_same_registration() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            root.path().into(),
+            "/bin/false".into(),
+            root.path().join("absent"),
+        )
+        .unwrap();
+        let (registration, mut receiver) = engine.register_live_pi("chat", Some("turn-a"));
+        registration.ready.store(true, Ordering::Release);
+        owner(&registration, "input-a", "op-a");
+        let (result, ()) = tokio::join!(engine.abort_pi_turn("chat", "turn-a", "op-a"), async {
+            receiver
+                .recv()
+                .await
+                .unwrap()
+                .result
+                .send(Err("Pi rejected the stop request."))
+                .unwrap();
+        });
+        assert!(result.is_err());
+        assert_eq!(engine.pi_live_turn_id("chat").as_deref(), Some("op-a"));
+        let (result, ()) = tokio::join!(
+            engine.live_pi_input("chat", LivePiInput::FollowUp("next".into())),
+            async {
+                receiver.recv().await.unwrap().result.send(Ok(())).unwrap();
+            }
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn turn_abort_uses_pi_rpc_abort_command_not_a_steer_message() {
+        assert_eq!(
+            LivePiInput::AbortTurn { operation_id: "op-a".into() }.rpc_message("abort-1", None),
+            json!({"id":"abort-1","type":"abort_if_current","expectedOperationId":"op-a"})
+        );
+    }
 
     #[test]
     fn ending_idle_cache_clears_next_refresh_only_for_its_inventory() {

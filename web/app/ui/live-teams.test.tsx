@@ -568,6 +568,49 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(c.stop).not.toHaveBeenCalled();
   });
 
+  it('requests stop only for the observed chat turn while the older run is running', async () => {
+    const c = soloFake();
+    c.liveReply = vi.fn(async () => ({ text: 'partial', activity: null, stopTurnId: 'turn-a' }));
+    c.stopChatTurn = vi.fn(async () => ({}));
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
+      ...reads[run], status: 'Running', chatBusy: true,
+    } : reads[run]);
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
+    await act(async () => { await result.current.routes.live('r2'); });
+    await act(async () => { await result.current.routes.onStop('r2'); });
+    expect(c.stopChatTurn).toHaveBeenCalledWith('c2', 'turn-a');
+    expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('requests stop for the observed initial run generation and never falls back on refusal', async () => {
+    const c = soloFake();
+    c.liveReply = vi.fn(async () => ({ text: 'partial', activity: null,
+      stopRun: { runId: 'r2', generation: 'generation-a', turnId: 'operation-a' } }));
+    c.stopRunTurn = vi.fn(async () => { throw new Error('The run changed. No stop was sent.'); });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await result.current.routes.live('r2'); });
+    let failure: unknown;
+    await act(async () => { try { await result.current.routes.onStop('r2'); } catch (error) { failure = error; } });
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No stop was sent') }));
+    expect(c.stopRunTurn).toHaveBeenCalledWith('r2', 'generation-a', 'operation-a');
+    expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to cancelling a run when the observed turn is stale', async () => {
+    const c = soloFake();
+    c.liveReply = vi.fn(async () => ({ text: null, activity: null, stopTurnId: 'old-turn' }));
+    c.stopChatTurn = vi.fn(async () => { throw new Error('The reply changed. No stop was sent.'); });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await result.current.routes.live('r2'); });
+    let failure: unknown;
+    await act(async () => { try { await result.current.routes.onStop('r2'); } catch (error) { failure = error; } });
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No stop was sent') }));
+    expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
   it('shows an honest stop failure rather than claiming a separate reply stopped', async () => {
     const c = soloFake();
     c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {

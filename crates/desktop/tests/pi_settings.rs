@@ -1102,3 +1102,246 @@ async fn missing_claude_installation_is_unavailable_before_a_turn() {
     let (_, board) = call(&router, &teams, None).await;
     assert_eq!(board["teams"], json!([]));
 }
+
+/// A real Pi RPC turn, with a disposable local Claude CLI stand-in. No provider network or saved profile is used.
+#[tokio::test]
+async fn tagged_chat_abort_keeps_partial_history_and_the_next_turn_after_restart() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+    use tiller_providers::{Engine, PiSettings, ToolAccess, TurnError};
+    const CHILD: &str = "TILLER_TEST_TAGGED_ABORT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let isolated = tempfile::tempdir().unwrap();
+        let home = isolated.path().join("home");
+        let agent = isolated.path().join("pi-agent");
+        let user_runtime = isolated.path().join("xdg-runtime");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&agent).unwrap();
+        fs::create_dir(&user_runtime).unwrap();
+        fs::set_permissions(&user_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tagged_chat_abort_keeps_partial_history_and_the_next_turn_after_restart",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", &home)
+            .env("PI_CODING_AGENT_DIR", &agent)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("XDG_RUNTIME_DIR", &user_runtime)
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", user_runtime.join("no-bus").display()),
+            )
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "isolated abort fixture failed:\n{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("runtime");
+    let project = root.path().join("project");
+    fs::create_dir(&runtime).unwrap();
+    fs::create_dir(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    let pi = install_pi(&runtime).unwrap();
+    let fake = root.path().join("claude-fixture");
+    let pid_path = root.path().join("slow-child.pid");
+    let script = r##"#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai'})); process.exit(0); }
+if (args.includes('--version')) { console.log('2.0.0 (Claude Code)'); process.exit(0); }
+let input = ''; process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => input += chunk);
+process.stdin.on('end', () => {
+  const out = value => process.stdout.write(JSON.stringify(value) + '\n');
+  const text = input.includes('SECOND_FIXTURE') ? 'second receipt' : 'partial receipt';
+  fs.writeFileSync(@PID_FILE@, String(process.pid));
+  out({type:'stream_event',event:{type:'message_start',message:{role:'assistant',content:[]}}});
+  out({type:'stream_event',event:{type:'content_block_start',index:0,content_block:{type:'text',text:''}}});
+  out({type:'stream_event',event:{type:'content_block_delta',index:0,delta:{type:'text_delta',text}}});
+  if (!input.includes('SECOND_FIXTURE')) { setTimeout(() => process.exit(0), 30000); return; }
+  out({type:'stream_event',event:{type:'content_block_stop',index:0}});
+  out({type:'stream_event',event:{type:'message_stop'}});
+  out({type:'assistant',message:{content:[{type:'text',text}]}});
+  out({type:'result',subtype:'success',is_error:false,result:text,usage:{input_tokens:1,output_tokens:1}});
+  process.exit(0);
+});
+"##.replace("@PID_FILE@", &json!(pid_path.to_string_lossy()).to_string());
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let bridge = pi.claude_bridge.clone();
+    let engine = Engine::new(runtime.clone(), fake.clone(), bridge.clone())
+        .unwrap()
+        .with_pi(pi);
+    engine
+        .save_settings(PiSettings {
+            claude_model: Some("sonnet".into()),
+            skills: false,
+            native_mcp: false,
+            extensions: false,
+            project_resources: false,
+            prompt_templates: false,
+            themes: false,
+            offline_catalog: true,
+            ..PiSettings::default()
+        })
+        .unwrap();
+    engine
+        .save_runtime_options(serde_json::from_value(json!({"cacheWarming":"off"})).unwrap())
+        .unwrap();
+    let chat = "42345678-1234-4234-8234-123456789012";
+    engine
+        .native_registry()
+        .ensure_session(chat, &project)
+        .unwrap();
+    let partial = Arc::new(Mutex::new(String::new()));
+    let captured = Arc::clone(&partial);
+    let turn = engine.call_with_chat_tools_tagged(
+        "Claude",
+        &project,
+        chat,
+        "FIRST_FIXTURE",
+        ToolAccess::ReadOnly,
+        None,
+        &[],
+        None,
+        "fixture-turn-a",
+        |_, _| {},
+        move |delta| {
+            if let Some(delta) = delta {
+                captured.lock().unwrap().push_str(delta);
+            }
+        },
+    );
+    let stop = async {
+        let operation = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if engine.pi_live_registration_id(chat).as_deref() == Some("fixture-turn-a")
+                    && partial.lock().unwrap().contains("partial receipt")
+                    && let Some(operation) = engine.pi_live_turn_id(chat)
+                {
+                    break operation;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("the fixture turn should stream before stop");
+        assert!(
+            engine.abort_pi_turn(chat, "fixture-turn-a", "stale-turn").await.is_err(),
+            "a stale identity must not stop the turn"
+        );
+        let pid: i32 = fs::read_to_string(&pid_path).unwrap().parse().unwrap();
+        engine
+            .abort_pi_turn(chat, "fixture-turn-a", &operation)
+            .await
+            .expect("Pi must acknowledge the abort command");
+        pid
+    };
+    let (result, stopped_pid) = tokio::join!(turn, stop);
+    assert!(
+        matches!(result, Err(TurnError::Aborted { .. })),
+        "an RPC acknowledgement alone is not an aborted result"
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while unsafe { libc::kill(stopped_pid, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the fixture provider process should exit");
+    let after_stop = engine.native_registry().entries(chat).unwrap();
+    assert!(after_stop.iter().any(|row| {
+        row["message"]["role"] == "assistant"
+            && row["message"]["stopReason"] == "aborted"
+            && row["message"]["content"]
+                .to_string()
+                .contains("partial receipt")
+    }));
+    let next = tokio::time::timeout(
+        Duration::from_secs(30),
+        engine.call_with_chat_tools_tagged(
+            "Claude",
+            &project,
+            chat,
+            "SECOND_FIXTURE",
+            ToolAccess::ReadOnly,
+            None,
+            &[],
+            None,
+            "fixture-turn-b",
+            |_, _| {},
+            |_| {},
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(next.text, "second receipt");
+    // Initial runs route controls by run ID while their saved history can belong to the chat.
+    let run = "run-fixture";
+    let run_chat = "52345678-1234-4234-8234-123456789012";
+    engine.native_registry().ensure_session(run_chat, &project).unwrap();
+    let run_partial = Arc::new(Mutex::new(String::new()));
+    let captured_run = Arc::clone(&run_partial);
+    let run_turn = engine.call_with_transcript_tagged(
+        "Claude", &project, run, run_chat, "FIRST_FIXTURE", ToolAccess::ReadOnly,
+        None, &[], None, "run-generation-b", |_, _| {}, move |delta| {
+            if let Some(delta) = delta { captured_run.lock().unwrap().push_str(delta); }
+        },
+    );
+    let run_stop = async {
+        let operation = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if engine.pi_live_registration_id(run).as_deref() == Some("run-generation-b")
+                    && run_partial.lock().unwrap().contains("partial receipt")
+                    && let Some(operation) = engine.pi_live_turn_id(run) { break operation; }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.expect("the run should stream before stop");
+        assert!(engine.abort_pi_turn(run, "run-generation-a", &operation).await.is_err());
+        let pid: i32 = fs::read_to_string(&pid_path).unwrap().parse().unwrap();
+        engine.abort_pi_turn(run, "run-generation-b", &operation).await.unwrap();
+        pid
+    };
+    let (run_result, run_pid) = tokio::join!(run_turn, run_stop);
+    assert!(matches!(run_result, Err(TurnError::Aborted { ref partial, .. }) if partial.contains("partial receipt")));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while unsafe { libc::kill(run_pid, 0) } == 0 { tokio::time::sleep(Duration::from_millis(25)).await; }
+    }).await.expect("the stopped run provider must exit");
+    drop(engine);
+    let reopened = Engine::new(runtime.clone(), fake, bridge).unwrap();
+    let history = reopened.native_registry().entries(chat).unwrap();
+    let run_history = reopened.native_registry().entries(run_chat).unwrap();
+    assert!(run_history.iter().any(|row| row["message"]["stopReason"] == "aborted"
+        && row["message"]["content"].to_string().contains("partial receipt")));
+    assert!(
+        history
+            .iter()
+            .any(|row| row["message"]["role"] == "assistant"
+                && row["message"]["stopReason"] == "aborted")
+    );
+    assert!(history.iter().any(|row| {
+        row["message"]["role"] == "assistant"
+            && row["message"]["stopReason"] == "stop"
+            && row["message"]["content"]
+                .to_string()
+                .contains("second receipt")
+    }));
+}

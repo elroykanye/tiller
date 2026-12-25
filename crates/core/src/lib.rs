@@ -317,6 +317,13 @@ pub struct ReviewReceipt {
     pub findings: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RunStopIntent {
+    pub generation: String,
+    pub operation_id: String,
+    pub transcript_id: String,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,6 +341,8 @@ pub struct Run {
     pub goal: String,
     pub model: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_intent: Option<RunStopIntent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

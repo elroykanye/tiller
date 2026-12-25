@@ -29,6 +29,7 @@ tempfile = "3"
 tiller-providers = { path = "../providers" }
 
 [dev-dependencies]
+libc = "0.2"
 tokio = { version = "1", features = ["test-util"] }
 # The native smoke's fixture model streams a reply a word at a time (tests/native.rs streamed_reply).
 futures-util = "0.3"
