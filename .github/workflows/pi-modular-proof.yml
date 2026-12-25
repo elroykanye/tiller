@@ -161,3 +161,11 @@ jobs:
           set -o pipefail
           node --test --test-reporter=tap tests/pi-gpt-transport-abort.test.mjs | tee "$RUNNER_TEMP/gpt-race.log"
           grep -Eq '^# pass 11$' "$RUNNER_TEMP/gpt-race.log"
+      - name: Diagnose post-Stop tool hook
+        if: "contains(github.event.head_commit.message, '[gpt-tool-race]')"
+        run: |
+          export HOME="$(mktemp -d "$RUNNER_TEMP/pi-gpt-tool-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
+          unset DISPLAY WAYLAND_DISPLAY
+          node --test tests/pi-gpt-terminal-tool-safety.test.mjs
