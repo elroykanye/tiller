@@ -96,5 +96,27 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Extract signed distribution bubblewrap without installation
+        run: |
+          mkdir -p "$RUNNER_TEMP/pidns-bwrap"
+          cd "$RUNNER_TEMP/pidns-bwrap"
+          arch=$(dpkg --print-architecture)
+          version=$(apt-cache policy "bubblewrap:$arch" | awk '$1 == "Candidate:" {print $2; exit}')
+          if [ -z "$version" ] || [ "$version" = "(none)" ]; then echo 'PIDNS_UNAVAILABLE: signed distribution package is not in the existing apt metadata'; exit 78; fi
+          expected=$(apt-cache show "bubblewrap:$arch=$version" | awk '$1 == "SHA256:" {print $2; exit}')
+          if [ -z "$expected" ]; then echo 'PIDNS_UNAVAILABLE: package SHA-256 is absent from apt metadata'; exit 78; fi
+          apt-get download "bubblewrap:$arch=$version"
+          shopt -s nullglob
+          packages=(bubblewrap_*.deb)
+          test "${#packages[@]}" -eq 1
+          printf '%s  %s\n' "$expected" "${packages[0]}" | sha256sum -c -
+          test "$(dpkg-deb -f "${packages[0]}" Package)" = bubblewrap
+          test "$(dpkg-deb -f "${packages[0]}" Version)" = "$version"
+          test "$(dpkg-deb -f "${packages[0]}" Architecture)" = "$arch"
+          dpkg-deb -f "${packages[0]}" Package Version Architecture
+          sha256sum "${packages[0]}"
+          dpkg-deb -x "${packages[0]}" extracted
+          chmod u-s,g-s extracted/usr/bin/bwrap
+          echo "TILLER_PROOF_BWRAP=$RUNNER_TEMP/pidns-bwrap/extracted/usr/bin/bwrap" >> "$GITHUB_ENV"
       - name: Probe existing unprivileged PID namespace support
         run: python3 tests/provider-pidns-feasibility.py

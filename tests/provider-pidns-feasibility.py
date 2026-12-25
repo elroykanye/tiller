@@ -3,6 +3,7 @@
 import os
 import pathlib
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,9 +13,17 @@ import uuid
 if os.environ.get("CI") != "true" or os.environ.get("GITHUB_ACTIONS") != "true":
     raise SystemExit("This probe runs only on a disposable GitHub Actions runner.")
 
-bwrap = "/usr/bin/bwrap"
+bwrap = os.environ.get("TILLER_PROOF_BWRAP", "/usr/bin/bwrap")
+if bwrap != "/usr/bin/bwrap":
+    candidate = pathlib.Path(bwrap).resolve()
+    runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
+    if not candidate.is_relative_to(runner_temp) or not candidate.is_file():
+        raise SystemExit("PIDNS_UNAVAILABLE: extracted bubblewrap must be a runner-local regular file")
+    if candidate.stat().st_mode & (stat.S_ISUID | stat.S_ISGID):
+        raise SystemExit("PIDNS_UNAVAILABLE: extracted bubblewrap must not be setuid or setgid")
+    bwrap = str(candidate)
 if not os.access(bwrap, os.X_OK):
-    raise SystemExit("PIDNS_UNAVAILABLE: existing /usr/bin/bwrap is not installed")
+    raise SystemExit("PIDNS_UNAVAILABLE: bubblewrap executable is not available")
 
 with tempfile.TemporaryDirectory(prefix="tiller-pidns-proof-") as tmp:
     root = pathlib.Path(tmp)
