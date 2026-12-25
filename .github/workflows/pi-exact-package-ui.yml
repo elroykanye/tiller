@@ -1,0 +1,55 @@
+name: Exact Debian desktop recovery proof
+
+on:
+  push:
+    branches: [fix/solo-recovery-status]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  installed-desktop:
+    if: "contains(github.event.head_commit.message, '[package-ui]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify the retained package bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/exact-package" "$RUNNER_TEMP/package-ui-evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/package-ui-evidence/harness-source-sha"
+          gh api repos/elroykanye/tiller/actions/artifacts/17858205360/zip > "$RUNNER_TEMP/exact-package/artifact.zip"
+          printf '%s  %s\n' 11cbc19190d72d5f7f6bfdf610ec30a0f7e9ee758aad9d4ba58389fed253e5c9 "$RUNNER_TEMP/exact-package/artifact.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/exact-package/artifact.zip" -d "$RUNNER_TEMP/exact-package/unpacked"
+          cd "$RUNNER_TEMP/exact-package/unpacked"
+          grep -Fx 'source_sha=d9e4f837c1845e5912457a00dc542b6a8aeabc69' SOURCE
+          printf '%s  %s\n' 5ec3c7ca2bfc51d9ef5a4e06730327448c63fe1fc95936a9e894e38f68ae2724 tiller_0.2.1_amd64.deb | sha256sum -c -
+          cp SOURCE SHA256SUMS "$RUNNER_TEMP/package-ui-evidence/"
+      - name: Install the exact package and isolated desktop tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool imagemagick tesseract-ocr dbus-x11 "$RUNNER_TEMP/exact-package/unpacked/tiller_0.2.1_amd64.deb"
+          dpkg-deb -x "$RUNNER_TEMP/exact-package/unpacked/tiller_0.2.1_amd64.deb" "$RUNNER_TEMP/exact-package/extracted"
+          cmp /usr/bin/tiller "$RUNNER_TEMP/exact-package/extracted/usr/bin/tiller"
+          sha256sum /usr/bin/tiller > "$RUNNER_TEMP/package-ui-evidence/installed-binary.sha256"
+      - name: Exercise the installed desktop with a local provider fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/package-ui-profile"
+          xvfb-run -a -s '-screen 0 1360x860x24 -nolisten tcp' dbus-run-session -- \
+            sudo --preserve-env=DISPLAY,XAUTHORITY,DBUS_SESSION_BUS_ADDRESS unshare --net -- sh -c '
+              set -e
+              ip link set lo up
+              exec runuser -u "$SUDO_USER" -- env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
+                python3 "$1" "$2" "$3"
+            ' sh "$GITHUB_WORKSPACE/scripts/check-exact-package-ui.py" "$RUNNER_TEMP/package-ui-profile" "$RUNNER_TEMP/package-ui-evidence"
+      - name: Retain screenshots and fixture receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiller-exact-package-ui-${{ github.run_id }}
+          path: ${{ runner.temp }}/package-ui-evidence/
+          if-no-files-found: warn
+          retention-days: 14

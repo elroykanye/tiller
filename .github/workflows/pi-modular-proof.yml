@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   modular-fixtures:
-    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]') && !contains(github.event.head_commit.message, '[pidns-proof]') && !contains(github.event.head_commit.message, '[gpt-checkpoint]') && !contains(github.event.head_commit.message, '[gpt-race]') && !contains(github.event.head_commit.message, '[gpt-candidate]') && !contains(github.event.head_commit.message, '[gpt-combined]')"
+    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]') && !contains(github.event.head_commit.message, '[pidns-proof]') && !contains(github.event.head_commit.message, '[gpt-checkpoint]') && !contains(github.event.head_commit.message, '[gpt-race]') && !contains(github.event.head_commit.message, '[gpt-candidate]') && !contains(github.event.head_commit.message, '[gpt-combined]') && !contains(github.event.head_commit.message, '[package-ui]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

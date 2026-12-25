@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Drive the installed package on an isolated X server with a synthetic Claude CLI."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+root, evidence = map(lambda value: Path(value).resolve(), sys.argv[1:3])
+root.mkdir(parents=True, exist_ok=True)
+evidence.mkdir(parents=True, exist_ok=True)
+project = root / 'project'
+project.mkdir()
+fixture_log = evidence / 'fixture.jsonl'
+cli = root / 'fixture-claude'
+cli.write_text(r'''#!/usr/bin/env node
+const fs = require('fs');
+const path = FIXTURE_LOG;
+const note = event => fs.appendFileSync(path, JSON.stringify({event, pid: process.pid, at: Date.now()})+'\n');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('2.0.0 (Claude Code)'); process.exit(0); }
+if (args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai'})); process.exit(0); }
+note('started');
+process.on('SIGTERM', () => note('sigterm'));
+let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => input += chunk);
+process.stdin.on('end', () => {
+  const slow = input.includes('FIXTURE_SLOW');
+  note(slow ? 'slow_received' : 'first_received');
+  const out = obj => process.stdout.write(JSON.stringify(obj)+'\n');
+  const text = slow ? 'FIXTURE_PARTIAL' : 'FIXTURE_RECEIPT';
+  out({type:'stream_event',event:{type:'message_start',message:{role:'assistant',content:[]}}});
+  out({type:'stream_event',event:{type:'content_block_start',index:0,content_block:{type:'text',text:''}}});
+  out({type:'stream_event',event:{type:'content_block_delta',index:0,delta:{type:'text_delta',text}}});
+  note(slow ? 'slow_partial' : 'first_partial');
+  setTimeout(() => {
+    out({type:'stream_event',event:{type:'content_block_stop',index:0}});
+    out({type:'stream_event',event:{type:'message_stop'}});
+    out({type:'assistant',message:{content:[{type:'text',text}]}});
+    out({type:'result',subtype:'success',is_error:false,result:text,usage:{input_tokens:1,output_tokens:1}});
+    note(slow ? 'slow_completed' : 'first_completed'); process.exit(0);
+  }, slow ? 45000 : 50);
+});
+'''.replace('FIXTURE_LOG', json.dumps(str(fixture_log))))
+cli.chmod(0o700)
+env = {name: os.environ[name] for name in ('DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS') if name in os.environ}
+env['PATH'] = '/usr/local/bin:/usr/bin:/bin'
+env.update({'HOME': str(root / 'home'), 'XDG_CONFIG_HOME': str(root / 'config'),
+            'XDG_DATA_HOME': str(root / 'data'), 'XDG_CACHE_HOME': str(root / 'cache'),
+            'PI_CODING_AGENT_DIR': str(root / 'pi'), 'WORKBENCH_RUNTIME': str(root / 'runtime'),
+            'WORKBENCH_CLAUDE': str(cli), 'GSETTINGS_BACKEND': 'memory',
+            'LIBGL_ALWAYS_SOFTWARE': '1', 'WEBKIT_DISABLE_COMPOSITING_MODE': '1', 'GDK_BACKEND': 'x11'})
+for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'PI_CODING_AGENT_DIR', 'WORKBENCH_RUNTIME'):
+    Path(env[name]).mkdir(parents=True, exist_ok=True)
+log = (evidence / 'desktop.log').open('wb')
+app = None
+
+def run(*args):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
+
+def screenshot(name):
+    frame = evidence / f'{name}.png'
+    subprocess.run(['import', '-window', 'root', str(frame)], check=True)
+    text = subprocess.run(['tesseract', str(frame), 'stdout'], check=True, capture_output=True, text=True).stdout
+    (evidence / f'{name}.txt').write_text(text)
+    return text
+
+def wait_screen(name, predicate, timeout=60):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        text = screenshot(name)
+        if predicate(text.lower()):
+            return text
+        time.sleep(1)
+    raise AssertionError(f'{name}: expected screen did not appear; see screenshot and OCR')
+
+def events():
+    if not fixture_log.exists():
+        return []
+    lines = fixture_log.read_text().splitlines(keepends=True)
+    return [json.loads(line) for line in lines if line.endswith('\n')]
+
+def wait_event(event, timeout=60):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if any(item['event'] == event for item in events()):
+            return
+        time.sleep(.2)
+    raise AssertionError(f'fixture did not record {event}')
+
+def read_state():
+    return json.loads((root / 'runtime' / 'state.json').read_text())
+
+def click(x, y):
+    run('xdotool', 'mousemove', str(x), str(y), 'click', '1')
+
+def type_text(text):
+    run('xdotool', 'type', '--clearmodifiers', '--delay', '2', '--', text)
+
+def launch():
+    global app
+    app = subprocess.Popen(['/usr/bin/tiller'], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        if app.poll() is not None:
+            raise AssertionError(f'installed desktop exited: {app.returncode}')
+        result = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)], capture_output=True, text=True)
+        windows = result.stdout.split()
+        if windows:
+            window = windows[0]
+            if int(run('xdotool', 'getwindowpid', window)) != app.pid:
+                raise AssertionError('desktop window PID did not match the installed executable')
+            if not Path(f'/proc/{app.pid}/exe').samefile('/usr/bin/tiller'):
+                raise AssertionError('desktop PID is not running the installed package executable')
+            digest = hashlib.sha256(Path('/usr/bin/tiller').read_bytes()).hexdigest()
+            with (evidence / 'window.txt').open('a') as identity:
+                identity.write(f'pid={app.pid} window={window} installed_sha256={digest}\n')
+            run('xdotool', 'windowmove', window, '0', '0')
+            run('xdotool', 'windowsize', window, '1360', '860')
+            run('xdotool', 'windowfocus', '--sync', window)
+            return
+        time.sleep(.2)
+    raise AssertionError('installed desktop window did not appear')
+
+try:
+    launch()
+    wait_screen('01-home', lambda text: 'no project yet' in text)
+    click(478, 146)
+    wait_screen('02-project-dialog', lambda text: 'project folder' in text)
+    click(550, 360)
+    type_text(str(project))
+    click(892, 558)
+    wait_screen('03-project', lambda text: 'what do you want to do' in text)
+    click(640, 264)
+    wait_screen('04-models', lambda text: 'sonnet' in text)
+    click(720, 420)
+    wait_screen('04-selected-model', lambda text: 'sonnet' in text)
+    click(540, 190)
+    type_text('FIXTURE_FIRST')
+    run('xdotool', 'key', 'Return')
+    wait_event('first_completed')
+    wait_screen('05-first-receipt', lambda text: 'fixture_receipt' in text or 'fixture receipt' in text)
+    before_state = read_state()
+    if len(before_state.get('chats', [])) != 1:
+        raise AssertionError('fixture must contain exactly one chat')
+    chat = before_state['chats'][0]
+    if chat.get('model_id') != 'sonnet':
+        raise AssertionError('fixture is not using the synthetic Sonnet CLI')
+    chat_id = chat['id']
+    linked_runs = [run['id'] for run in before_state.get('runs', []) if run.get('chat_id') == chat_id]
+    if len(linked_runs) != 1:
+        raise AssertionError('fixture must have exactly one run linked to the chat')
+    run_id = linked_runs[0]
+    before_run = next(run for run in before_state['runs'] if run['id'] == run_id)
+    if before_run.get('stopIntent') or before_run.get('stop_intent'):
+        raise AssertionError('fixture already has an unresolved Stop intent')
+    prior_requests = {message.get('request_id') for message in chat.get('messages', []) if message.get('request_id')}
+    click(450, 716)
+    type_text('FIXTURE_SLOW')
+    run('xdotool', 'key', 'Return')
+    wait_event('slow_partial')
+    slow_pid = next(item['pid'] for item in events() if item['event'] == 'slow_received')
+    deadline = time.monotonic() + 15
+    slow_message = None
+    while time.monotonic() < deadline:
+        selected = next(item for item in read_state()['chats'] if item['id'] == chat_id)
+        new_inputs = [message for message in selected.get('messages', []) if message.get('speaker') == 'You'
+                      and message.get('request_id') and message['request_id'] not in prior_requests]
+        if len(new_inputs) == 1:
+            slow_message = new_inputs[0]
+            break
+        time.sleep(.2)
+    if slow_message is None:
+        raise AssertionError('could not bind the slow request to its durable chat entry')
+    (evidence / 'slow-identity.json').write_text(json.dumps({'chat_id': chat_id, 'run_id': run_id,
+        'request_id': slow_message['request_id'], 'native_entry': slow_message.get('native_entry'), 'fixture_pid': slow_pid}, indent=2))
+    wait_screen('06-before-escape', lambda text: 'fixture_partial' in text or 'fixture partial' in text)
+    click(450, 716)
+    run('xdotool', 'key', 'Escape')
+    deadline = time.monotonic() + 15
+    after = ''
+    stop_intent = None
+    observed_signal = False
+    while time.monotonic() < deadline:
+        after = screenshot('07-after-escape').lower()
+        state = read_state()
+        matched = next((run for run in state.get('runs', []) if run.get('id') == run_id and run.get('chat_id') == chat_id), {})
+        stop_intent = matched.get('stopIntent') or matched.get('stop_intent')
+        observed_signal = any(item['event'] == 'sigterm' and item['pid'] == slow_pid for item in events())
+        if stop_intent or observed_signal or 'cancelled the linked run' in after or 'canceled the linked run' in after:
+            break
+        time.sleep(.5)
+    try:
+        provider_alive = str(cli).encode() in Path(f'/proc/{slow_pid}/cmdline').read_bytes()
+    except FileNotFoundError:
+        provider_alive = False
+    (evidence / 'stop-observation.json').write_text(json.dumps({'slow_pid': slow_pid, 'provider_alive': provider_alive,
+        'matched_run_intent': stop_intent, 'fixture_sigterm': observed_signal}, indent=2))
+    if 'cancelled the linked run' in after or 'canceled the linked run' in after:
+        raise AssertionError(f'UI claimed the linked run was cancelled; fixture provider alive={provider_alive}')
+    if not (stop_intent or observed_signal):
+        raise AssertionError('Escape did not produce a Stop effect bound to the fixture process or linked run; see UI feedback')
+    if len([item for item in events() if item['event'] == 'slow_received']) != 1:
+        raise AssertionError('Stop caused a duplicate slow provider request')
+    os.killpg(app.pid, signal.SIGTERM)
+    app.wait(timeout=15)
+    app = None
+    launch()
+    wait_screen('08-reopened', lambda text: 'fixture' in text)
+    click(115, 300)
+    after_restart = wait_screen('09-reopened-chat', lambda text: 'fixture_first' in text or 'fixture first' in text)
+    if 'fixture_partial' not in after_restart.lower() and 'fixture partial' not in after_restart.lower():
+        raise AssertionError('partial provider output was not visible after reopening')
+    (evidence / 'outcome.txt').write_text('Stop/Escape and reopen checks reached; Retry remains a separate assertion.\n')
+    raise AssertionError('Retry safety was not yet verified through the installed UI')
+finally:
+    try:
+        screenshot('final')
+    except Exception:
+        pass
+    if app is not None and app.poll() is None:
+        os.killpg(app.pid, signal.SIGTERM)
+        try:
+            app.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(app.pid, signal.SIGKILL)
+    for item in events():
+        pid = item.get('pid')
+        if not isinstance(pid, int):
+            continue
+        try:
+            if str(cli).encode() in Path(f'/proc/{pid}/cmdline').read_bytes():
+                os.kill(pid, signal.SIGKILL)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            pass
+    for name in ('state.json', 'state.previous.json'):
+        path = root / 'runtime' / name
+        if path.exists():
+            shutil.copyfile(path, evidence / name)
+    native = root / 'runtime' / 'native-v1'
+    for index, path in enumerate(native.rglob('*.jsonl') if native.exists() else []):
+        shutil.copyfile(path, evidence / f'native-transcript-{index}.jsonl')
+    log.close()
