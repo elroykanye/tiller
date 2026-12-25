@@ -324,6 +324,15 @@ pub struct RunStopIntent {
     pub transcript_id: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RunStopReceipt {
+    pub generation: String,
+    pub operation_id: String,
+    pub transcript_id: String,
+    pub entry_id: String,
+    pub provider_group_exited: bool,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +352,8 @@ pub struct Run {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_intent: Option<RunStopIntent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_receipts: Vec<RunStopReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

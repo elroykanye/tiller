@@ -43,6 +43,15 @@ setTimeout(() => {
       ? lines.map(line => JSON.parse(line).message.content.filter(b => b.type === 'text').map(b => b.text).join('')).join('')
       : input;
     const turn = (prompt.match(/turn number (\\d+)/g) ?? []).pop() ?? null;
+    if (turn === 'turn number 2' && (prompt.includes('ignore-stop') || prompt.includes('orphan-on-stop'))) {
+      if (prompt.includes('ignore-stop')) process.on('SIGTERM', () => note({ event: 'ignored-term' }));
+      const ready = ${JSON.stringify(barrier + '.child-ready')};
+      const descendant = require('node:child_process').spawn(process.execPath, ['-e',
+        "process.on('SIGTERM',()=>{});require('node:fs').writeFileSync(process.argv[1],'ready');setInterval(()=>{},1000)", ready],
+        { stdio: 'ignore' });
+      note({ event: 'descendant', childPid: descendant.pid });
+      while (!fs.existsSync(ready)) await new Promise(resolve => setTimeout(resolve, 25));
+    }
     const systemFile = args.indexOf('--append-system-prompt-file');
     const system = systemFile < 0 ? '' : fs.readFileSync(args[systemFile + 1], 'utf8');
     note({ event: 'message', turn, messages: lines.length, streamJson: args.includes('stream-json'),
@@ -139,7 +148,37 @@ async function pi(extensions, fixtureExtension) {
     for (const file of files) rows.push(...(await readFile(join(sessions, file), 'utf8')).trim().split('\n').map(l => JSON.parse(l)));
     return rows.filter(row => row.type === 'message' && row.message?.role === 'assistant').map(row => row.message);
   };
-  const close = async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await rm(tmp, { recursive: true, force: true }); };
+  const close = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = new Promise(resolve => child.once('close', resolve));
+      child.kill('SIGKILL');
+      await Promise.race([closed, wait(3000)]);
+    }
+    // Scan for the fixture's unique command-line paths as well as logged PIDs:
+    // a failed assertion can interrupt the fake between spawning and logging a child.
+    const owned = async pid => {
+      const command = await readFile(`/proc/${pid}/cmdline`, 'utf8').catch(error => {
+        if (error.code === 'ENOENT' || error.code === 'ESRCH') return '';
+        throw error;
+      });
+      return command.includes(bin) || command.includes(`${barrier}.child-ready`);
+    };
+    let quiet = 0;
+    for (let tries = 0; tries < 200; tries++) {
+      const pids = (await readdir('/proc')).filter(name => /^\d+$/.test(name)).map(Number);
+      const flags = await Promise.all(pids.map(owned));
+      const matches = pids.filter((_, index) => flags[index]);
+      for (const pid of matches) {
+        if (await owned(pid)) {
+          try { process.kill(pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+        }
+      }
+      quiet = matches.length ? 0 : quiet + 1;
+      if (quiet >= 10) { await rm(tmp, { recursive: true, force: true }); return; }
+      await wait(25);
+    }
+    throw Error(`Fixture processes did not exit; evidence retained at ${tmp}`);
+  };
   const releaseFirst = () => writeFile(barrier, 'release');
   return { send, until, turn, calls, saved, close, events, releaseFirst };
 }
@@ -280,7 +319,50 @@ test('conditional stop aborts the matching initial operation and preserves parti
     await p.until(() => p.events.some(e => e.type === 'agent_settled'), 'settlement');
     const saved = await p.saved();
     assert.equal(saved.at(-1)?.stopReason, 'aborted');
+    assert.equal(saved.at(-1)?.errorMessage, 'claude-code-pi: Request aborted after provider process group exited.');
     assert.ok(saved.at(-1)?.content.some(b => b.type === 'text' && b.text.startsWith('One. Two.')));
+  } finally { await p.close(); }
+});
+
+test('a confirmed stop waits for a stubborn provider process to exit before retry', async () => {
+  const p = await pi([bridge]);
+  let descendant;
+  try {
+    p.send({ type: 'prompt', id: 'stubborn', message: 'Answer turn number 2 slowly and ignore-stop.' });
+    await p.until(() => streamed(p.events, 'text_delta').startsWith('One. Two.'), 'partial text');
+    const started = await p.until(() => p.events.findLast(e => e.type === 'operation_started' && e.inputIds?.length), 'request identity');
+    const calls = await p.calls();
+    const pid = calls.findLast(entry => entry.event === 'message').pid;
+    descendant = calls.findLast(entry => entry.event === 'descendant').childPid;
+    p.send({ type: 'abort_if_current', id: 'stop-stubborn', expectedOperationId: started.operationId });
+    await p.until(() => p.events.some(e => e.type === 'agent_settled' && e.aborted === true), 'aborted settlement');
+    assert.ok((await p.calls()).some(entry => entry.event === 'ignored-term'), 'fixture must ignore SIGTERM');
+    assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH', 'provider must be gone before settlement');
+    assert.throws(() => process.kill(descendant, 0), error => error.code === 'ESRCH', 'descendant must be gone before settlement');
+    const saved = await p.saved();
+    assert.equal(saved.at(-1)?.stopReason, 'aborted');
+    const next = await p.turn('This is turn number 3.');
+    assert.equal(streamed(next.events, 'text_delta'), 'Hello from Fixture for turn number 3.');
+    const after = await p.saved();
+    assert.equal(after.at(-2)?.stopReason, 'aborted');
+    assert.equal(after.at(-1)?.stopReason, 'stop');
+  } finally { await p.close(); }
+});
+
+test('a surviving descendant makes the Stop outcome unconfirmed', async () => {
+  const p = await pi([bridge]);
+  let descendant;
+  try {
+    p.send({ type: 'prompt', id: 'orphan', message: 'Answer turn number 2 slowly and orphan-on-stop.' });
+    await p.until(() => streamed(p.events, 'text_delta').startsWith('One. Two.'), 'partial text');
+    const started = await p.until(() => p.events.findLast(e => e.type === 'operation_started' && e.inputIds?.length), 'request identity');
+    descendant = (await p.calls()).findLast(entry => entry.event === 'descendant').childPid;
+    p.send({ type: 'abort_if_current', id: 'stop-orphan', expectedOperationId: started.operationId });
+    await p.until(() => p.events.some(e => e.type === 'agent_settled'), 'settlement');
+    const saved = (await p.saved()).at(-1);
+    assert.equal(saved?.stopReason, 'error', 'an abort request must not become a confirmed stop while a descendant survives');
+    assert.match(saved?.errorMessage ?? '', /process group did not exit/);
+    assert.doesNotThrow(() => process.kill(descendant, 0), 'the fixture must prove the descendant survived');
   } finally { await p.close(); }
 });
 

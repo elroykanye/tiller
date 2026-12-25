@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   modular-fixtures:
-    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]')"
+    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -34,7 +34,7 @@ jobs:
           unset DISPLAY WAYLAND_DISPLAY
           node --test tests/claude-stream.test.mjs tests/pi-native-mail.test.mjs tests/pi-lazy-abort.test.mjs
   rust-checkpoint:
-    if: "contains(github.event.head_commit.message, '[rust-checkpoint]')"
+    if: "contains(github.event.head_commit.message, '[rust-checkpoint]') || contains(github.event.head_commit.message, '[retry-checkpoint]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -53,14 +53,40 @@ jobs:
       - name: Compile and run scoped provider regressions
         run: |
           set -o pipefail
-          for case in uncertain_stop_responses_never_claim_rejection private_abort_history_requires_one_regular_matching_transcript a_settled_aborted_assistant_is_distinct_from_completion_or_error abort_registration_rejects_stale_identity queued_reply_does_not_become_the_original_jobs_stop_target queued_follow_up_invalidates_the_observed_stop explicitly_rejected_abort_allows_live_input; do
+          for case in uncertain_stop_responses_never_claim_rejection private_abort_history_requires_one_regular_matching_transcript a_settled_aborted_assistant_is_distinct_from_completion_or_error group_exit_evidence_requires_the_verified_claude_marker abort_registration_rejects_stale_identity queued_reply_does_not_become_the_original_jobs_stop_target queued_follow_up_invalidates_the_observed_stop explicitly_rejected_abort_allows_live_input; do
             cargo test --locked -p tiller-providers --lib "$case" -- --nocapture | tee "$RUNNER_TEMP/provider-test.log"
             grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/provider-test.log"
           done
       - name: Compile and run scoped server regressions
         run: |
           set -o pipefail
-          for case in run_stop_rejects_stale_generation rejection_and_completion_in_either_order only_matching_run_generation wrong_generation_abort wrong_transcript_cannot_clear unsent_stop_intent confirmed_abort_keeps_its_job restart_after_failed_stop_receipt restart_with_unsaved_stop_outcome; do
+          for case in run_stop_rejects_stale_generation rejection_and_completion_in_either_order only_matching_run_generation wrong_generation_abort wrong_transcript_cannot_clear unsent_stop_intent confirmed_abort_keeps_its_job restart_after_failed_stop_receipt restart_with_unsaved_stop_outcome reply_retry_cannot_bypass_an_unknown_run_stop; do
             cargo test --locked -p tiller-server --lib "$case" -- --nocapture | tee "$RUNNER_TEMP/server-test.log"
             grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/server-test.log"
           done
+  bridge-checkpoint:
+    if: "contains(github.event.head_commit.message, '[retry-checkpoint]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: crates/desktop/pi/package-lock.json
+      - name: Prepare the verified modular Pi fixture
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix crates/desktop/pi
+          python3 scripts/verify-pi-modular-candidate.py
+          git apply --check --directory=crates/desktop/pi crates/desktop/pi/patches/pi-turn-owner-1.4.0-modular.patch
+          git apply --directory=crates/desktop/pi crates/desktop/pi/patches/pi-turn-owner-1.4.0-modular.patch
+      - name: Exercise the scoped provider process lifecycle
+        run: |
+          export HOME="$(mktemp -d "$RUNNER_TEMP/pi-bridge-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
+          unset DISPLAY WAYLAND_DISPLAY
+          set -o pipefail
+          node --test --test-reporter=tap --test-name-pattern='^(an abort acknowledged after completion|conditional stop aborts|a confirmed stop waits|a surviving descendant)' tests/claude-stream.test.mjs | tee "$RUNNER_TEMP/bridge-test.log"
+          grep -Eq '^# pass 4$' "$RUNNER_TEMP/bridge-test.log"

@@ -169,6 +169,8 @@ pub enum TurnError {
         metered_tokens: Option<u64>,
         partial: String,
         operation_id: String,
+        entry_id: String,
+        provider_group_exited: bool,
     },
     Limit {
         connector_started: bool,
@@ -3224,6 +3226,7 @@ struct PiEvents {
     persisted_abort_id: Option<String>,
     persisted_abort_entry: Option<String>,
     verified_abort_partial: Option<String>,
+    verified_abort_provider_group_exited: bool,
     settled_operation_id: Option<String>,
     network_failure: bool,
     key_refusal: Option<&'static str>,
@@ -3350,6 +3353,8 @@ impl PiEvents {
         let Some(entry) = matching.next() else { return };
         if matching.next().is_some() || entry["message"]["role"] != "assistant"
             || entry["message"]["stopReason"] != "aborted" { return; }
+        self.verified_abort_provider_group_exited = entry["message"]["provider"] == "claude-code-cli"
+            && entry["message"]["errorMessage"] == "claude-code-pi: Request aborted after provider process group exited.";
         let content = &entry["message"]["content"];
         self.verified_abort_partial = Some(content.as_str().map(str::to_owned).unwrap_or_else(|| {
             content.as_array().into_iter().flatten().filter(|block| block["type"] == "text")
@@ -3375,8 +3380,10 @@ impl PiEvents {
         if self.provider_aborted && self.settlement_aborted && self.owned_stop_id.is_some()
             && self.owned_stop_id == self.persisted_abort_id
             && self.owned_stop_id == self.settled_operation_id
-            && let Some(partial) = self.verified_abort_partial {
-            return Err(TurnError::Aborted { metered_tokens, partial, operation_id: self.owned_stop_id.unwrap() });
+            && let Some(partial) = self.verified_abort_partial
+            && let Some(operation_id) = self.owned_stop_id
+            && let Some(entry_id) = self.persisted_abort_entry {
+            return Err(TurnError::Aborted { metered_tokens, partial, operation_id, entry_id, provider_group_exited: self.verified_abort_provider_group_exited });
         }
         if self.retry_cancelled {
             return Err(TurnError::Other {
@@ -4298,6 +4305,23 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
             events.finish(true, None),
             Err(TurnError::Aborted { .. })
         ));
+    }
+
+    #[test]
+    fn group_exit_evidence_requires_the_verified_claude_marker() {
+        for (provider, message, safe) in [
+            ("claude-code-cli", "claude-code-pi: Request aborted after provider process group exited.", true),
+            ("claude-code-cli", "claude-code-pi: Request was aborted", false),
+            ("other", "claude-code-pi: Request aborted after provider process group exited.", false),
+        ] {
+            let mut events = PiEvents::default();
+            events.owned_stop_id = Some("op".into());
+            events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted"}]}));
+            events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"op","entryId":"entry","stopReason":"aborted"}));
+            events.record(&serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"op"}));
+            events.verify_owned_abort(&[serde_json::json!({"id":"entry","message":{"role":"assistant","provider":provider,"stopReason":"aborted","errorMessage":message,"content":[]}})]);
+            assert!(matches!(events.finish(false, None), Err(TurnError::Aborted { provider_group_exited, .. }) if provider_group_exited == safe));
+        }
     }
 
     #[test]

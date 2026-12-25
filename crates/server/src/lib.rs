@@ -81,7 +81,7 @@ use std::{
 pub use tiller_core::workspace_backup::MAX_BACKUP_BYTES;
 use tiller_core::{
     Chat, ChatBranch, DeliveryMode, IntegrationReference, Message, Project, ProjectReference,
-    ProjectRouting, Run, RunEnd, RunEvidence, RunFailure, RunPhase, RunStopIntent, RunToolActivity,
+    ProjectRouting, Run, RunEnd, RunEvidence, RunFailure, RunPhase, RunStopIntent, RunStopReceipt, RunToolActivity,
     VerificationPlan, Workbench, active, add_message, load, store,
 };
 use tiller_integrations::{Integrations, Tool};
@@ -199,7 +199,7 @@ struct RunJob {
 #[derive(Clone)]
 enum RunExecutionError {
     Other(String),
-    Aborted { generation: String, operation_id: String, transcript_id: String, partial: String, workspace: String },
+    Aborted { generation: String, operation_id: String, transcript_id: String, entry_id: String, provider_group_exited: bool, partial: String, workspace: String },
     StopUnknown { generation: String },
 }
 impl From<String> for RunExecutionError {
@@ -3612,6 +3612,9 @@ async fn reply_action(
         }
         ReplyAction::Retry { model: provider } => {
             operations::gate(&app)?;
+            if data.runs.iter().any(|run| run.chat_id == id && run.stop_intent.is_some()) {
+                return Err(error(StatusCode::CONFLICT, "The previous Stop outcome is unknown. Inspect the saved session before retrying this task."));
+            }
             let Some(message_index) = chat.retry_message.filter(|_| !chat.busy && !chat.archived)
             else {
                 return Err(error(
@@ -4425,7 +4428,7 @@ async fn finish_job(
     let mut jobs = app.jobs.lock().await;
     if !jobs.get(id).is_some_and(|job| job.generation == generation) { return; }
     let mut confirmed_abort = match &result {
-        Ok(Err(RunExecutionError::Aborted { generation: owner, operation_id, transcript_id, partial, workspace })) if owner == generation => Some((operation_id.clone(), transcript_id.clone(), partial.clone(), workspace.clone())),
+        Ok(Err(RunExecutionError::Aborted { generation: owner, operation_id, transcript_id, entry_id, provider_group_exited, partial, workspace })) if owner == generation => Some((operation_id.clone(), transcript_id.clone(), entry_id.clone(), *provider_group_exited, partial.clone(), workspace.clone())),
         _ => None,
     };
     let mut unknown_stop = confirmed_abort.is_none()
@@ -4434,7 +4437,7 @@ async fn finish_job(
         jobs.get_mut(id).unwrap().pending_terminal = true;
     }
     let mut data = app.data.lock().await;
-    if confirmed_abort.as_ref().is_some_and(|(operation, transcript, _, _)| !data.runs.iter().any(|run| run.id == id && run.stop_intent.as_ref().is_some_and(|intent| intent.generation == generation && intent.operation_id == *operation && intent.transcript_id == *transcript))) {
+    if confirmed_abort.as_ref().is_some_and(|(operation, transcript, _, _, _, _)| !data.runs.iter().any(|run| run.id == id && run.stop_intent.as_ref().is_some_and(|intent| intent.generation == generation && intent.operation_id == *operation && intent.transcript_id == *transcript))) {
         confirmed_abort = None;
         unknown_stop = true;
         jobs.get_mut(id).unwrap().pending_terminal = true;
@@ -4467,9 +4470,11 @@ async fn finish_job(
             Ok(Err(RunExecutionError::Aborted { .. })) if confirmed_abort.is_some() => {
                 run.status = "Cancelled".into();
                 run.stop_intent = None;
+                let (operation_id, transcript_id, entry_id, provider_group_exited, _, _) = confirmed_abort.as_ref().unwrap();
+                run.stop_receipts.push(RunStopReceipt { generation: generation.into(), operation_id: operation_id.clone(), transcript_id: transcript_id.clone(), entry_id: entry_id.clone(), provider_group_exited: *provider_group_exited });
                 run.evidence.finish(RunEnd::Cancelled, evidence_now());
                 run.checks = "Verification did not complete after Stop; inspect retained work.".into();
-                format!("Pi confirmed the request was stopped. {}", confirmed_abort.as_ref().unwrap().3)
+                format!("Pi confirmed the request was stopped. {}", confirmed_abort.as_ref().unwrap().5)
             }
             Ok(Err(problem)) => {
                 run.status = "Blocked".into();
@@ -4497,7 +4502,7 @@ async fn finish_job(
         run.events.push(text.clone());
         let chat_id = run.chat_id.clone();
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == chat_id) {
-            if let Some((_, _, partial, _)) = confirmed_abort.filter(|(_, _, text, _)| !text.trim().is_empty()) {
+            if let Some((_, _, _, _, partial, _)) = confirmed_abort.filter(|(_, _, _, _, text, _)| !text.trim().is_empty()) {
                 add_message(chat, "Pi", partial, Some(id.to_owned()));
             }
             add_message(chat, "Tiller", text, Some(id.to_owned()));
@@ -4894,7 +4899,7 @@ async fn execute(app: &Arc<App>, id: &str, generation: &str) -> Result<String, R
     };
     let turn = turn_with_instructions(app, id, generation, &dir, &prompt, access, true).await;
     let (answer, answering_model) = match turn {
-        Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, partial, .. }) => {
+        Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, entry_id, provider_group_exited, partial, .. }) => {
             let workspace = if native_workspace_edit {
                 let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
                 let after = (tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots))
@@ -4913,7 +4918,7 @@ async fn execute(app: &Arc<App>, id: &str, generation: &str) -> Result<String, R
             } else {
                 "Verification did not complete. Inspect any retained work before continuing.".into()
             };
-            return Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, partial, workspace });
+            return Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, entry_id, provider_group_exited, partial, workspace });
         }
         other => other?,
     };
@@ -5290,8 +5295,8 @@ Tiller switched providers after a usage limit. Continue from the existing Pi his
 
 fn run_turn_error(problem: TurnError, generation: &str, transcript: &str) -> RunExecutionError {
     match problem {
-        TurnError::Aborted { partial, operation_id, .. } => RunExecutionError::Aborted {
-            generation: generation.into(), operation_id, transcript_id: transcript.into(), partial, workspace: String::new(),
+        TurnError::Aborted { partial, operation_id, entry_id, provider_group_exited, .. } => RunExecutionError::Aborted {
+            generation: generation.into(), operation_id, transcript_id: transcript.into(), entry_id, provider_group_exited, partial, workspace: String::new(),
         },
         TurnError::StopUnknown { .. } => RunExecutionError::StopUnknown { generation: generation.into() },
         other => RunExecutionError::Other(other.to_string()),
@@ -10401,10 +10406,11 @@ mod solo_native_event_tests {
         assert_eq!(runner.app.data.lock().await.runs[0].status, "Running");
         assert!(runner.app.jobs.lock().await.contains_key("run"));
         finish_job(&runner.app, "run", "new", Ok(Err(RunExecutionError::Aborted {
-            generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), partial: "saved partial".into(), workspace: "Verification did not complete.".into(),
+            generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: true, partial: "saved partial".into(), workspace: "Verification did not complete.".into(),
         }))).await;
         let data = runner.app.data.lock().await;
         assert_eq!(data.runs[0].status, "Cancelled");
+        assert_eq!(data.runs[0].stop_receipts[0].entry_id, "entry");
         assert!(data.chats[0].messages.iter().any(|message| message.text == "saved partial"));
         drop(data);
         let stored = fs::read_to_string(runtime.path().join("state.json")).unwrap();
@@ -10427,7 +10433,7 @@ mod solo_native_event_tests {
             abort: active.abort_handle(), project: None, generation: "new".into(), stop_allowed: false, stop_in_flight: false, stop_response_seen: false, stop_known_unsent: false, pending_terminal: false,
         });
         finish_job(&runner.app, "run", "new", Ok(Err(RunExecutionError::Aborted {
-            generation: "old".into(), operation_id: "op".into(), transcript_id: "chat".into(), partial: "wrong partial".into(), workspace: String::new(),
+            generation: "old".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: false, partial: "wrong partial".into(), workspace: String::new(),
         }))).await;
         let data = runner.app.data.lock().await;
         assert_eq!(data.runs[0].status, "Blocked");
@@ -10450,7 +10456,7 @@ mod solo_native_event_tests {
             abort: active.abort_handle(), project: None, generation: "gen".into(), stop_allowed: false, stop_in_flight: false, stop_response_seen: true, stop_known_unsent: true, pending_terminal: false,
         });
         finish_job(&runner.app, "run", "gen", Ok(Err(RunExecutionError::Aborted {
-            generation: "gen".into(), operation_id: "op".into(), transcript_id: "other".into(), partial: "wrong transcript".into(), workspace: String::new(),
+            generation: "gen".into(), operation_id: "op".into(), transcript_id: "other".into(), entry_id: "entry".into(), provider_group_exited: false, partial: "wrong transcript".into(), workspace: String::new(),
         }))).await;
         let data = runner.app.data.lock().await;
         assert_eq!(data.runs[0].status, "Blocked");
@@ -10503,7 +10509,7 @@ mod solo_native_event_tests {
         let app = Arc::clone(&runner.app);
         let saving = tokio::spawn(async move {
             finish_job(&app, "run", "new", Ok(Err(RunExecutionError::Aborted {
-                generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), partial: "durable partial".into(), workspace: "Verification did not complete.".into(),
+                generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: true, partial: "durable partial".into(), workspace: "Verification did not complete.".into(),
             }))).await;
         });
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -10556,7 +10562,7 @@ mod solo_native_event_tests {
         let app = Arc::clone(&runner.app);
         let saving = tokio::spawn(async move {
             finish_job(&app, "run", "gen", Ok(Err(RunExecutionError::Aborted {
-                generation: "gen".into(), operation_id: "op".into(), transcript_id: session.id.clone(), partial: "partial retained".into(), workspace: "Verification did not complete.".into(),
+                generation: "gen".into(), operation_id: "op".into(), transcript_id: session.id.clone(), entry_id: "entry-a".into(), provider_group_exited: true, partial: "partial retained".into(), workspace: "Verification did not complete.".into(),
             }))).await;
         });
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -10599,6 +10605,29 @@ mod solo_native_event_tests {
         assert!(runner.app.data.lock().await.chats[0].busy);
         assert!(!active.is_finished());
         active.abort();
+    }
+
+    #[tokio::test]
+    async fn reply_retry_cannot_bypass_an_unknown_run_stop() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            let mut chat = new_chat("chat".into(), None);
+            add_message(&mut chat, "You", "original", None);
+            chat.retry_message = Some(0);
+            data.chats.push(chat);
+            data.runs.push(Run { id: "run".into(), chat_id: "chat".into(), status: "Blocked".into(),
+                stop_intent: Some(RunStopIntent { generation: "gen".into(), operation_id: "op".into(), transcript_id: "chat".into() }), ..Run::default() });
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let response = reply_action(State(Arc::clone(&runner.app)), Path("chat".into()), headers,
+            Json(ReplyAction::Retry { model: "Claude".into() })).await;
+        let (status, Json(body)) = response.unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body["error"].as_str().unwrap().contains("Stop outcome is unknown"));
+        assert!(!runner.app.data.lock().await.chats[0].busy);
     }
 
     #[tokio::test]

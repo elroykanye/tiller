@@ -727,6 +727,27 @@ function runCapture(
 // timeout also reach what a wrapper script or the CLI itself started.
 const turnGroups = new Set<ChildProcess>();
 
+class StopTerminationUnconfirmed extends Error {}
+
+function turnGroupAlive(child: ChildProcess): boolean {
+  if (process.platform === "win32" || !child.pid) return child.exitCode === null && child.signalCode === null;
+  try {
+    process.kill(-child.pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    return true;
+  }
+}
+
+async function waitForTurnGroupExit(child: ChildProcess): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (turnGroupAlive(child)) {
+    if (Date.now() >= deadline) throw new StopTerminationUnconfirmed("Claude's process group did not exit after Stop.");
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
 function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
   if (process.platform !== "win32" && child.pid) {
     try {
@@ -948,10 +969,12 @@ function streamClaudeCode(
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let live: LiveReply | undefined;
+    let abortedSafely = false;
+    let cleanupTurn = () => {};
 
     try {
       stream.push({ type: "start", partial: output });
-      if (options?.signal?.aborted) throw new Error("Request was aborted");
+      if (options?.signal?.aborted) { abortedSafely = true; throw new Error("Request was aborted"); }
 
       const prompt = buildPrompt(context);
       const images = contextImages(context);
@@ -966,22 +989,28 @@ function streamClaudeCode(
         detached,
       });
       if (detached && child.pid) trackTurn(child);
-      child.on("close", () => untrackTurn(child));
+      let stopping = false;
+      let processClosed = false;
+      let escalation: ReturnType<typeof setTimeout> | undefined;
+      let stopDeadline: ReturnType<typeof setTimeout> | undefined;
+      child.on("close", () => {
+        processClosed = true;
+        if (escalation) clearTimeout(escalation);
+        untrackTurn(child);
+      });
 
-      // Processes left in the group can hold the pipes open long after the
-      // killed child exits, so the turn ends now instead of on 'close'.
-      let endTurn = () => {};
+      // Keep Pi's aborted settlement pending until the CLI and its process group exit.
+      let stopUnconfirmed = (_error: Error) => {};
       const abort = () => {
+        if (stopping || processClosed) return;
+        stopping = true;
         signalTurn(child, "SIGTERM");
-        const escalate = setTimeout(() => {
-          signalTurn(child, "SIGKILL");
-          untrackTurn(child);
+        escalation = setTimeout(() => {
+          if (!processClosed && child.exitCode === null && child.signalCode === null) signalTurn(child, "SIGKILL");
         }, KILL_GRACE_MS);
-        escalate.unref();
-        child.on("close", () => clearTimeout(escalate));
+        stopDeadline = setTimeout(() => stopUnconfirmed(new StopTerminationUnconfirmed("Claude did not exit after Stop.")), KILL_GRACE_MS + 5_000);
         // What was shown stays as it is; nothing more is added after a stop.
         if (live) live.closed = true;
-        endTurn();
       };
       const timeout = requestTimeoutMs();
       timer = setTimeout(() => {
@@ -989,6 +1018,12 @@ function streamClaudeCode(
         abort();
       }, timeout);
       options?.signal?.addEventListener("abort", abort, { once: true });
+      cleanupTurn = () => {
+        if (escalation) clearTimeout(escalation);
+        if (stopDeadline) clearTimeout(stopDeadline);
+        options?.signal?.removeEventListener("abort", abort);
+        untrackTurn(child);
+      };
 
       // If claude exits before reading a large prompt, the write fails with
       // EPIPE; the exit code and stderr already report the real failure.
@@ -1009,13 +1044,18 @@ function streamClaudeCode(
       const { code, signal } = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
         child.on("error", (error) => reject(new CliSpawnError(error.message)));
         child.on("close", (code, signal) => resolve({ code, signal }));
-        endTurn = () => resolve({ code: null, signal: "SIGTERM" });
+        stopUnconfirmed = reject;
       });
+      // A closed leader does not prove that descendants in its group have gone.
+      await waitForTurnGroupExit(child);
       settled = true;
       if (timer) clearTimeout(timer);
       options?.signal?.removeEventListener("abort", abort);
 
-      if (options?.signal?.aborted) throw new Error("Request was aborted");
+      if (options?.signal?.aborted && stopping) {
+        abortedSafely = true;
+        throw new Error("Request aborted after provider process group exited.");
+      }
       if (timedOut) throw new Error(`claude -p timed out after ${timeout}ms`);
 
       const parsed = parseClaudeOutput(stdout);
@@ -1082,13 +1122,15 @@ function streamClaudeCode(
       if (timer && !settled) clearTimeout(timer);
       // A stopped or failed turn keeps the thinking and text already shown, ended where they stopped.
       live?.end();
-      output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+      output.stopReason = abortedSafely ? "aborted" : "error";
       const message = error instanceof Error ? error.message : String(error);
       // Install/PATH guidance only helps when the binary could not start; API,
       // auth, and model errors are shown as Claude Code reported them.
       output.errorMessage = error instanceof CliSpawnError ? setupGuidance(message) : `claude-code-pi: ${message}`;
       stream.push({ type: "error", reason: output.stopReason, error: output });
       stream.end();
+    } finally {
+      cleanupTurn();
     }
   })();
 
