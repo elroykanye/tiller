@@ -8,13 +8,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 root, evidence = map(lambda value: Path(value).resolve(), sys.argv[1:3])
 root.mkdir(parents=True, exist_ok=True)
 evidence.mkdir(parents=True, exist_ok=True)
-project = root / 'project'
-project.mkdir()
+project = Path(tempfile.mkdtemp(prefix='tui-', dir='/tmp'))
 fixture_log = evidence / 'fixture.jsonl'
 cli = root / 'fixture-claude'
 cli.write_text(r'''#!/usr/bin/env node
@@ -98,7 +98,11 @@ def click(x, y):
     run('xdotool', 'mousemove', str(x), str(y), 'click', '1')
 
 def type_text(text):
-    run('xdotool', 'type', '--clearmodifiers', '--delay', '2', '--', text)
+    run('xdotool', 'type', '--clearmodifiers', '--delay', '25', '--', text)
+
+def paste_text(text):
+    subprocess.run(['xclip', '-selection', 'clipboard'], input=text, text=True, check=True, stdout=subprocess.DEVNULL)
+    run('xdotool', 'key', '--clearmodifiers', 'ctrl+v')
 
 def launch():
     global app
@@ -131,7 +135,9 @@ try:
     click(478, 146)
     wait_screen('02-project-dialog', lambda text: 'project folder' in text)
     click(550, 360)
-    type_text(str(project))
+    paste_text(str(project))
+    time.sleep(1)
+    screenshot('02-project-entered')
     click(892, 558)
     wait_screen('03-project', lambda text: 'what do you want to do' in text)
     click(640, 264)
@@ -243,4 +249,5 @@ finally:
     native = root / 'runtime' / 'native-v1'
     for index, path in enumerate(native.rglob('*.jsonl') if native.exists() else []):
         shutil.copyfile(path, evidence / f'native-transcript-{index}.jsonl')
+    shutil.rmtree(project)
     log.close()
