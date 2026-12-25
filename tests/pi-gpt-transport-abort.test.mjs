@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { stream } from '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/api/openai-codex-responses.js';
+
+// A synthetic, unsigned fixture token; the fetch implementation below never performs network I/O.
+const payload = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-only' } })).toString('base64url');
+const token = `e30.${payload}.fixture`;
+const model = { id: 'fixture-model', api: 'openai-codex-responses', provider: 'openai-codex',
+  baseUrl: 'https://unused.invalid', reasoning: false, input: ['text'],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 4096, maxTokens: 128 };
+const context = { messages: [{ role: 'user', content: [{ type: 'text', text: 'fixture request' }], timestamp: 1 }] };
+
+test('GPT SSE abort cancels the local response reader', { timeout: 5000 }, async () => {
+  const controller = new AbortController();
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  let canceled = false;
+  let fetches = 0;
+  const fakeFetch = async () => {
+    fetches++;
+    return new Response(new ReadableStream({
+      pull() { markStarted(); },
+      cancel() { canceled = true; },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const output = stream(model, context, { apiKey: token, transport: 'sse', fetch: fakeFetch, signal: controller.signal });
+  await started;
+  controller.abort();
+  const result = await output.result();
+  assert.equal(fetches, 1);
+  assert.equal(result.stopReason, 'aborted');
+  assert.equal(canceled, true, 'the local reader must be cancelled');
+});
+
+test('GPT SSE completion remains complete when the signal is aborted later', { timeout: 5000 }, async () => {
+  const controller = new AbortController();
+  const event = { type: 'response.completed', response: { id: 'fixture', status: 'completed', output: [],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } };
+  const fakeFetch = async () => new Response(`data: ${JSON.stringify(event)}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  const output = stream(model, context, { apiKey: token, transport: 'sse', fetch: fakeFetch, signal: controller.signal });
+  const result = await output.result();
+  assert.equal(result.stopReason, 'stop');
+  controller.abort();
+  assert.equal(result.stopReason, 'stop');
+});

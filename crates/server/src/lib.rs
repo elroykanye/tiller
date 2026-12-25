@@ -4468,13 +4468,14 @@ async fn finish_job(
                 summary
             }
             Ok(Err(RunExecutionError::Aborted { .. })) if confirmed_abort.is_some() => {
-                run.status = "Cancelled".into();
-                run.stop_intent = None;
+                // Pi's saved aborted reply does not prove that all provider
+                // descendants have stopped. Keep the intent until that is known.
+                run.status = "Blocked".into();
                 let (operation_id, transcript_id, entry_id, provider_group_exited, _, _) = confirmed_abort.as_ref().unwrap();
                 run.stop_receipts.push(RunStopReceipt { generation: generation.into(), operation_id: operation_id.clone(), transcript_id: transcript_id.clone(), entry_id: entry_id.clone(), provider_group_exited: *provider_group_exited });
-                run.evidence.finish(RunEnd::Cancelled, evidence_now());
+                run.evidence.interrupt();
                 run.checks = "Verification did not complete after Stop; inspect retained work.".into();
-                format!("Pi confirmed the request was stopped. {}", confirmed_abort.as_ref().unwrap().5)
+                format!("Pi saved an interrupted reply, but Tiller cannot confirm that all provider processes stopped. Retry is unavailable until this is resolved. {}", confirmed_abort.as_ref().unwrap().5)
             }
             Ok(Err(problem)) => {
                 run.status = "Blocked".into();
@@ -10409,14 +10410,22 @@ mod solo_native_event_tests {
             generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: true, partial: "saved partial".into(), workspace: "Verification did not complete.".into(),
         }))).await;
         let data = runner.app.data.lock().await;
-        assert_eq!(data.runs[0].status, "Cancelled");
+        assert_eq!(data.runs[0].status, "Blocked");
+        assert!(data.runs[0].stop_intent.is_some());
         assert_eq!(data.runs[0].stop_receipts[0].entry_id, "entry");
         assert!(data.chats[0].messages.iter().any(|message| message.text == "saved partial"));
+        assert!(data.chats[0].messages.iter().any(|message| message.text.contains("cannot confirm")));
         drop(data);
         let stored = fs::read_to_string(runtime.path().join("state.json")).unwrap();
         assert!(stored.contains("saved partial"));
-        assert!(stored.contains("Cancelled"));
+        assert!(stored.contains("Blocked"));
         active.abort();
+        drop(runner);
+        let reopened = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let data = reopened.app.data.lock().await;
+        assert_eq!(data.runs[0].status, "Blocked");
+        assert!(data.runs[0].stop_intent.is_some());
+        assert!(data.chats[0].messages.iter().any(|message| message.text == "saved partial"));
     }
 
     #[tokio::test]
@@ -10524,7 +10533,7 @@ mod solo_native_event_tests {
         tokio::time::timeout(std::time::Duration::from_secs(6), saving).await.unwrap().unwrap();
         assert!(!runner.app.jobs.lock().await.contains_key("run"));
         let stored = fs::read_to_string(&state).unwrap();
-        assert!(stored.contains("durable partial") && stored.contains("Cancelled"));
+        assert!(stored.contains("durable partial") && stored.contains("Blocked"));
         active.abort();
     }
 

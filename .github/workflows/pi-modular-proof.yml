@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   modular-fixtures:
-    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]') && !contains(github.event.head_commit.message, '[pidns-proof]')"
+    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]') && !contains(github.event.head_commit.message, '[pidns-proof]') && !contains(github.event.head_commit.message, '[gpt-checkpoint]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -34,7 +34,7 @@ jobs:
           unset DISPLAY WAYLAND_DISPLAY
           node --test tests/claude-stream.test.mjs tests/pi-native-mail.test.mjs tests/pi-lazy-abort.test.mjs
   rust-checkpoint:
-    if: "contains(github.event.head_commit.message, '[rust-checkpoint]') || contains(github.event.head_commit.message, '[retry-checkpoint]')"
+    if: "contains(github.event.head_commit.message, '[rust-checkpoint]') || contains(github.event.head_commit.message, '[retry-checkpoint]') || contains(github.event.head_commit.message, '[gpt-checkpoint]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -120,3 +120,25 @@ jobs:
           echo "TILLER_PROOF_BWRAP=$RUNNER_TEMP/pidns-bwrap/extracted/usr/bin/bwrap" >> "$GITHUB_ENV"
       - name: Probe existing unprivileged PID namespace support
         run: python3 tests/provider-pidns-feasibility.py
+  gpt-transport:
+    if: "contains(github.event.head_commit.message, '[gpt-checkpoint]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: crates/desktop/pi/package-lock.json
+      - name: Prepare pinned Pi dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix crates/desktop/pi
+      - name: Check GPT SSE cancellation with a local transport fixture
+        run: |
+          export HOME="$(mktemp -d "$RUNNER_TEMP/pi-gpt-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
+          unset DISPLAY WAYLAND_DISPLAY
+          set -o pipefail
+          node --test --test-reporter=tap tests/pi-gpt-transport-abort.test.mjs | tee "$RUNNER_TEMP/gpt-test.log"
+          grep -Eq '^# pass 2$' "$RUNNER_TEMP/gpt-test.log"
