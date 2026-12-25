@@ -41,6 +41,15 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
+      - name: Compile both scoped test crates
+        run: |
+          provider_status=0
+          server_status=0
+          cargo test --locked -p tiller-providers --lib --no-run || provider_status=$?
+          cargo test --locked -p tiller-server --lib --no-run || server_status=$?
+          echo "provider compile exit: $provider_status"
+          echo "server compile exit: $server_status"
+          test "$provider_status" -eq 0 && test "$server_status" -eq 0
       - name: Compile and run scoped provider regressions
         run: |
           set -o pipefail
