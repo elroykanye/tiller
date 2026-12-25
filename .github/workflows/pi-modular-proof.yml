@@ -160,4 +160,4 @@ jobs:
           unset DISPLAY WAYLAND_DISPLAY
           set -o pipefail
           node --test --test-reporter=tap tests/pi-gpt-transport-abort.test.mjs | tee "$RUNNER_TEMP/gpt-race.log"
-          grep -Eq '^# pass 9$' "$RUNNER_TEMP/gpt-race.log"
+          grep -Eq '^# pass 11$' "$RUNNER_TEMP/gpt-race.log"

@@ -93,3 +93,43 @@ test('GPT callback failure after terminal remains an error when Stop races', { t
   assert.equal(result.stopReason, 'error');
   assert.match(result.errorMessage, /fixture callback failed/);
 });
+
+test('GPT WebSocket terminal completion wins over a later Stop', { timeout: 5000 }, async () => {
+  const saved = globalThis.WebSocket;
+  const controller = new AbortController();
+  let closed = false;
+  class FixtureSocket extends EventTarget {
+    constructor() { super(); this.readyState = 0; queueMicrotask(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); }); }
+    send() {
+      const terminal = { type: 'response.completed', response: { status: 'completed', output: [] } };
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(terminal) })));
+    }
+    close() { closed = true; this.readyState = 3; }
+  }
+  globalThis.WebSocket = FixtureSocket;
+  try {
+    const result = await stream(model, context, {
+      apiKey: token, transport: 'websocket', signal: controller.signal,
+      fetch: async () => { throw new Error('unexpected SSE fallback'); },
+      onProviderStreamEvent() { controller.abort(); },
+    }).result();
+    assert.equal(result.stopReason, 'stop');
+    assert.equal(closed, true, 'the fixture socket must be closed');
+  } finally { globalThis.WebSocket = saved; }
+});
+
+test('GPT WebSocket Stop before a terminal frame remains aborted', { timeout: 5000 }, async () => {
+  const saved = globalThis.WebSocket;
+  const controller = new AbortController();
+  class FixtureSocket extends EventTarget {
+    constructor() { super(); this.readyState = 0; queueMicrotask(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); }); }
+    send() { queueMicrotask(() => controller.abort()); }
+    close() { this.readyState = 3; }
+  }
+  globalThis.WebSocket = FixtureSocket;
+  try {
+    const result = await stream(model, context, { apiKey: token, transport: 'websocket', signal: controller.signal,
+      fetch: async () => { throw new Error('unexpected SSE fallback'); } }).result();
+    assert.equal(result.stopReason, 'aborted');
+  } finally { globalThis.WebSocket = saved; }
+});
