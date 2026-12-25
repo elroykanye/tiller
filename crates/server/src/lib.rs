@@ -1898,10 +1898,12 @@ async fn project_run_conversation(
     } else {
         Vec::new()
     };
+    // A later run event (for example a failed verification retry) supersedes any earlier chat recovery.
     let recovery_entry = chat
         .messages
         .iter()
         .rev()
+        .take_while(|message| message.run_id.as_deref() != Some(run.id.as_str()))
         .find(|message| message.recovery_of_run.as_deref() == Some(run.id.as_str()))
         .and_then(|message| message.native_entry.as_deref());
     let mut response = json!({
@@ -10009,6 +10011,31 @@ mod solo_native_event_tests {
         let mut saved = tiller_core::load(&runtime.path().join("state.json")).unwrap();
         add_message(&mut saved.chats[0], "You", "newer unbound retry", None);
         saved.chats[0].messages.last_mut().unwrap().recovery_of_run = Some("run".into());
+        store(&runtime.path().join("state.json"), &saved).unwrap();
+        let runner =
+            Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi())).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(value) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "run".into())),
+            headers,
+        )
+        .await
+        .unwrap();
+        assert!(value["recoveryEntry"].is_null(), "{value}");
+        drop(runner);
+        let mut saved = tiller_core::load(&runtime.path().join("state.json")).unwrap();
+        add_message(&mut saved.chats[0], "You", "another retry", None);
+        let retry = saved.chats[0].messages.last_mut().unwrap();
+        retry.recovery_of_run = Some("run".into());
+        retry.native_entry = Some("u2".into());
+        add_message(
+            &mut saved.chats[0],
+            "Tiller",
+            "Verification failed again",
+            Some("run".into()),
+        );
         store(&runtime.path().join("state.json"), &saved).unwrap();
         let runner =
             Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi())).unwrap();
