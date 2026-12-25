@@ -79,3 +79,17 @@ for (const [name, terminal, expected] of [
     assert.equal(result.stopReason, expected);
   });
 }
+
+test('GPT callback failure after terminal remains an error when Stop races', { timeout: 5000 }, async () => {
+  const controller = new AbortController();
+  const terminal = { type: 'response.completed', response: { status: 'completed', output: [] } };
+  const fetch = async () => new Response(`data: ${JSON.stringify(terminal)}\n\n`, {
+    status: 200, headers: { 'content-type': 'text/event-stream' },
+  });
+  const result = await stream(model, context, {
+    apiKey: token, transport: 'sse', fetch, signal: controller.signal,
+    onProviderStreamEvent() { controller.abort(); throw new Error('fixture callback failed'); },
+  }).result();
+  assert.equal(result.stopReason, 'error');
+  assert.match(result.errorMessage, /fixture callback failed/);
+});
