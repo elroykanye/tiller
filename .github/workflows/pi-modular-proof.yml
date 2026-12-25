@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   modular-fixtures:
+    if: "!contains(github.event.head_commit.message, '[bundled-proof]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

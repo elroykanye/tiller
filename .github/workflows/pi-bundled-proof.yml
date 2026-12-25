@@ -1,0 +1,55 @@
+name: Pi bundled archive proof
+
+on:
+  push:
+    branches: [fix/solo-recovery-status]
+
+permissions:
+  contents: read
+
+jobs:
+  bundled-fixtures:
+    if: "contains(github.event.head_commit.message, '[bundled-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      NEXT_TELEMETRY_DISABLED: 1
+      TILLER_BUILD_ID: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            crates/desktop/pi/package-lock.json
+      - name: Install desktop build and smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils desktop-file-utils dpkg-dev libgtk-3-dev libwebkit2gtk-4.1-dev bubblewrap xvfb xauth x11-utils dbus-x11
+      - name: Install frontend dependencies and build the staged desktop
+        run: |
+          npm ci --prefix web
+          cargo build --locked --release -p tiller-desktop
+      - name: Exercise the actual embedded bundled Pi
+        run: |
+          mkdir -p "$RUNNER_TEMP/pi-archive"
+          target/release/tiller --print-pi-archive > "$RUNNER_TEMP/pi-archive.tar.gz"
+          sha256sum "$RUNNER_TEMP/pi-archive.tar.gz" target/release/tiller
+          tar -xzf "$RUNNER_TEMP/pi-archive.tar.gz" -C "$RUNNER_TEMP/pi-archive"
+          test ! -e crates/desktop/pi/node_modules
+          ln -s "$RUNNER_TEMP/pi-archive/node_modules" crates/desktop/pi/node_modules
+          export HOME="$(mktemp -d "$RUNNER_TEMP/pi-bundled-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
+          unset DISPLAY WAYLAND_DISPLAY
+          TILLER_PROOF_BUNDLED=1 node --test tests/claude-stream.test.mjs
+      - name: Build and smoke-check an isolated Debian package
+        run: |
+          scripts/package-deb target/release/tiller "$RUNNER_TEMP/tiller-deb"
+          packages=("$RUNNER_TEMP"/tiller-deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          sha256sum "${packages[0]}"
+          xvfb-run -a dbus-run-session -- env TILLER_DEB_SMOKE=1 GSETTINGS_BACKEND=memory LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 scripts/check-deb "${packages[0]}"

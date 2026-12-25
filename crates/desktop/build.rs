@@ -1,6 +1,7 @@
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -37,7 +38,7 @@ fn bundle_pi() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("pi");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
     let mut hash = DefaultHasher::new();
-    "pi-runtime-tar-v1".hash(&mut hash);
+    "pi-runtime-tar-v2".hash(&mut hash);
     // Tiller's streaming copy of claude-code-pi (pi/claude-code-pi) is installed as a link from node_modules, so its
     // files are part of the bundle's identity and are archived next to node_modules.
     for name in [
@@ -46,6 +47,10 @@ fn bundle_pi() {
         "claude-code-pi/package.json",
         "claude-code-pi/README.md",
         "claude-code-pi/src/index.ts",
+        "patches/pi-turn-owner-1.4.0-modular.patch",
+        "patches/pi-turn-owner-1.4.0-modular.manifest.json",
+        "patches/apply-modular-staged.mjs",
+        "patches/apply-bundle-candidate.mjs",
     ] {
         let file = root.join(name);
         println!("cargo:rerun-if-changed={}", file.display());
@@ -66,19 +71,60 @@ fn bundle_pi() {
     if archive.is_file() {
         return;
     }
+    // npm and both patchers work only in a private disposable tree, never the source checkout or an installed profile.
+    let stage = out.join(format!("pi-stage-{id}-{}", std::process::id()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&stage)
+        .expect("create private Pi staging tree");
+    struct Staging(PathBuf);
+    impl Drop for Staging {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _staging = Staging(stage.clone());
+    fs::create_dir_all(stage.join("claude-code-pi/src")).expect("create Pi bridge staging directory");
+    for name in [
+        "package.json",
+        "package-lock.json",
+        "claude-code-pi/package.json",
+        "claude-code-pi/README.md",
+        "claude-code-pi/src/index.ts",
+    ] {
+        fs::copy(root.join(name), stage.join(name)).expect("copy pinned Pi staging input");
+    }
     let status = Command::new("npm")
         .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
-        .current_dir(&root)
+        .current_dir(&stage)
         .status()
         .expect("npm is required to build the Pi bundle");
     assert!(
         status.success(),
         "Could not install pinned Pi build dependencies."
     );
-    let stage = archive.with_extension("tmp");
+    for name in ["apply-modular-staged.mjs", "apply-bundle-candidate.mjs"] {
+        let status = Command::new("node")
+            .arg(root.join("patches").join(name))
+            .arg(&stage)
+            .status()
+            .expect("node is required to apply the pinned Pi patch");
+        assert!(
+            status.success(),
+            "Could not verify and apply the pinned Pi patch: {name}"
+        );
+    }
+    let staged_archive = archive.with_extension("tmp");
+    struct StagedArchive(PathBuf);
+    impl Drop for StagedArchive {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _staged_archive = StagedArchive(staged_archive.clone());
     let status = Command::new("tar")
         .arg("-C")
-        .arg(root)
+        .arg(&stage)
         .args([
             "--sort=name",
             "--mtime=@0",
@@ -89,11 +135,11 @@ fn bundle_pi() {
             "--use-compress-program=gzip -n -1",
             "-cf",
         ])
-        .arg(&stage)
+        .arg(&staged_archive)
         .arg("node_modules")
         .arg("claude-code-pi")
         .status()
         .expect("tar and gzip are required to package Pi");
     assert!(status.success(), "Could not archive the Pi runtime.");
-    fs::rename(stage, archive).expect("publish Pi bundle");
+    fs::rename(staged_archive, archive).expect("publish Pi bundle");
 }

@@ -30,6 +30,16 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev bubblewrap poppler-utils xvfb xauth dbus-x11 gnome-keyring
       - name: Install frontend dependencies
         run: npm ci --prefix web
+      - name: Build the desktop and expose its exact Pi archive to tests
+        run: |
+          cargo build --locked -p tiller-desktop
+          shopt -s nullglob
+          archives=(target/debug/build/tiller-desktop-*/out/pi-*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          mkdir -p "$RUNNER_TEMP/tiller-pi-archive"
+          tar -xzf "${archives[0]}" -C "$RUNNER_TEMP/tiller-pi-archive"
+          test ! -e crates/desktop/pi/node_modules
+          ln -s "$RUNNER_TEMP/tiller-pi-archive/node_modules" crates/desktop/pi/node_modules
       - name: Check formatting and types
         run: |
           cargo fmt --all --check
@@ -52,6 +62,7 @@ jobs:
         run: |
           cargo test --locked --workspace
           node --test tests/*.test.mjs
+          TILLER_PROOF_BUNDLED=1 node --test tests/claude-stream.test.mjs
       - name: Exercise browser OAuth with a real Linux keyring
         run: scripts/check-integration-keyring
       - name: Verify the connector sandbox on the hosted runner

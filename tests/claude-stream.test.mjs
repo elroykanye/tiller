@@ -13,7 +13,9 @@ import test from 'node:test';
 // process exited, so a Claude turn showed nothing until the whole reply was done. These tests drive the bundled Pi in rpc
 // mode on the bundled bridge, with Tiller's claude-child.sh running a stand-in for Claude Code that writes its reply a
 // piece at a time, as `claude -p --include-partial-messages` does.
-const cli = fileURLToPath(new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js', import.meta.url));
+const cli = fileURLToPath(new URL(process.env.TILLER_PROOF_BUNDLED === '1'
+  ? '../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
+  : '../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js', import.meta.url));
 const bridge = fileURLToPath(new URL('../crates/desktop/pi/node_modules/claude-code-pi/src/index.ts', import.meta.url));
 const warm = fileURLToPath(new URL('../crates/providers/assets/claude-warm.mjs', import.meta.url));
 const childSh = fileURLToPath(new URL('../crates/providers/assets/claude-child.sh', import.meta.url));
@@ -307,10 +309,10 @@ test('stop during startup preserves the operation identity through aborted settl
   } finally { await p.close(); }
 });
 
-for (const via of ['follow-up', 'extension-custom-message']) {
+for (const via of ['follow-up', 'extension-accepted-message']) {
   test(`an old operation cannot stop newer work admitted by ${via}`, async () => {
-    const mailExtension = `export default function(pi) { pi.registerCommand('fixture-mail', { description: 'fixture', handler: async () => { pi.sendMessage({customType:'fixture-mail',content:'This is turn number 3.',display:true}, {triggerTurn:true,deliverAs:'followUp'}); } }); }`;
-    const p = await pi([bridge], via === 'extension-custom-message' ? mailExtension : undefined);
+    const mailExtension = `export default function(pi) { pi.registerCommand('fixture-mail', { description: 'fixture', handler: async () => { await pi.sendMessageAccepted({customType:'fixture-mail',content:'This is turn number 3.',display:true}, {triggerTurn:true,deliverAs:'followUp'}); } }); }`;
+    const p = await pi([bridge], via === 'extension-accepted-message' ? mailExtension : undefined);
     try {
       p.send({ type: 'prompt', id: 'first', message: 'Answer turn number 2 slowly. hold-first' });
       await p.until(() => streamed(p.events, 'text_delta').startsWith('One. Two.'), 'first reply');
@@ -320,7 +322,7 @@ for (const via of ['follow-up', 'extension-custom-message']) {
       await p.until(() => response(p.events, 'second'), 'the second instruction response');
       assert.equal(response(p.events, 'second').success, true);
       assert.equal(response(p.events, 'second').data?.disposition, via === 'follow-up' ? 'queued' : 'handled');
-      if (via === 'extension-custom-message') await p.until(() => p.events.some(e => e.type === 'operation_queued' && e.source === 'custom'), 'the custom message to be admitted');
+      if (via === 'extension-accepted-message') await p.until(() => p.events.some(e => e.type === 'operation_queued' && e.source === 'custom'), 'the custom message to be admitted');
       assert.equal(p.events.filter(e => e.type === 'agent_end').length, 0, 'the first provider is still held');
       p.send({ type: 'abort_if_current', id: 'queued-stop', expectedOperationId: first.operationId });
       await p.until(() => response(p.events, 'queued-stop'), 'the stop after queued admission');
