@@ -112,6 +112,9 @@ describe('solo run routes (audit #6)', () => {
     await client.cancelRun!('r1');
     expect(calls[2][0]).toBe('/api/runs/r1');
     expect(JSON.parse(String(calls[2][1]?.body))).toEqual({ action: 'cancel' });
+    await client.cancelRun!('r2', true);
+    expect(calls[3][0]).toBe('/api/runs/r2');
+    expect(JSON.parse(String(calls[3][1]?.body))).toEqual({ action: 'cancel', guarded_solo_stop: true });
   });
 });
 
