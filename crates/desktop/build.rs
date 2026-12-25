@@ -51,6 +51,7 @@ fn bundle_pi() {
         "patches/pi-turn-owner-1.4.0-modular.manifest.json",
         "patches/apply-modular-staged.mjs",
         "patches/apply-bundle-candidate.mjs",
+        "patches/apply-gpt-ordering-staged.mjs",
     ] {
         let file = root.join(name);
         println!("cargo:rerun-if-changed={}", file.display());
@@ -103,7 +104,7 @@ fn bundle_pi() {
         status.success(),
         "Could not install pinned Pi build dependencies."
     );
-    for name in ["apply-modular-staged.mjs", "apply-bundle-candidate.mjs"] {
+    for name in ["apply-modular-staged.mjs", "apply-bundle-candidate.mjs", "apply-gpt-ordering-staged.mjs"] {
         let status = Command::new("node")
             .arg(root.join("patches").join(name))
             .arg(&stage)

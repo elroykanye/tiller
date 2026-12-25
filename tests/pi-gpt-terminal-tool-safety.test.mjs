@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { stream } from '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/api/openai-codex-responses.js';
+const { stream } = await import(process.env.TILLER_TEST_GPT_BUNDLED === '1'
+  ? '../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/openai-codex-responses-JQR3IK2C.js'
+  : '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/api/openai-codex-responses.js');
 import { runAgentLoop } from '../crates/desktop/pi/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js';
 
 for (const [toolExecution, abortPoint] of [['parallel', 'terminal'], ['sequential', 'terminal'], ['parallel', 'preparation'], ['parallel', 'none'], ['sequential', 'none']]) test(`GPT terminal tool call: ${toolExecution}, Stop ${abortPoint}`, { timeout: 5000 }, async () => {

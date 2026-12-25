@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   modular-fixtures:
-    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]') && !contains(github.event.head_commit.message, '[pidns-proof]') && !contains(github.event.head_commit.message, '[gpt-checkpoint]') && !contains(github.event.head_commit.message, '[gpt-race]') && !contains(github.event.head_commit.message, '[gpt-candidate]')"
+    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]') && !contains(github.event.head_commit.message, '[pidns-proof]') && !contains(github.event.head_commit.message, '[gpt-checkpoint]') && !contains(github.event.head_commit.message, '[gpt-race]') && !contains(github.event.head_commit.message, '[gpt-candidate]') && !contains(github.event.head_commit.message, '[gpt-combined]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -120,6 +120,36 @@ jobs:
           echo "TILLER_PROOF_BWRAP=$RUNNER_TEMP/pidns-bwrap/extracted/usr/bin/bwrap" >> "$GITHUB_ENV"
       - name: Probe existing unprivileged PID namespace support
         run: python3 tests/provider-pidns-feasibility.py
+  gpt-combined:
+    if: "contains(github.event.head_commit.message, '[gpt-combined]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install and compose pinned Pi in a private stage
+        run: |
+          stage="$(mktemp -d "$RUNNER_TEMP/tiller-pi-stage.XXXXXX")"
+          cp crates/desktop/pi/package{,-lock}.json "$stage/"
+          mkdir -p "$stage/claude-code-pi/src"
+          cp crates/desktop/pi/claude-code-pi/package.json crates/desktop/pi/claude-code-pi/README.md "$stage/claude-code-pi/"
+          cp crates/desktop/pi/claude-code-pi/src/index.ts "$stage/claude-code-pi/src/"
+          npm ci --ignore-scripts --no-audit --no-fund --prefix "$stage"
+          node crates/desktop/pi/patches/apply-modular-staged.mjs "$stage"
+          node crates/desktop/pi/patches/apply-bundle-candidate.mjs "$stage"
+          node crates/desktop/pi/patches/apply-gpt-ordering-staged.mjs "$stage"
+          ln -s "$stage/node_modules" crates/desktop/pi/node_modules
+      - name: Exercise modular and bundled GPT adapters
+        run: |
+          export HOME="$(mktemp -d "$RUNNER_TEMP/pi-gpt-combined-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
+          unset DISPLAY WAYLAND_DISPLAY
+          node --test tests/pi-gpt-transport-abort.test.mjs tests/pi-gpt-terminal-tool-safety.test.mjs
+          TILLER_TEST_GPT_BUNDLED=1 node --test tests/pi-gpt-transport-abort.test.mjs tests/pi-gpt-terminal-tool-safety.test.mjs
+          node --test tests/pi-gpt-bundled-agent.test.mjs
   gpt-transport:
     if: "contains(github.event.head_commit.message, '[gpt-checkpoint]') || contains(github.event.head_commit.message, '[gpt-race]') || contains(github.event.head_commit.message, '[gpt-candidate]')"
     runs-on: ubuntu-24.04
