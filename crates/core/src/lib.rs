@@ -124,6 +124,8 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_of_run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_run_event_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_permissions: Option<TurnPermissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_for_exchange: Option<String>,
@@ -524,6 +526,7 @@ pub fn add_message(
         native_entry: None,
         native_text_bytes: None,
         recovery_of_run: None,
+        recovery_run_event_count: None,
         turn_permissions: None,
         idle_for_exchange: None,
         assignment_status: None,

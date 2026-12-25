@@ -1905,6 +1905,7 @@ async fn project_run_conversation(
         .rev()
         .take_while(|message| message.run_id.as_deref() != Some(run.id.as_str()))
         .find(|message| message.recovery_of_run.as_deref() == Some(run.id.as_str()))
+        .filter(|message| message.recovery_run_event_count == Some(run.events.len()))
         .and_then(|message| message.native_entry.as_deref());
     let mut response = json!({
         "recoveryEntry": recovery_entry,
@@ -2955,7 +2956,7 @@ async fn deliver_message(
                 )
             })?;
         (existing_request.is_none() && !internal_event && task.is_none() && run.status == "Blocked")
-            .then(|| run.id.clone())
+            .then(|| (run.id.clone(), run.events.len()))
     } else {
         None
     };
@@ -2971,7 +2972,8 @@ async fn deliver_message(
             .clone_from(&saved_reference_context);
         message.request_id = input.request_id;
         if existing_request.is_none() {
-            message.recovery_of_run = recovery_run;
+            message.recovery_of_run = recovery_run.as_ref().map(|(id, _)| id.clone());
+            message.recovery_run_event_count = recovery_run.map(|(_, count)| count);
         }
         if input.auto && !internal_event && native.get(&id).is_ok() {
             message.turn_permissions = Some(tiller_core::TurnPermissions {
@@ -9958,6 +9960,7 @@ mod solo_native_event_tests {
         add_message(&mut chat, "You", "retry", None);
         chat.messages[0].native_entry = Some("u2".into());
         chat.messages[0].recovery_of_run = Some("run".into());
+        chat.messages[0].recovery_run_event_count = Some(0);
         let project_record: Project = serde_json::from_value(
             json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
         )
@@ -10029,6 +10032,7 @@ mod solo_native_event_tests {
         add_message(&mut saved.chats[0], "You", "another retry", None);
         let retry = saved.chats[0].messages.last_mut().unwrap();
         retry.recovery_of_run = Some("run".into());
+        retry.recovery_run_event_count = Some(0);
         retry.native_entry = Some("u2".into());
         add_message(
             &mut saved.chats[0],
@@ -10036,6 +10040,26 @@ mod solo_native_event_tests {
             "Verification failed again",
             Some("run".into()),
         );
+        store(&runtime.path().join("state.json"), &saved).unwrap();
+        let runner =
+            Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi())).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(value) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "run".into())),
+            headers,
+        )
+        .await
+        .unwrap();
+        assert!(value["recoveryEntry"].is_null(), "{value}");
+        drop(runner);
+        let mut saved = tiller_core::load(&runtime.path().join("state.json")).unwrap();
+        // Apply failures can record only a run event, with no linked chat announcement.
+        saved.chats[0]
+            .messages
+            .retain(|message| message.text != "Verification failed again");
+        saved.runs[0].events.push("Apply failed again".into());
         store(&runtime.path().join("state.json"), &saved).unwrap();
         let runner =
             Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi())).unwrap();

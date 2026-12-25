@@ -553,7 +553,7 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(c.cancelRun).not.toHaveBeenCalled();
   });
 
-  it.each(['Queued', 'Blocked', 'Paused', 'Ready to apply', 'Cancelled'])('stops a follow-up writer when the original solo run is %s', async (status) => {
+  it.each(['Queued', 'Checking', 'Delivering', 'Blocked', 'Paused', 'Ready to apply', 'Cancelled'])('stops a follow-up writer when the original solo run is %s', async (status) => {
     const c = soloFake();
     c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
       ...reads[run], status, chatBusy: true, nativeSession: { projectId: 'pi-workbench', sessionId: 'solo-native' },
