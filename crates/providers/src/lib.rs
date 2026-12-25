@@ -3447,7 +3447,7 @@ fn parse_pi_response(output: &[u8], success: bool) -> Result<Response, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextUsage, PiEvents, ToolEvent, assistant_delta, parse_pi_response, saved_tool_activity,
+        ContextUsage, PiEvents, ToolEvent, TurnError, assistant_delta, parse_pi_response, saved_tool_activity,
     };
     use std::path::Path;
 
