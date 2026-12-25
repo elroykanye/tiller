@@ -674,7 +674,7 @@ pub(super) async fn compact(
     jobs.insert(
         id,
         ChatJob {
-            turn_id: Uuid::new_v4().to_string(),
+            turn_id: uuid::Uuid::new_v4().to_string(),
             handle: task.abort_handle(),
             preview,
             interrupted_preview: None,
