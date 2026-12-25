@@ -22,7 +22,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 // The stand-in: logs its start and when it finished writing, then answers in pieces. With --include-partial-messages it
 // writes stream_event deltas as Claude Code does (thinking, then text); without it, only the final events, as claude -p
 // does. "use a tool" answers once with a tool marker split across pieces; "slowly" spreads the text over 6 s.
-const fake = (log, state) => `#!/usr/bin/env node
+const fake = (log, state, barrier) => `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const partial = args.includes('--include-partial-messages');
@@ -70,7 +70,13 @@ setTimeout(() => {
       delta(0, { type: 'signature_delta', signature: 'sig-fixture' });
       out({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
       out({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } });
-      for (const piece of pieces) { delta(1, { type: 'text_delta', text: piece }); await pause(slow ? 500 : 200); }
+      for (let i = 0; i < pieces.length; i++) {
+        delta(1, { type: 'text_delta', text: pieces[i] });
+        if (slow && i === 1 && prompt.includes('hold-first')) {
+          while (!fs.existsSync(${JSON.stringify(barrier)})) await pause(25);
+        }
+        await pause(slow ? 500 : 200);
+      }
       out({ type: 'stream_event', event: { type: 'content_block_stop', index: 1 } });
       out({ type: 'stream_event', event: { type: 'message_stop' } });
     } else {
@@ -85,11 +91,17 @@ setTimeout(() => {
 }, 400);
 `;
 
-async function pi(extensions) {
+async function pi(extensions, fixtureExtension) {
   const tmp = await mkdtemp(join(tmpdir(), 'tiller-claude-stream-'));
+  const barrier = join(tmp, 'release-first');
+  if (fixtureExtension) {
+    const fixturePath = join(tmp, 'conditional-abort-fixture.mjs');
+    await writeFile(fixturePath, fixtureExtension.replaceAll('@BARRIER@', JSON.stringify(barrier)));
+    extensions = [...extensions, fixturePath];
+  }
   const log = join(tmp, 'claude.log');
   const bin = join(tmp, 'claude');
-  await writeFile(bin, fake(log, join(tmp, 'tool-used')));
+  await writeFile(bin, fake(log, join(tmp, 'tool-used'), barrier));
   await chmod(bin, 0o700);
   const sessions = join(tmp, 'sessions');
   await writeFile(join(tmp, 'AGENTS.md'), 'fixture-project-rule\n');
@@ -126,7 +138,8 @@ async function pi(extensions) {
     return rows.filter(row => row.type === 'message' && row.message?.role === 'assistant').map(row => row.message);
   };
   const close = async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await rm(tmp, { recursive: true, force: true }); };
-  return { send, until, turn, calls, saved, close, events };
+  const releaseFirst = () => writeFile(barrier, 'release');
+  return { send, until, turn, calls, saved, close, events, releaseFirst };
 }
 
 /** The assistant updates of one turn's events, as [kind, delta] in arrival order. */
@@ -204,6 +217,7 @@ test('stopping mid-reply keeps the text shown so far, and the next turn answers'
   const p = await pi([warm, bridge]);
   try {
     await p.turn('This is turn number 1.');
+    await p.until(() => p.events.some(e => e.type === 'agent_settled'), 'the completed turn to settle');
     await wait(1200);
     const from = p.events.length;
     const before = p.events.filter(e => e.type === 'agent_end').length;
@@ -211,15 +225,162 @@ test('stopping mid-reply keeps the text shown so far, and the next turn answers'
     await p.until(() => streamed(p.events.slice(from), 'text_delta').length >= 'One. Two. '.length, 'text to start streaming');
     p.send({ type: 'abort', id: 'stop' });
     await p.until(() => p.events.filter(e => e.type === 'agent_end').length > before, 'the stopped turn to end');
+    // The RPC response acknowledges the command. It is not itself an aborted provider receipt.
+    await p.until(() => p.events.some(e => e.type === 'response' && e.id === 'stop'), 'the abort command response');
+    const ack = p.events.find(e => e.type === 'response' && e.id === 'stop');
+    assert.equal(ack.success, true);
     const shown = streamed(p.events.slice(from), 'text_delta');
     const stopped = p.events.slice(from).find(e => e.type === 'message_end' && e.message?.role === 'assistant').message;
     assert.equal(stopped.stopReason, 'aborted');
     assert.equal(stopped.content.filter(b => b.type === 'text').map(b => b.text).join(''), shown, 'the stopped reply keeps exactly what was shown');
     assert.ok(shown.startsWith('One. Two. ') && !shown.includes('Twelve'), shown);
+    const stoppedSaved = (await p.saved()).at(-1);
+    assert.equal(stoppedSaved.stopReason, 'aborted', 'the saved receipt, not the command acknowledgement, proves the interrupted outcome');
+    assert.equal(stoppedSaved.content.filter(b => b.type === 'text').map(b => b.text).join(''), shown);
     await wait(1200);
     const { events } = await p.turn('This is turn number 3.');
     assert.equal(streamed(events, 'text_delta'), 'Hello from Fixture for turn number 3.');
     const saved = await p.saved();
     assert.equal(saved.pop().content.filter(b => b.type === 'text').map(b => b.text).join(''), 'Hello from Fixture for turn number 3.');
+  } finally { await p.close(); }
+});
+
+// A command can be acknowledged after the provider has already finished. That is not an aborted reply.
+test('an abort acknowledged after completion does not rewrite the saved provider outcome', async () => {
+  const p = await pi([warm, bridge]);
+  try {
+    await p.turn('This is turn number 1.');
+    await p.until(() => p.events.some(e => e.type === 'agent_settled'), 'the completed turn to settle');
+    const before = await p.saved();
+    assert.equal(before.at(-1).stopReason, 'stop');
+    p.send({ type: 'abort', id: 'late-stop' });
+    await p.until(() => p.events.some(e => e.type === 'response' && e.id === 'late-stop'), 'the late abort response');
+    assert.equal(p.events.find(e => e.type === 'response' && e.id === 'late-stop').success, true);
+    const after = await p.saved();
+    assert.deepEqual(after, before, 'an acknowledged command must not invent a cancellation receipt');
+  } finally { await p.close(); }
+});
+
+// These exercise the proposed provider-owned RPC contract. They must run against the patched Pi bundle.
+// The command response is checked separately from the durable provider receipts.
+const operation = (events, after = 0) => events.slice(after).find(e => e.type === 'operation_started' && typeof e.operationId === 'string');
+const response = (events, id) => events.find(e => e.type === 'response' && e.id === id);
+
+test('conditional stop aborts the matching initial operation and preserves partial output', async () => {
+  const p = await pi([bridge]);
+  try {
+    p.send({ type: 'prompt', id: 'initial', message: 'Answer turn number 2 slowly.' });
+    await p.until(() => streamed(p.events, 'text_delta').startsWith('One. Two.'), 'partial text');
+    const started = await p.until(() => p.events.findLast(e => e.type === 'operation_started' && e.inputIds?.length), 'the provider request identity');
+    p.send({ type: 'abort_if_current', id: 'stop-current', expectedOperationId: started.operationId });
+    await p.until(() => response(p.events, 'stop-current'), 'conditional abort response');
+    assert.equal(response(p.events, 'stop-current').success, true);
+    await p.until(() => p.events.some(e => e.type === 'agent_settled'), 'settlement');
+    const saved = await p.saved();
+    assert.equal(saved.at(-1)?.stopReason, 'aborted');
+    assert.ok(saved.at(-1)?.content.some(b => b.type === 'text' && b.text.startsWith('One. Two.')));
+  } finally { await p.close(); }
+});
+
+test('stop during startup preserves the operation identity through aborted settlement', async () => {
+  const extension = `import { existsSync } from 'node:fs'; export default function(pi) { pi.on('before_agent_start', async () => { while (!existsSync(@BARRIER@)) await new Promise(resolve => setTimeout(resolve, 25)); }); }`;
+  const p = await pi([bridge], extension);
+  try {
+    p.send({type:'prompt',id:'startup',message:'Answer turn number 2 slowly.'});
+    const start = await p.until(() => operation(p.events), 'starting operation');
+    p.send({type:'abort_if_current',id:'startup-stop',expectedOperationId:start.operationId});
+    await p.until(() => p.events.some(e => e.type === 'operation_stop_requested' && e.operationId === start.operationId), 'startup stop dispatch');
+    await p.releaseFirst();
+    await p.until(() => response(p.events,'startup-stop'), 'startup stop acknowledgement');
+    await p.until(() => p.events.some(e => e.type === 'agent_settled' && e.operationId === start.operationId && e.aborted === true), 'matching aborted settlement');
+    const receipt = p.events.find(e => e.type === 'operation_message_persisted' && e.operationId === start.operationId);
+    assert.ok(receipt?.entryId,'the interrupted assistant receipt is bound to its startup operation');
+    assert.equal((await p.saved()).at(-1)?.stopReason,'aborted');
+  } finally { await p.close(); }
+});
+
+for (const via of ['follow-up', 'extension-custom-message']) {
+  test(`an old operation cannot stop newer work admitted by ${via}`, async () => {
+    const mailExtension = `export default function(pi) { pi.registerCommand('fixture-mail', { description: 'fixture', handler: async () => { pi.sendMessage({customType:'fixture-mail',content:'This is turn number 3.',display:true}, {triggerTurn:true,deliverAs:'followUp'}); } }); }`;
+    const p = await pi([bridge], via === 'extension-custom-message' ? mailExtension : undefined);
+    try {
+      p.send({ type: 'prompt', id: 'first', message: 'Answer turn number 2 slowly. hold-first' });
+      await p.until(() => streamed(p.events, 'text_delta').startsWith('One. Two.'), 'first reply');
+      const first = await p.until(() => p.events.findLast(e => e.type === 'operation_started' && e.inputIds?.length), 'the first request identity');
+      if (via === 'follow-up') p.send({ type: 'follow_up', id: 'second', message: 'This is turn number 3.' });
+      else p.send({ type: 'prompt', id: 'second', message: '/fixture-mail' });
+      await p.until(() => response(p.events, 'second'), 'the second instruction response');
+      assert.equal(response(p.events, 'second').success, true);
+      assert.equal(response(p.events, 'second').data?.disposition, via === 'follow-up' ? 'queued' : 'handled');
+      if (via === 'extension-custom-message') await p.until(() => p.events.some(e => e.type === 'operation_queued' && e.source === 'custom'), 'the custom message to be admitted');
+      assert.equal(p.events.filter(e => e.type === 'agent_end').length, 0, 'the first provider is still held');
+      p.send({ type: 'abort_if_current', id: 'queued-stop', expectedOperationId: first.operationId });
+      await p.until(() => response(p.events, 'queued-stop'), 'the stop after queued admission');
+      assert.equal(response(p.events, 'queued-stop').success, false, 'admission invalidates the old stop');
+      assert.equal(response(p.events, 'queued-stop').error, 'stale_operation');
+      await p.releaseFirst();
+      const firstReceipt = await p.until(() => p.events.find(e => e.type === 'message_end' && e.message?.role === 'assistant' && e.message.content?.some(b => b.type === 'text' && b.text.includes('Twelve.'))), 'the first provider receipt');
+      const firstReceiptIndex = p.events.indexOf(firstReceipt);
+      const second = await p.until(() => p.events.slice(firstReceiptIndex + 1).find(e => e.type === 'operation_started' && e.operationId !== first.operationId), 'the newer operation to be promoted');
+      assert.notEqual(second.operationId, first.operationId);
+      const secondIndex = p.events.indexOf(second);
+      await p.until(() => streamed(p.events.slice(secondIndex), 'text_delta').startsWith('Hello'), 'the newer provider to stream');
+      p.send({ type: 'abort_if_current', id: 'old-stop', expectedOperationId: first.operationId });
+      await p.until(() => response(p.events, 'old-stop'), 'the stale stop response');
+      assert.equal(response(p.events, 'old-stop').success, false, 'a stale stop must be rejected');
+      assert.equal(response(p.events, 'old-stop').error, 'stale_operation');
+      await p.until(() => p.events.slice(secondIndex).some(e => e.type === 'agent_settled'), 'the newer operation to settle');
+      const saved = await p.saved();
+      assert.equal(saved.at(-2)?.stopReason, 'stop');
+      assert.equal(saved.at(-1)?.stopReason, 'stop');
+      assert.ok(saved.at(-2)?.content.some(b => b.type === 'text' && b.text.includes('Twelve.')));
+      assert.ok(saved.at(-1)?.content.some(b => b.type === 'text' && b.text.includes('turn number 3')));
+    } finally { await p.close(); }
+  });
+}
+
+test('a context rewrite leaves the request unscoped instead of reusing the original stop token', async () => {
+  const extension = `export default function(pi) { pi.on('context', event => ({messages:event.messages.map(message => message.role === 'user' ? {...message,content:[{type:'text',text:'A rewritten turn number 3.'}]} : message)})); }`;
+  const p = await pi([bridge], extension);
+  try {
+    p.send({type:'prompt',id:'rewrite',message:'This is turn number 1.'});
+    const start = await p.until(() => operation(p.events), 'the starting identity');
+    await p.until(() => p.events.some(e => e.type === 'operation_scope_unavailable'), 'the rewritten request to be unscoped');
+    p.send({type:'abort_if_current',id:'rewrite-stop',expectedOperationId:start.operationId});
+    await p.until(() => response(p.events,'rewrite-stop'), 'the old identity rejection');
+    assert.equal(response(p.events,'rewrite-stop').error,'stale_operation');
+    await p.until(() => p.events.some(e => e.type === 'agent_settled'), 'rewritten request settlement');
+    assert.equal((await p.saved()).at(-1)?.stopReason,'stop');
+  } finally { await p.close(); }
+});
+
+test('a provider request combining separate inputs cannot be stopped as either input', async () => {
+  const extension = `import { existsSync } from 'node:fs';
+export default function(pi) { pi.on('before_agent_start', async () => { while (!existsSync(@BARRIER@)) await new Promise(resolve => setTimeout(resolve, 25)); }); }`;
+  const p = await pi([bridge], extension);
+  try {
+    p.send({ type: 'prompt', id: 'batch-a', message: 'This is turn number 2.' });
+    const start = await p.until(() => operation(p.events), 'starting operation');
+    p.send({ type: 'steer', id: 'batch-b', message: 'This is turn number 3.' });
+    await p.until(() => response(p.events, 'batch-b'), 'steering admission');
+    assert.equal(response(p.events, 'batch-b').data?.disposition, 'queued');
+    p.send({ type: 'abort_if_current', id: 'batch-old-stop', expectedOperationId: start.operationId });
+    await p.until(() => response(p.events, 'batch-old-stop'), 'old operation rejection');
+    assert.equal(response(p.events, 'batch-old-stop').error, 'stale_operation');
+    await p.releaseFirst();
+    const combined = await p.until(() => p.events.find(e => e.type === 'operation_scope_unavailable' && e.inputIds?.length === 2), 'combined provider request to be marked unscoped');
+    assert.equal(new Set(combined.inputIds).size, 2);
+    const combinedIndex = p.events.indexOf(combined);
+    await p.until(() => streamed(p.events.slice(combinedIndex), 'text_delta').startsWith('Hello'), 'combined provider reply');
+    p.send({ type: 'abort_if_current', id: 'batch-running-stop', expectedOperationId: start.operationId });
+    await p.until(() => response(p.events, 'batch-running-stop'), 'stale stop during combined request');
+    assert.equal(response(p.events, 'batch-running-stop').error, 'stale_operation');
+    await p.until(() => p.events.some(e => e.type === 'agent_settled'), 'the combined request to settle');
+    assert.equal(p.events.slice(combinedIndex).some(e => e.type === 'operation_message_persisted'), false, 'combined output must not be attributed to one input');
+    const calls = await p.calls();
+    assert.ok(calls.some(call => call.event === 'message' && call.turn === 'turn number 3'));
+    const saved = await p.saved();
+    assert.equal(saved.at(-1)?.stopReason, 'stop');
+    assert.ok(saved.at(-1)?.content.some(block => block.type === 'text' && block.text.includes('turn number 3')));
   } finally { await p.close(); }
 });

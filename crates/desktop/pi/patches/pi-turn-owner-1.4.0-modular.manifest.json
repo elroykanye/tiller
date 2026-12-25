@@ -1,0 +1,22 @@
+{
+  "scope": "unapplied modular candidate; static review required; bundled entry point excluded",
+  "packages": {
+    "pi-coding-agent": {
+      "version": "1.4.0",
+      "integrity": "sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg=="
+    },
+    "pi-agent-core": {
+      "version": "1.4.0",
+      "integrity": "sha512-PoKY84SKUwnt7S5QBZaGUqfNO1kjP3KHpHUA9QpFTj4cOjaVWMYIcBPJ6FDRCdE8Zen9OSECQUd0uUfVgtSmgA=="
+    }
+  },
+  "preimage_sha256": {
+    "pi-coding-agent/dist/core/agent-session.js": "436e8be3bbab2db475ce30bb5d0bb30f0046b19a3476f8cd57b8133e68891162",
+    "pi-coding-agent/dist/modes/rpc/rpc-mode.js": "631697cd35928fc827f4a423538c43ff227b8cbf63c2a2f11060616f55eba6db",
+    "pi-coding-agent/dist/core/extensions/loader.js": "c63226a56ab2f4f9e4e6c8ea97e4bcb9c71d723b38eba1ee3569559bba21a666",
+    "pi-coding-agent/dist/core/extensions/runner.js": "0e659fb4338069d91c4d0a3b032b51bf8d179a99e6417bc3e39e59b672aaec76",
+    "pi-agent-core/dist/agent.js": "f45ae001e2b14fced8ae151f0a00303b5fbdb5fc4b25418d45de6a5546f48a8c",
+    "pi-agent-core/dist/agent-loop.js": "22ee81f9977e211044c1ad41a763876c793ca7fc1c5b39b9fa7f76f3cb281129"
+  },
+  "patch_sha256": "13f8b3dd1498ed477b033eaaea89da3806f395f8ac2e16499d2e8dd788a66405"
+}

@@ -1,0 +1,369 @@
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
+@@ -174,6 +174,37 @@
+     _runSystemPromptOptions;
+     constructor(config) {
+         this.agent = config.agent;
++        // Tiller's pinned RPC contract: ownership changes synchronously at ingress and queue promotion.
++        this._tillerOperation = undefined;
++        this._tillerReceiptOperation = undefined;
++        this._tillerAbortedOperation = undefined;
++        this._tillerReservation = undefined;
++        this._tillerAbortPending = false;
++        this._tillerStopFinished = undefined;
++        this._tillerRevision = 0;
++        this._tillerQueuedOwners = new WeakMap();
++        this._tillerLastScope = undefined;
++        this.agent.tillerRequestScope = scope => this._tillerSetRequestScope(scope);
++        for (const queue of [this.agent.steeringQueue, this.agent.followUpQueue]) {
++            const enqueue = queue.enqueue.bind(queue);
++            const drain = queue.drain.bind(queue);
++            queue.drain = () => {
++                const messages = drain();
++                // A provider request containing multiple queued inputs has no single stop owner.
++                if (messages.length !== 1)
++                    for (const message of messages) this._tillerQueuedOwners.delete(message);
++                return messages;
++            };
++            queue.enqueue = (message) => {
++                if (this._tillerAbortPending)
++                    throw new Error("operation_stopping");
++                const operationId = globalThis.crypto.randomUUID();
++                this._tillerInvalidate();
++                this._tillerQueuedOwners.set(message, { operationId, revision: this._tillerRevision });
++                enqueue(message);
++                this._emit({ type: "operation_queued", operationId, source: message.role === "custom" ? "custom" : "user" });
++            };
++        }
+         this.sessionManager = config.sessionManager;
+         this.settingsManager = config.settingsManager;
+         this._scopedModels = config.scopedModels ?? [];
+@@ -687,7 +718,11 @@
+         try {
+             const aborted = this._agentRunAbortRequested;
+             await this._extensionRunner.emit({ type: "agent_settled", aborted });
+-            this._emit({ type: "agent_settled", aborted });
++            const operationId = aborted ? this._tillerAbortedOperation : this._tillerReceiptOperation;
++            this._emit({ type: "agent_settled", aborted, operationId });
++            this._tillerOperation = undefined;
++            this._tillerReceiptOperation = undefined;
++            this._tillerAbortedOperation = undefined;
+         }
+         finally {
+             this._isEmittingAgentSettled = false;
+@@ -768,6 +803,9 @@
+             }
+             if (entryId)
+                 this._entryIdsByMessage.set(event.message, entryId);
++            if (entryId && event.message.role === "assistant" && this._tillerReceiptOperation) {
++                this._emit({ type: "operation_message_persisted", operationId: this._tillerReceiptOperation, entryId, stopReason: event.message.stopReason });
++            }
+             // Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
+             if (event.message.role === "assistant") {
+                 const assistantMsg = event.message;
+@@ -1421,7 +1459,15 @@
+      * @param onStarted Called once the run's messages are prepared, before the first request.
+      */
+     async _startRun(trigger, onStarted) {
++        if (trigger.tillerOperationId && trigger.tillerOperationId !== this._tillerReservation)
++            throw new Error("stale_operation");
++        const operationId = trigger.tillerOperationId ?? globalThis.crypto.randomUUID();
++        this._tillerReservation = undefined;
++        this._tillerOperation = this._tillerAbortPending ? undefined : operationId;
++        this._tillerReceiptOperation = operationId;
+         this._isAgentRunActive = true;
++        if (this._tillerOperation)
++            this._emit({ type: "operation_started", operationId: this._tillerOperation, requestId: trigger.tillerRequestId });
+         this._agentRunAbortRequested = false;
+         let messages;
+         try {
+@@ -1429,11 +1475,20 @@
+         }
+         catch (error) {
+             this._isAgentRunActive = false;
++            if (this._tillerReceiptOperation === operationId) {
++                this._tillerInvalidate();
++                this._tillerReceiptOperation = undefined;
++                this._emit({ type: "operation_failed", operationId });
++            }
+             this._flushPendingBashMessages();
+             this._flushPendingCustomMessages();
+             this._resolveIdleWaitIfIdle();
+             throw error;
+         }
++        // Tag only the actual initiating input; other prepared messages remain unowned.
++        const initiating = messages.filter(message => message.role === trigger.messageType);
++        if (initiating.length === 1)
++            this._tillerQueuedOwners.set(initiating[0], { operationId, revision: this._tillerRevision });
+         // Messages held while the run was starting go before its starting messages, as they would
+         // have while idle. No run exists yet, so they cannot split a tool call from its result.
+         this._flushPendingBashMessages();
+@@ -1629,6 +1684,10 @@
+      * @throws Error if no model selected or no API key available (when not streaming)
+      */
+     async prompt(text, options) {
++        if (this._tillerAbortPending)
++            await this._tillerStopFinished;
++        if (options?.source === "extension")
++            this._tillerInvalidate();
+         if (this._isEmittingAgentSettled) {
+             this._deferredSettledActions.push(async () => await this.prompt(text, options));
+             return;
+@@ -1690,7 +1749,7 @@
+             }
+             throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
+         }
+-        await this._startRun({ messageType: "user", prompt: expandedText, images: currentImages }, () => preflightResult?.("started"));
++        await this._startRun({ messageType: "user", prompt: expandedText, images: currentImages, tillerOperationId: options?.tillerOperationId, tillerRequestId: options?.tillerRequestId }, () => preflightResult?.("started"));
+     }
+     /**
+      * Try to execute an extension command. Returns true if command was found and executed.
+@@ -1793,6 +1852,10 @@
+      * Internal: Queue a steering message (already expanded, no extension command check).
+      */
+     async _queueSteer(text, images) {
++        if (this._tillerAbortPending) {
++            await this._tillerStopFinished;
++            if (this.isIdle) throw new Error("operation_stopped_resend_instruction");
++        }
+         this._steeringMessages.push(text);
+         this._emitQueueUpdate();
+         const content = [{ type: "text", text }];
+@@ -1809,6 +1872,10 @@
+      * Internal: Queue a follow-up message (already expanded, no extension command check).
+      */
+     async _queueFollowUp(text, images) {
++        if (this._tillerAbortPending) {
++            await this._tillerStopFinished;
++            if (this.isIdle) throw new Error("operation_stopped_resend_instruction");
++        }
+         this._followUpMessages.push(text);
+         this._emitQueueUpdate();
+         const content = [{ type: "text", text }];
+@@ -1842,6 +1909,10 @@
+      * @param options.deliverAs Delivery mode: "steer", "followUp", or "nextTurn"
+      */
+     async sendCustomMessage(message, options) {
++        if (this._tillerAbortPending)
++            await this._tillerStopFinished;
++        // Mail may queue directly on Agent or be deferred without using the RPC input path.
++        this._tillerInvalidate();
+         const appMessage = {
+             role: "custom",
+             customType: message.customType,
+@@ -1968,6 +2039,75 @@
+     /**
+      * Abort current operation and wait for agent to become idle.
+      */
++    _tillerSetRequestScope({ inputs, messages, llmMessages }) {
++        const relevant = inputs.filter(message => message.role === "user" || message.role === "custom");
++        const owners = relevant.map(message => this._tillerQueuedOwners.get(message));
++        const projection = this.sessionManager.buildSessionProjection();
++        const persistedIds = new Set(projection.entries.map(entry => entry.sourceEntry.id));
++        const unknown = owners.some(owner => !owner) || relevant.some(message => !persistedIds.has(this._entryIdsByMessage.get(message)));
++        const projectionChanged = JSON.stringify(projection.messages) !== JSON.stringify(messages) ||
++            JSON.stringify(convertToLlm(projection.messages)) !== JSON.stringify(llmMessages);
++        let inputIds;
++        let revision;
++        if (relevant.length) {
++            inputIds = owners.filter(Boolean).map(owner => owner.operationId);
++            revision = Math.max(...owners.filter(Boolean).map(owner => owner.revision));
++        } else {
++            inputIds = this._tillerLastScope?.inputIds;
++            revision = this._tillerLastScope?.revision;
++        }
++        if (projectionChanged || unknown || inputIds?.length !== 1 || revision !== this._tillerRevision || this._tillerAbortPending) {
++            this._tillerOperation = undefined;
++            this._tillerReceiptOperation = this._tillerAbortPending ? this._tillerAbortedOperation : undefined;
++            this._tillerLastScope = undefined;
++            this._emit({ type: "operation_scope_unavailable", inputIds });
++            return;
++        }
++        const operationId = globalThis.crypto.randomUUID();
++        this._tillerOperation = operationId;
++        this._tillerReceiptOperation = operationId;
++        this._tillerLastScope = { inputIds, revision };
++        this._emit({ type: "operation_started", operationId, inputIds });
++    }
++    _tillerInvalidate() {
++        this._tillerRevision++;
++        this._tillerOperation = undefined;
++        this._tillerReservation = undefined;
++    }
++    tillerReservePrompt(text) {
++        if (this._tillerAbortPending)
++            throw new Error("operation_busy");
++        if (typeof text !== "string" || text.startsWith("/") || !this.isIdle)
++            return undefined;
++        if (this._tillerReservation)
++            throw new Error("operation_busy");
++        this._tillerInvalidate();
++        this._tillerReservation = globalThis.crypto.randomUUID();
++        return this._tillerReservation;
++    }
++    tillerReleaseReservation(operationId) {
++        if (operationId && this._tillerReservation === operationId)
++            this._tillerReservation = undefined;
++    }
++    async tillerAbortIfCurrent(operationId) {
++        if (!operationId || this._tillerAbortPending || this._tillerOperation !== operationId)
++            throw new Error("stale_operation");
++        // There is no await between comparison and abort's synchronous cancellation dispatch.
++        this._tillerOperation = undefined;
++        this._tillerAbortedOperation = operationId;
++        this._tillerAbortPending = true;
++        this._emit({ type: "operation_stop_requested", operationId });
++        let resume;
++        this._tillerStopFinished = new Promise(resolve => { resume = resolve; });
++        try {
++            await this.abort();
++        } finally {
++            this._tillerAbortPending = false;
++            resume();
++            this._tillerStopFinished = undefined;
++            process.emit("tiller:operation-stop-finished");
++        }
++    }
+     async abort() {
+         if (this._isAgentRunActive) {
+             this._agentRunAbortRequested = true;
+@@ -2762,6 +2902,11 @@
+             return [...extensionCommands, ...templates, ...skills];
+         };
+         runner.bindCore({
++            // Opt-in callers can observe whether in-memory admission was accepted.
++            sendMessageAccepted: (message, options) => {
++                if (this._tillerAbortPending) return Promise.reject(new Error("operation_stopping"));
++                return this.sendCustomMessage(message, options);
++            },
+             sendMessage: (message, options) => {
+                 this.sendCustomMessage(message, options).catch((err) => {
+                     runner.emitError({
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js
+@@ -299,17 +299,22 @@
+                 // Start prompt handling immediately, but emit the authoritative response only after
+                 // prompt preflight succeeds. Queued and immediately handled prompts also count as success.
+                 let preflightSucceeded = false;
++                const tillerOperationId = session.tillerReservePrompt(command.message);
+                 void session
+                     .prompt(command.message, {
+                     images: command.images,
+                     streamingBehavior: command.streamingBehavior,
+                     source: "rpc",
++                    tillerOperationId,
++                    tillerRequestId: id,
+                     preflightResult: (disposition) => {
+                         preflightSucceeded = true;
+-                        output(success(id, "prompt", { disposition }));
++                        output(success(id, "prompt", { disposition, operationId: disposition === "started" ? tillerOperationId : undefined }));
+                     },
+                 })
++                    .then(() => session.tillerReleaseReservation(tillerOperationId))
+                     .catch((e) => {
++                    session.tillerReleaseReservation(tillerOperationId);
+                     if (!preflightSucceeded) {
+                         output(error(id, "prompt", e.message));
+                     }
+@@ -323,6 +328,10 @@
+             case "follow_up": {
+                 const disposition = await session.followUp(command.message, command.images, { source: "rpc" });
+                 return success(id, "follow_up", { disposition });
++            }
++            case "abort_if_current": {
++                await session.tillerAbortIfCurrent(command.expectedOperationId);
++                return success(id, "abort_if_current");
+             }
+             case "abort": {
+                 await session.abort();
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
+@@ -119,6 +119,7 @@
+     };
+     const runtime = {
+         sendMessage: notInitialized,
++        sendMessageAccepted: notInitialized,
+         sendUserMessage: notInitialized,
+         appendEntry: notInitialized,
+         setSessionName: notInitialized,
+@@ -306,6 +307,10 @@
+             assertActive();
+             runtime.sendMessage(message, options);
+         },
++        sendMessageAccepted(message, options) {
++            assertActive();
++            return runtime.sendMessageAccepted(message, options);
++        },
+         sendUserMessage(content, options) {
+             assertActive();
+             runtime.sendUserMessage(content, options);
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js
+@@ -208,6 +208,7 @@
+     bindCore(actions, contextActions, providerActions) {
+         // Copy actions into the shared runtime (all extension APIs reference this)
+         this.runtime.sendMessage = actions.sendMessage;
++        this.runtime.sendMessageAccepted = actions.sendMessageAccepted;
+         this.runtime.sendUserMessage = actions.sendUserMessage;
+         this.runtime.appendEntry = actions.appendEntry;
+         this.runtime.setSessionName = actions.setSessionName;
+--- a/node_modules/@earendil-works/pi-agent-core/dist/agent.js
++++ b/node_modules/@earendil-works/pi-agent-core/dist/agent.js
+@@ -332,6 +332,7 @@
+             convertToLlm: this.convertToLlm,
+             transformContext: this.transformContext,
+             getApiKey: this.getApiKey,
++            tillerRequestScope: this.tillerRequestScope,
+             getSteeringMessages: async () => {
+                 if (skipInitialSteeringPoll) {
+                     skipInitialSteeringPoll = false;
+--- a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
++++ b/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
+@@ -58,7 +58,7 @@
+         await emit({ type: "message_start", message });
+         await emit({ type: "message_end", message });
+     }
+-    await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
++    await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), initialMessages);
+     return newMessages;
+ }
+ export async function runAgentLoopContinue(context, config, emit, signal, streamFn) {
+@@ -81,8 +81,9 @@
+ /**
+  * Main loop logic shared by agentLoop and agentLoopContinue.
+  */
+-async function runLoop(initialContext, newMessages, initialConfig, signal, emit, streamFunction) {
++async function runLoop(initialContext, newMessages, initialConfig, signal, emit, streamFunction, initialInputs = []) {
+     let currentContext = initialContext;
++    let firstRequest = true;
+     let config = initialConfig;
+     let lastCompletedTurn;
+     let explicitContinuation = false;
+@@ -117,6 +118,9 @@
+                 }
+                 await emit({ type: "turn_start" });
+             }
++            // Keep the exact input objects selected for this provider request.
++            const tillerRequestInputs = [...(firstRequest ? initialInputs : []), ...preparedMessages, ...pendingMessages];
++            firstRequest = false;
+             // Process prepared and queued messages before the next assistant response.
+             for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
+                 await emit({ type: "message_start", message });
+@@ -142,6 +146,8 @@
+                             : requestUpdate.thinkingLevel,
+                 };
+             }
++            // No asynchronous step separates the scope decision from provider dispatch.
++            config.tillerRequestInputs = tillerRequestInputs;
+             // Stream assistant response
+             const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
+             newMessages.push(message);
+@@ -273,6 +279,8 @@
+     const llmContext = normalizeContext({ messages: llmMessages });
+     // Resolve API key (important for expiring tokens)
+     const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
++    // Check the request scope after async transformation and immediately before provider dispatch.
++    config.tillerRequestScope?.({ inputs: config.tillerRequestInputs ?? [], messages, llmMessages: llmContext.messages });
+     const response = await streamFunction(config.model, llmContext, {
+         ...config,
+         apiKey: resolvedApiKey,

@@ -59,12 +59,18 @@ export function service(lease,session,entry,operation,args,request,signal) {
 export function installMail(pi,lease){
   const messages=join(lease.dir,'mail');
   mkdirSync(messages,{recursive:true,mode:0o700});
-  let watcher,ctx,draining=false,again=false,external=false;
+  let watcher,ctx,draining=false,again=false,external=false,stopDeferred,stopRetryTimer,stopRetryDelay=250;
   const queued=new Set();
   let closing=false;
   function closeDeliveryWatch(){
     closing=true;
     watcher?.close();
+    clearTimeout(stopRetryTimer);
+    process.off('tiller:operation-stop-finished',onStopFinished);
+  }
+  function pendingStopMail(){
+    if(stopDeferred && (!existsSync(join(messages,stopDeferred+'.json')) || existsSync(join(messages,stopDeferred+'.received'))))stopDeferred=undefined;
+    return !!stopDeferred;
   }
   function closeHeadless(context){
     if(closing)return;
@@ -219,6 +225,7 @@ export function installMail(pi,lease){
     // a result for the originating human task before the next model request.
     if(closing||stopped()||(atToolBoundary?ctx.isIdle():!ctx.isIdle()))return;
     draining=true;
+    const retryingStoppedMail=!!stopDeferred;
     try{
       do{
         again=false;
@@ -233,30 +240,40 @@ export function installMail(pi,lease){
           const gate=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),
             'delivery_gate',{key:mail.key,at_tool_boundary:atToolBoundary},'receive-'+mail.key);
           if(closing)return;
-          if(gate.held || gate.waiting_for_slot)continue;
+          if(gate.held || gate.waiting_for_slot){if(stopDeferred===mail.key)stopDeferred=undefined;continue;}
           if(gate.expired){
+            if(stopDeferred===mail.key)stopDeferred=undefined;
             if(!ctx.sessionManager.getLeafId())pi.appendEntry('tiller.start',{session:ctx.sessionManager.getSessionId()});
             await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'delivery_expired',{key:mail.key},'expired-'+mail.key);
             continue;
           }
-          if(!gate.allowed)return;
+          if(!gate.allowed){if(stopDeferred===mail.key)stopDeferred=undefined;return;}
           // Checking the service can yield while a human starts a turn.
-          if(closing||stopped()||(atToolBoundary?ctx.isIdle():!ctx.isIdle()))return;
+          if(closing||stopped()||(atToolBoundary?ctx.isIdle():!ctx.isIdle())){
+            if(!closing && !stopped() && ctx.isIdle())again=true;
+            return;
+          }
           if(atToolBoundary&&!gate.in_turn)continue;
           queued.add(mail.key);
           try{
             const assignment=mail.key.startsWith('peer:')&&mail.delivery?.assignment===true&&mail.delivery?.allow_review_edits===true;
             const checks=assignment&&mail.delivery?.authority?.checks==='read_only_local';
             const header=mail.key.startsWith('team-plan')?planningHeader:assignment?assignmentHeader:mail.delivery?.review_of?reviewHeader:notificationHeader;
-            await pi.sendMessage({customType:'tiller.delivery',content:header+JSON.stringify({from:mail.source,message:mail.text,sandbox_checks:checks||undefined,assignment_result:mail.delivery?.assignment_result,review_result:mail.delivery?.review_result,task:mail.delivery?.task}),display:true,
+            await pi.sendMessageAccepted({customType:'tiller.delivery',content:header+JSON.stringify({from:mail.source,message:mail.text,sandbox_checks:checks||undefined,assignment_result:mail.delivery?.assignment_result,review_result:mail.delivery?.review_result,task:mail.delivery?.task}),display:true,
               details:{key:mail.key,source:mail.source,origin_entry:mail.origin_entry,delivery:mail.delivery,in_turn:gate.in_turn??undefined}},
               atToolBoundary?{triggerTurn:true,deliverAs:'steer'}:{triggerTurn:!mail.key.startsWith('idle:')});
+            if(stopDeferred===mail.key)stopDeferred=undefined;clearTimeout(stopRetryTimer);stopRetryTimer=undefined;stopRetryDelay=250;
             if(mail.key.startsWith('idle:')){receipts();continue;}
             break;
-          }catch(e){queued.delete(mail.key);throw e;}
+          }catch(e){queued.delete(mail.key);if(e?.message==='operation_stopping'){stopDeferred=mail.key;return;}throw e;}
         }
       }while(again);
-    }finally{draining=false;}
+    }finally{
+      draining=false;
+      if(again && !closing)setImmediate(startDrain);
+      else if(pendingStopMail() && !closing)scheduleStopRetry();
+      else if(retryingStoppedMail && !closing && process.env.TILLER_NATIVE_SURFACE==='headless' && ctx.isIdle() && !queued.size)closeHeadless(ctx);
+    }
   }
   const reportError=e=>{
     const reason=String(e.message).slice(0,350);
@@ -293,6 +310,9 @@ export function installMail(pi,lease){
     }
   };
   const startDrain=()=>{void drain().catch(reportError);};
+  const scheduleStopRetry=()=>{if(!stopRetryTimer && !closing && pendingStopMail()){const delay=stopRetryDelay;stopRetryDelay=Math.min(stopRetryDelay*2,4000);stopRetryTimer=setTimeout(()=>{stopRetryTimer=undefined;startDrain();scheduleStopRetry();},delay);stopRetryTimer.unref();}};
+  const onStopFinished=()=>{if(!closing){if(draining)again=true;else setImmediate(startDrain);}};
+  process.on('tiller:operation-stop-finished',onStopFinished);
   pi.on('session_start',(_,context)=>{
     ctx=context;
     watcher=watchFolder(messages,name=>{if(!name||name==='.wake'||name.endsWith('.json'))startDrain();});
@@ -437,11 +457,11 @@ export function installMail(pi,lease){
   if(process.env.TILLER_NATIVE_SURFACE==='headless'){
     pi.on('agent_settled',async(_,context)=>{
       await drain();
-      if(context.isIdle() && !queued.size)closeHeadless(context);
+      if(context.isIdle() && !draining && !queued.size && !pendingStopMail())closeHeadless(context);
     });
     // Another owner can consume the mail before this client wins the lock.
     pi.on('session_start',(_,context)=>{
-      const timer=setTimeout(()=>{if(context.isIdle() && !draining && !queued.size)closeHeadless(context);},5000);
+      const timer=setTimeout(()=>{if(context.isIdle() && !draining && !queued.size && !pendingStopMail())closeHeadless(context);},5000);
       timer.unref();
     });
   }

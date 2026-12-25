@@ -1,0 +1,34 @@
+name: Pi modular request-scope proof
+
+on:
+  push:
+    branches: [fix/solo-recovery-status]
+
+permissions:
+  contents: read
+
+jobs:
+  modular-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: crates/desktop/pi/package-lock.json
+      - name: Install the pinned modular Pi dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix crates/desktop/pi
+      - name: Verify and apply the modular-only patch
+        run: |
+          python3 scripts/verify-pi-modular-candidate.py
+          git apply --check --directory=crates/desktop/pi crates/desktop/pi/patches/pi-turn-owner-1.4.0-modular.patch
+          git apply --directory=crates/desktop/pi crates/desktop/pi/patches/pi-turn-owner-1.4.0-modular.patch
+      - name: Run modular provider and mail fixtures
+        run: |
+          export HOME="$(mktemp -d "$RUNNER_TEMP/pi-proof-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$HOME/no-session-bus"
+          unset DISPLAY WAYLAND_DISPLAY
+          node --test tests/claude-stream.test.mjs tests/pi-native-mail.test.mjs

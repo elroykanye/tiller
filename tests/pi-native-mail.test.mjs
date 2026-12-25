@@ -198,7 +198,7 @@ test('a notification waits for Pi to settle without restricting the active human
   const pi={
     registerTool(){},registerCommand(){},appendEntry(){},
     on(name,handler){handlers.set(name,handler);},
-    async sendMessage(message,options){
+    async sendMessageAccepted(message,options){
       sent.push({message,options});
       idle=false;
       handlers.get('before_agent_start')({messageType:'custom'});
@@ -244,6 +244,129 @@ test('a notification waits for Pi to settle without restricting the active human
   }
 });
 
+for(const ordering of ['after-gate','before-gate','finish-before-catch'])test(`headless mail survives stop ordering ${ordering}`,async()=>{
+  const root=await mkdtemp(join(tmpdir(),'tiller-mail-stop-race-'));
+  const dir=join(root,'session'), handlers=new Map(), history=[], notices=[];
+  const priorSurface=process.env.TILLER_NATIVE_SURFACE;
+  process.env.TILLER_NATIVE_SURFACE='headless';
+  let stopping=false, rejected=0, delivered=0, firstSocket, shutdown=false;
+  let gateReached, retryEntered, releaseRetry;
+  const gate=new Promise(resolve=>{gateReached=resolve;});
+  const retryStarted=new Promise(resolve=>{retryEntered=resolve;});
+  const retryBarrier=new Promise(resolve=>{releaseRetry=resolve;});
+  const context={
+    isIdle:()=>true,shutdown:()=>{shutdown=true;},
+    sessionManager:{getSessionId:()=>'session',getEntries:()=>history,getBranch:()=>history,
+      getLeafId:()=>history.at(-1)?.id??'entry',getSessionFile:()=>undefined},
+    ui:{notify:message=>notices.push(message)},
+  };
+  const pi={
+    registerTool(){},registerCommand(){},appendEntry(){},
+    on(name,handler){handlers.set(name,[...(handlers.get(name)??[]),handler]);},
+    async sendMessageAccepted(message){
+      if(stopping){rejected++;if(ordering==='finish-before-catch'){stopping=false;process.emit('tiller:operation-stop-finished');}throw new Error('operation_stopping');}
+      if(ordering==='finish-before-catch' && rejected){retryEntered();await retryBarrier;}
+      delivered++;
+      history.push({type:'custom_message',customType:'tiller.delivery',id:'delivery',details:message.details});
+    },
+  };
+  const server=createServer(socket=>socket.once('data',()=>{
+    if(!firstSocket){firstSocket=socket;gateReached();}
+    else socket.end('{"result":{"allowed":true}}\n');
+  }));
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
+  try{
+    installMail(pi,{dir,epoch:'fixture'});
+    const spool=join(dir,'mail','background:race.json');
+    await writeFile(spool,JSON.stringify({version:1,key:'background:race',target:'session',source:'fixture',text:'Ready'}));
+    for(const handler of handlers.get('session_start'))handler({},context);
+    await gate;
+    stopping=true;
+    if(ordering==='before-gate'){
+      for(const handler of handlers.get('agent_settled'))await handler({aborted:true},context);
+      assert.equal(shutdown,false,'an outstanding gate prevents headless shutdown');
+      stopping=false;
+      process.emit('tiller:operation-stop-finished');
+      firstSocket.end('{"result":{"allowed":true}}\n');
+    }else{
+      firstSocket.end('{"result":{"allowed":true}}\n');
+      for(let i=0;i<100&&!rejected;i++)await delay(10);
+      assert.ok(rejected,'the stop won after the delivery gate');
+      if(ordering!=='finish-before-catch'){
+        assert.equal(delivered,0);
+        assert.equal(existsSync(spool),true);
+        assert.equal(existsSync(join(dir,'mail','background:race.received')),false);
+      }
+      if(ordering==='finish-before-catch')await retryStarted;
+      for(const handler of handlers.get('agent_settled'))await handler({aborted:true},context);
+      assert.equal(shutdown,false,'the pending spool prevents headless shutdown');
+      stopping=false;
+      if(ordering!=='finish-before-catch')process.emit('tiller:operation-stop-finished');
+      else releaseRetry();
+    }
+    for(let i=0;i<100&&!delivered;i++)await delay(10);
+    assert.equal(delivered,1);
+    for(const handler of handlers.get('agent_settled'))await handler({aborted:false},context);
+    assert.equal(existsSync(join(dir,'mail','background:race.received')),true);
+    handlers.get('agent_settled').at(-1)({aborted:false},context);
+    await delay(50);
+    assert.equal(delivered,1,'a persisted delivery is not sent a second time');
+    assert.deepEqual(notices,[]);
+  }finally{
+    for(const handler of handlers.get('session_shutdown')??[])handler();
+    firstSocket?.destroy();
+    await new Promise(resolve=>server.close(resolve));
+    await rm(root,{recursive:true,force:true});
+    if(priorSurface===undefined)delete process.env.TILLER_NATIVE_SURFACE;else process.env.TILLER_NATIVE_SURFACE=priorSurface;
+  }
+});
+
+test('a mail spool survives owner exit after in-memory admission and is not replayed after persistence',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'tiller-mail-restart-'));
+  const dir=join(root,'session'), history=[];
+  const priorSurface=process.env.TILLER_NATIVE_SURFACE;
+  process.env.TILLER_NATIVE_SURFACE='desktop';
+  const server=createServer(socket=>socket.once('data',()=>socket.end('{"result":{"allowed":true}}\n')));
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
+  let handlers;
+  const context={isIdle:()=>true,sessionManager:{getSessionId:()=>'session',getEntries:()=>history,getBranch:()=>history,
+    getLeafId:()=>history.at(-1)?.id??'entry',getSessionFile:()=>undefined},ui:{notify:message=>assert.fail(message)}};
+  const start=onAdmission=>{
+    handlers=new Map();
+    const pi={registerTool(){},registerCommand(){},appendEntry(){},
+      on(name,handler){handlers.set(name,[...(handlers.get(name)??[]),handler]);},
+      async sendMessageAccepted(message){onAdmission(message);}};
+    installMail(pi,{dir,epoch:'fixture'});
+    for(const handler of handlers.get('session_start'))handler({},context);
+  };
+  const stop=()=>{for(const handler of handlers?.get('session_shutdown')??[])handler();};
+  try{
+    let first=0,second=0,third=0;
+    start(()=>{first++;});
+    const spool=join(dir,'mail','background:restart.json');
+    await writeFile(spool,JSON.stringify({version:1,key:'background:restart',target:'session',source:'fixture',text:'Ready'}));
+    for(let i=0;i<100&&!first;i++)await delay(10);
+    assert.equal(first,1);
+    stop();
+    assert.equal(existsSync(spool),true);
+    assert.equal(existsSync(join(dir,'mail','background:restart.received')),false);
+    start(message=>{second++;history.push({type:'custom_message',customType:'tiller.delivery',id:'persisted',details:message.details});});
+    for(let i=0;i<100&&!second;i++)await delay(10);
+    assert.equal(second,1);
+    for(const handler of handlers.get('agent_settled'))await handler({aborted:false},context);
+    assert.equal(existsSync(join(dir,'mail','background:restart.received')),true);
+    stop();
+    start(()=>{third++;});
+    await delay(100);
+    assert.equal(third,0);
+  }finally{
+    stop();
+    await new Promise(resolve=>server.close(resolve));
+    await rm(root,{recursive:true,force:true});
+    if(priorSurface===undefined)delete process.env.TILLER_NATIVE_SURFACE;else process.env.TILLER_NATIVE_SURFACE=priorSurface;
+  }
+});
+
 test('a closing headless owner leaves new mail for its successor',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-mail-'));
   const dir=join(root,'session');
@@ -259,7 +382,7 @@ test('a closing headless owner leaves new mail for its successor',async()=>{
   const pi={
     registerTool(){},registerCommand(){},appendEntry(){},
     on(name,handler){handlers.set(name,[...(handlers.get(name)??[]),handler]);},
-    async sendMessage(){sent++;},
+    async sendMessageAccepted(){sent++;},
   };
   const server=createServer(socket=>socket.once('data',()=>socket.end('{"result":{"allowed":true}}\n')));
   await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
