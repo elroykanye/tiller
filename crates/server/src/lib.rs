@@ -9832,6 +9832,83 @@ mod solo_native_event_tests {
     }
 
     #[tokio::test]
+    async fn solo_recovery_history_and_run_outcome_survive_restart() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let records = [
+            json!({"type":"session","id":session.id,"cwd":session.cwd}),
+            json!({"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"first request"}}),
+            json!({"type":"message","id":"e1","parentId":"u1","message":{"role":"assistant","stopReason":"error","errorMessage":"fixture failure","content":[]}}),
+            json!({"type":"message","id":"u2","parentId":"e1","message":{"role":"user","content":"retry"}}),
+            json!({"type":"message","id":"a2","parentId":"u2","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"fixture receipt"}]}}),
+        ];
+        let transcript = records
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        fs::write(
+            registry
+                .directory(&session.id)
+                .unwrap()
+                .join(format!("fixture_{}.jsonl", session.id)),
+            transcript,
+        )
+        .unwrap();
+        let chat = new_chat(session.id.clone(), Some("p".into()));
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                projects: vec![project_record],
+                chats: vec![chat],
+                runs: vec![Run {
+                    id: "run".into(),
+                    project_id: Some("p".into()),
+                    chat_id: session.id.clone(),
+                    status: "Blocked".into(),
+                    ..Run::default()
+                }],
+            },
+        )
+        .unwrap();
+        let pi = || PiRuntime {
+            node: "/missing/node".into(),
+            cli: "/missing/pi".into(),
+            sdk: "/missing/sdk".into(),
+            claude_bridge: "/missing/bridge".into(),
+        };
+        for _ in 0..2 {
+            let runner =
+                Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi())).unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+            let Json(value) = project_run_conversation(
+                State(Arc::clone(&runner.app)),
+                Path(("p".into(), "run".into())),
+                headers,
+            )
+            .await
+            .unwrap();
+            assert_eq!(value["status"], "Blocked");
+            let events = value["nativeEvents"].as_array().unwrap();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["entry"] == "e1" && e["stopReason"] == "error")
+            );
+            assert!(events.iter().any(|e| e["entry"] == "a2"
+                && e["stopReason"] == "stop"
+                && e["text"] == "fixture receipt"));
+            drop(runner);
+        }
+    }
+
+    #[tokio::test]
     async fn solo_conversation_reports_verified_native_tool_events_and_mode() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();

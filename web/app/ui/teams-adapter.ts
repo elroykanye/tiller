@@ -48,9 +48,20 @@ const SOLO: Record<string, TaskState> = {
 // running or how it ended (audit 4a4824d #6). A patch waiting for a person to apply it is Ready to review (the
 // prototype's group; Manager on tour run 2), whatever the automatic review said.
 // The status is the run's, which stays Completed while its chat works on a follow-up; the chat's own report wins then.
-function soloView(solo: SoloTask, project: string, chatBusy: boolean): CalmTask {
+function soloView(solo: SoloTask, project: string, read?: SoloConversation): CalmTask {
+  if (read && (read.runId !== solo.id || read.chatId !== solo.chatId)) read = undefined;
+  const chatBusy = read?.chatBusy === true;
   if (chatBusy && SOLO[solo.status] !== 'running') {
     return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'running', note: 'Solo · working', project, lane: null, branch: null };
+  }
+  // A later reply may succeed even though the original run remains blocked. Preserve that history in the note.
+  const events = read?.nativeEvents;
+  const latestUser = events ? events.length - 1 - [...events].reverse().findIndex((entry) => entry.role === 'user') : -1;
+  const hasUser = events?.some((entry) => entry.role === 'user') === true;
+  const earlierUser = hasUser && latestUser > 0 && events?.slice(0, latestUser).some((entry) => entry.role === 'user');
+  const latestAssistant = events?.slice(latestUser + 1).reverse().find((entry) => entry.role === 'assistant');
+  if (!chatBusy && solo.status === 'Blocked' && earlierUser && latestAssistant?.stopReason === 'stop') {
+    return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'idle', note: 'Solo · reply completed · original run blocked', project, lane: null, branch: null };
   }
   const state = SOLO[solo.status] ?? 'blocked';
   const review = solo.reviewPending ? ' · independent review running' : solo.review ? ` · independent review ${solo.review.toLowerCase()}` : '';
@@ -97,7 +108,7 @@ export function soloChanges(snapshot: Snapshot, reads: Record<string, SoloConver
 
 export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: string; sample: boolean }, solos: Record<string, SoloConversation> = {}): CalmWorkspace {
   const tasks = [...snapshot.teams.flatMap((team) => team.tasks.map((task) => taskView(team, task, snapshot.pendingEdits ?? []))),
-    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project, solos[solo.id]?.chatBusy === true))];
+    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project, solos[solo.id]))];
   const used = snapshot.teams.reduce((n, t) => n + t.budget.used, 0);
   const hasUncapped = snapshot.teams.some((t) => t.budget.limit === 0);
   const limit = hasUncapped ? 0 : snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);

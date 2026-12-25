@@ -368,7 +368,7 @@ fn session_entry_row(
         .map(|b| json!({"call":b["id"],"name":b["name"],"path":b["arguments"]["path"]}))
         .collect::<Vec<_>>();
     Some(
-        json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":error,"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"],"at":e["timestamp"]}),
+        json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":error,"stopReason":m["stopReason"],"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"],"at":e["timestamp"]}),
     )
 }
 
@@ -1532,7 +1532,12 @@ mod manager_defect_tests {
         let entry = json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Model unavailable","content":[]}});
         let row = session_entry_row(&entry, &std::collections::HashMap::new()).unwrap();
         assert_eq!(row["error"], true);
+        assert_eq!(row["stopReason"], "error");
         assert_eq!(row["text"], "Model unavailable");
+        let succeeded = json!({"id":"ok","type":"message","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"recovered"}]}});
+        let successful_row =
+            session_entry_row(&succeeded, &std::collections::HashMap::new()).unwrap();
+        assert_eq!(successful_row["stopReason"], "stop");
         let sensitive = json!({"id":"entry","type":"message","message":{"role":"assistant","stopReason":"error","errorMessage":"api_key=01234567890123456789","content":[]}});
         let hidden = session_entry_row(&sensitive, &std::collections::HashMap::new()).unwrap();
         assert!(

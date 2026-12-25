@@ -32,7 +32,7 @@ export const LANE_SYMBOL: Record<LaneShown | ManagerShown, TaskState> = {
   interrupted: 'stopped', idle: 'done', planning: 'queued', plan_stopped: 'stopped',
 };
 export const CARD_LABEL: Record<TaskState, string> = {
-  needs: 'Needs you', running: 'Running', review: 'Ready to review', stopped: 'Stopped', done: 'Done', queued: 'Queued',
+  idle: 'Ready', needs: 'Needs you', running: 'Running', review: 'Ready to review', stopped: 'Stopped', done: 'Done', queued: 'Queued',
   backlog: 'Backlog', blocked: 'Blocked', paused: 'Paused',
 };
 

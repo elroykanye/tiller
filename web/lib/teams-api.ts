@@ -152,6 +152,8 @@ export interface SoloConversation {
   nativeSession?: { projectId: string; sessionId: string } | null;
   /** Whether the chat's current Pi writer is active, independent of the old run's status. */
   chatBusy?: boolean;
+  /** Verified native session entries, including the provider stop reason for finished replies. */
+  nativeEvents?: { role?: string | null; stopReason?: string | null }[] | null;
   /** steps: the turn's steps on the reply that ended it, when the engine sends them (app/ui/steps.tsx readSteps). */
   messages: { speaker: string; text: string; runId: Id | null; steps?: unknown }[];
 }

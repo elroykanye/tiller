@@ -1,7 +1,7 @@
 // Sample data for the Calm frame until the engine's typed contract (web/lib/teams-api.ts) lands. Labelled "Sample data" on
 // screen wherever it is shown. These shapes are the frame's own view model, not the engine contract.
 
-export type TaskState = 'needs' | 'running' | 'review' | 'done' | 'queued' | 'backlog' | 'blocked' | 'paused' | 'stopped';
+export type TaskState = 'idle' | 'needs' | 'running' | 'review' | 'done' | 'queued' | 'backlog' | 'blocked' | 'paused' | 'stopped';
 
 export interface CalmTask {
   /** The chat behind a solo task or a loose chat: the engine names that chat, not the task, when a tool asks. */

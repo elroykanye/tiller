@@ -80,7 +80,7 @@ type PanelKey = (typeof PANELS)[number]['key'] | 'pa';
 /** Settings sections. Connectors, MCP servers, GitHub watches and Harness are 0.1.0 surfaces given a home here. */
 
 const STATE_WORD: Record<TaskState, string> = {
-  needs: 'waiting on you', running: 'running', review: 'ready to review', done: 'done', queued: 'queued',
+  idle: 'ready', needs: 'waiting on you', running: 'running', review: 'ready to review', done: 'done', queued: 'queued',
   backlog: 'backlog', blocked: 'blocked', paused: 'paused', stopped: 'stopped',
 };
 /** Why a task shows no conversation yet, said plainly (never a blank pane). */
@@ -98,7 +98,7 @@ function emptyReason(task: CalmTask): { title: string; reason: string } {
 const STATUS_GROUPS: { state: TaskState; label: string }[] = [
   { state: 'needs', label: 'Needs you' }, { state: 'running', label: 'Running' }, { state: 'review', label: 'Ready to review' },
   { state: 'blocked', label: 'Blocked' }, { state: 'queued', label: 'Queued' }, { state: 'paused', label: 'Paused' }, { state: 'stopped', label: 'Stopped' },
-  { state: 'backlog', label: 'Backlog' }, { state: 'done', label: 'Done' },
+  { state: 'backlog', label: 'Backlog' }, { state: 'idle', label: 'Ready' }, { state: 'done', label: 'Done' },
 ];
 
 /** A task header chip (DESIGN.md "Chips"): paper surface, 7px radius, meta type. */

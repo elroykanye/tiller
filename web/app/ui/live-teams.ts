@@ -336,7 +336,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       const solo = soloOf(taskId);
       if (solo) {
         const reply = state.current.solos[solo.id];
-        if (reply?.status === 'Completed' && reply.chatBusy && reply.nativeSession) {
+        if (reply && ['Completed', 'Blocked', 'Cancelled', 'Imported'].includes(reply.status) && reply.chatBusy && reply.nativeSession) {
           const { projectId, sessionId } = reply.nativeSession;
           return stopChatWriter(projectId, sessionId);
         }
