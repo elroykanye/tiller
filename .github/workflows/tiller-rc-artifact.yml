@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 35
     env:
       NEXT_TELEMETRY_DISABLED: 1
+      TILLER_SLACK_MCP_CLIENT_ID: ${{ vars.TILLER_SLACK_MCP_CLIENT_ID }}
       TILLER_BUILD_ID: 93a5473518cb03fa98420131201a269b9bbacad0
       TILLER_DEB_SMOKE: 1
       GSETTINGS_BACKEND: memory
