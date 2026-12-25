@@ -59,3 +59,23 @@ test('GPT terminal frame observed before local settlement remains complete', { t
   const result = await output.result();
   assert.equal(result.stopReason, 'stop', 'a terminal completed event must remain completed');
 });
+
+for (const [name, terminal, expected] of [
+  ['failed', { type: 'response.failed', response: { status: 'failed', error: { message: 'fixture failure' } } }, 'error'],
+  ['error', { type: 'error', message: 'fixture error' }, 'error'],
+  ['incomplete token limit', { type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [] } }, 'length'],
+  ['incomplete content filter', { type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [] } }, 'error'],
+  ['malformed completion', { type: 'response.completed', response: { status: 'in_progress', output: [] } }, 'error'],
+]) {
+  test(`GPT terminal ${name} remains authoritative when Stop races`, { timeout: 5000 }, async () => {
+    const controller = new AbortController();
+    const fetch = async () => new Response(`data: ${JSON.stringify(terminal)}\n\n`, {
+      status: 200, headers: { 'content-type': 'text/event-stream' },
+    });
+    const result = await stream(model, context, {
+      apiKey: token, transport: 'sse', fetch, signal: controller.signal,
+      onProviderStreamEvent() { controller.abort(); },
+    }).result();
+    assert.equal(result.stopReason, expected);
+  });
+}
