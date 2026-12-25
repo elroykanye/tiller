@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { stream } from '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/api/openai-codex-responses.js';
 import { runAgentLoop } from '../crates/desktop/pi/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js';
 
-test('a GPT terminal tool call cannot invoke hooks or tools after Stop', { timeout: 5000 }, async () => {
+for (const toolExecution of ['parallel', 'sequential']) test(`a GPT terminal tool call cannot invoke ${toolExecution} hooks or tools after Stop`, { timeout: 5000 }, async () => {
   const controller = new AbortController();
   const tokenPayload = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-only' } })).toString('base64url');
   const model = { id: 'fixture-model', api: 'openai-codex-responses', provider: 'openai-codex', baseUrl: 'https://unused.invalid',
@@ -21,7 +21,7 @@ test('a GPT terminal tool call cannot invoke hooks or tools after Stop', { timeo
     async execute() { toolCalls++; return { content: [], details: {} }; } };
   const prompt = { role: 'user', content: [{ type: 'text', text: 'fixture' }], timestamp: 1 };
   await runAgentLoop([prompt], { messages: [], tools: [tool] }, {
-    model, convertToLlm: async messages => messages,
+    model, toolExecution, convertToLlm: async messages => messages,
     beforeToolCall: async () => { hookCalls++; },
     finishTurn: async ({ message }) => { terminalReason = message.stopReason; return { action: 'end' }; },
   }, async () => {}, controller.signal, (selected, context, options) => stream(selected, context, {

@@ -8,6 +8,11 @@ const digest = createHash('sha256').update(source).digest('hex');
 if (digest !== '339c75c5799ec3baca669114e3779988f819a5479e2b2c43dfa0b0f05b921c92') {
   throw new Error('Unexpected pinned GPT adapter');
 }
+const loopFile = 'crates/desktop/pi/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js';
+let loopSource = await readFile(loopFile, 'utf8');
+if (createHash('sha256').update(loopSource).digest('hex') !== '22ee81f9977e211044c1ad41a763876c793ca7fc1c5b39b9fa7f76f3cb281129') {
+  throw new Error('Unexpected pinned Pi agent loop');
+}
 function replaceOnce(before, after) {
   const position = source.indexOf(before);
   if (position < 0 || source.indexOf(before, position + before.length) !== -1) {
@@ -48,4 +53,23 @@ replaceOnce('            const response = event.response;\n            if (typeo
                 throw new Error("Codex terminal frame conflicts with response status");
             }
             if (typeof response?.end_turn === "boolean") {`);
+const guardAnchor = 'async function prepareToolCall(currentContext, assistantMessage, toolCall, config, signal, tools = currentContext.tools ?? []) {\n    const tool = tools.find((t) => t.name === toolCall.name);';
+const guardPosition = loopSource.indexOf(guardAnchor);
+if (guardPosition < 0 || loopSource.indexOf(guardAnchor, guardPosition + guardAnchor.length) !== -1) {
+  throw new Error('Missing or repeated Pi tool preparation anchor');
+}
+loopSource = loopSource.slice(0, guardPosition) + guardAnchor.replace(
+  '    const tool = tools.find',
+  '    if (signal?.aborted) return { kind: "immediate", result: createErrorToolResult("Operation aborted"), isError: true };\n    const tool = tools.find',
+) + loopSource.slice(guardPosition + guardAnchor.length);
+const hookAnchor = '        const validatedArgs = validateToolArguments(tool, preparedToolCall);\n        if (config.beforeToolCall) {';
+const hookPosition = loopSource.indexOf(hookAnchor);
+if (hookPosition < 0 || loopSource.indexOf(hookAnchor, hookPosition + hookAnchor.length) !== -1) {
+  throw new Error('Missing or repeated Pi pre-tool hook anchor');
+}
+loopSource = loopSource.slice(0, hookPosition) + hookAnchor.replace(
+  '        if (config.beforeToolCall) {',
+  '        if (signal?.aborted) return { kind: "immediate", result: createErrorToolResult("Operation aborted"), isError: true };\n        if (config.beforeToolCall) {',
+) + loopSource.slice(hookPosition + hookAnchor.length);
 await writeFile(file, source);
+await writeFile(loopFile, loopSource);
