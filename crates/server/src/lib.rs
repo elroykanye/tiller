@@ -1624,6 +1624,7 @@ async fn start_task(
             resume_live_input: false,
             delivery: None,
             context_version: None,
+            recovery_run_id: None,
         },
         false,
     )
@@ -1897,11 +1898,12 @@ async fn project_run_conversation(
     } else {
         Vec::new()
     };
-    let recovery_entry = chat.messages.iter().rev().find_map(|message| {
-        (message.recovery_of_run.as_deref() == Some(run.id.as_str()))
-            .then_some(message.native_entry.as_deref())
-            .flatten()
-    });
+    let recovery_entry = chat
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.recovery_of_run.as_deref() == Some(run.id.as_str()))
+        .and_then(|message| message.native_entry.as_deref());
     let mut response = json!({
         "recoveryEntry": recovery_entry,
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
@@ -2614,6 +2616,7 @@ struct Input {
     resume_live_input: bool,
     delivery: Option<DeliveryMode>,
     context_version: Option<String>,
+    recovery_run_id: Option<String>,
 }
 
 async fn send(
@@ -2917,11 +2920,19 @@ async fn deliver_message(
     if data.chats[chat].title == "New chat" && !data.chats[chat].custom_title {
         data.chats[chat].title = chat_titles::placeholder(text);
     }
-    let recovery_run = if existing_request.is_none() && !internal_event && task.is_none() {
-        data.runs
+    let recovery_run = if let Some(run_id) = input.recovery_run_id.as_deref() {
+        let run = data
+            .runs
             .iter()
-            .find(|run| run.chat_id == id && run.status == "Blocked")
-            .map(|run| run.id.clone())
+            .find(|run| run.id == run_id && run.chat_id == id)
+            .ok_or_else(|| {
+                error(
+                    StatusCode::BAD_REQUEST,
+                    "This run does not belong to the chat.",
+                )
+            })?;
+        (existing_request.is_none() && !internal_event && task.is_none() && run.status == "Blocked")
+            .then(|| run.id.clone())
     } else {
         None
     };
@@ -9927,6 +9938,22 @@ mod solo_native_event_tests {
                 && e["text"] == "fixture receipt"));
             drop(runner);
         }
+        let mut saved = tiller_core::load(&runtime.path().join("state.json")).unwrap();
+        add_message(&mut saved.chats[0], "You", "newer unbound retry", None);
+        saved.chats[0].messages.last_mut().unwrap().recovery_of_run = Some("run".into());
+        store(&runtime.path().join("state.json"), &saved).unwrap();
+        let runner =
+            Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi())).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(value) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "run".into())),
+            headers,
+        )
+        .await
+        .unwrap();
+        assert!(value["recoveryEntry"].is_null(), "{value}");
     }
 
     #[tokio::test]

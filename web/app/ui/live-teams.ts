@@ -285,7 +285,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     if (!client.sendChat) throw new Error('This engine cannot send to a solo task.');
     if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
     await intent(`solo|${solo.id}|${text}`, (request_id) => client.sendChat!(solo.chatId,
-      { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id }));
+      { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id, recovery_run_id: solo.id }));
   };
 
   const looseOf = (taskId: string): Chat | undefined =>

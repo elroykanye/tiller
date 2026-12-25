@@ -523,7 +523,7 @@ describe('solo tasks in the live source (audit #6)', () => {
     const { result } = await live(c);
     await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
     await act(() => result.current.routes.onSend!('r2', 'and the tests'));
-    expect(c.sendChat).toHaveBeenCalledWith('c2', expect.objectContaining({ text: 'and the tests', chat_model: 'Claude', run_model: 'Claude', mode: 'Build' }));
+    expect(c.sendChat).toHaveBeenCalledWith('c2', expect.objectContaining({ text: 'and the tests', chat_model: 'Claude', run_model: 'Claude', mode: 'Build', recovery_run_id: 'r2' }));
     expect(c.sendChat.mock.calls[0][1].request_id).toMatch(/^[0-9a-f]{32}$/);
     expect(c.input).not.toHaveBeenCalled();
   });
