@@ -314,15 +314,17 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
 
   it('shows a recovered follow-up while retaining the original blocked run outcome', () => {
     const snap = snapshot(solo('a', { status: 'Blocked' }));
-    const result = { ...read('a', 'recovered', 'a.txt'), status: 'Blocked', chatBusy: false,
+    const result = { ...read('a', 'recovered', 'a.txt'), status: 'Blocked', chatBusy: false, recoveryEntry: 'u2',
       nativeEvents: [
-        { role: 'user' }, { role: 'assistant', stopReason: 'error' },
-        { role: 'user' }, { role: 'assistant', stopReason: 'stop' },
+        { entry: 'u1', role: 'user' }, { role: 'assistant', stopReason: 'error' },
+        { entry: 'u2', role: 'user' }, { role: 'assistant', stopReason: 'stop' },
       ] };
     const { tasks } = workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: result });
     expect(tasks[0]).toMatchObject({ state: 'idle', note: 'Solo · reply completed · original run blocked' });
     const failed = { ...result, nativeEvents: [...result.nativeEvents.slice(0, 3), { role: 'assistant', stopReason: 'error' }] };
     expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: failed }).tasks[0].state).toBe('blocked');
+    const steering = { ...result, recoveryEntry: null };
+    expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: steering }).tasks[0].state).toBe('blocked');
   });
 
   it('shows each solo run only its own messages', () => {

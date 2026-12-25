@@ -120,6 +120,9 @@ pub struct Message {
     pub native_entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_text_bytes: Option<usize>,
+    /// The blocked run this later human instruction was sent after, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_of_run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_permissions: Option<TurnPermissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -520,6 +523,7 @@ pub fn add_message(
     chat.messages.push(Message {
         native_entry: None,
         native_text_bytes: None,
+        recovery_of_run: None,
         turn_permissions: None,
         idle_for_exchange: None,
         assignment_status: None,

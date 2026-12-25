@@ -1897,7 +1897,13 @@ async fn project_run_conversation(
     } else {
         Vec::new()
     };
+    let recovery_entry = chat.messages.iter().rev().find_map(|message| {
+        (message.recovery_of_run.as_deref() == Some(run.id.as_str()))
+            .then_some(message.native_entry.as_deref())
+            .flatten()
+    });
     let mut response = json!({
+        "recoveryEntry": recovery_entry,
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
         "permission": run.permission.map(|permission| if run.status == "Queued" || run_queue::working(&run.status) { chat.mode } else { permission }),
         "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "baseBranch": run.base_branch, "baseRevision": run.base_revision, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
@@ -2911,6 +2917,14 @@ async fn deliver_message(
     if data.chats[chat].title == "New chat" && !data.chats[chat].custom_title {
         data.chats[chat].title = chat_titles::placeholder(text);
     }
+    let recovery_run = if existing_request.is_none() && !internal_event && task.is_none() {
+        data.runs
+            .iter()
+            .find(|run| run.chat_id == id && run.status == "Blocked")
+            .map(|run| run.id.clone())
+    } else {
+        None
+    };
     let message_index = existing_request.unwrap_or_else(|| {
         let index = data.chats[chat].messages.len();
         add_message(&mut data.chats[chat], "You", text, None);
@@ -2922,6 +2936,9 @@ async fn deliver_message(
             .reference_context
             .clone_from(&saved_reference_context);
         message.request_id = input.request_id;
+        if existing_request.is_none() {
+            message.recovery_of_run = recovery_run;
+        }
         if input.auto && !internal_event && native.get(&id).is_ok() {
             message.turn_permissions = Some(tiller_core::TurnPermissions {
                 provider: input.run_model.clone(),
@@ -9856,7 +9873,10 @@ mod solo_native_event_tests {
             transcript,
         )
         .unwrap();
-        let chat = new_chat(session.id.clone(), Some("p".into()));
+        let mut chat = new_chat(session.id.clone(), Some("p".into()));
+        add_message(&mut chat, "You", "retry", None);
+        chat.messages[0].native_entry = Some("u2".into());
+        chat.messages[0].recovery_of_run = Some("run".into());
         let project_record: Project = serde_json::from_value(
             json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
         )
@@ -9895,6 +9915,7 @@ mod solo_native_event_tests {
             .await
             .unwrap();
             assert_eq!(value["status"], "Blocked");
+            assert_eq!(value["recoveryEntry"], "u2");
             let events = value["nativeEvents"].as_array().unwrap();
             assert!(
                 events

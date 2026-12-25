@@ -57,10 +57,9 @@ function soloView(solo: SoloTask, project: string, read?: SoloConversation): Cal
   // A later reply may succeed even though the original run remains blocked. Preserve that history in the note.
   const events = read?.nativeEvents;
   const latestUser = events ? events.length - 1 - [...events].reverse().findIndex((entry) => entry.role === 'user') : -1;
-  const hasUser = events?.some((entry) => entry.role === 'user') === true;
-  const earlierUser = hasUser && latestUser > 0 && events?.slice(0, latestUser).some((entry) => entry.role === 'user');
+  const recoveryWasLatest = latestUser >= 0 && !!read?.recoveryEntry && events?.[latestUser]?.entry === read.recoveryEntry;
   const latestAssistant = events?.slice(latestUser + 1).reverse().find((entry) => entry.role === 'assistant');
-  if (!chatBusy && solo.status === 'Blocked' && earlierUser && latestAssistant?.stopReason === 'stop') {
+  if (!chatBusy && solo.status === 'Blocked' && recoveryWasLatest && latestAssistant?.stopReason === 'stop') {
     return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'idle', note: 'Solo · reply completed · original run blocked', project, lane: null, branch: null };
   }
   const state = SOLO[solo.status] ?? 'blocked';
