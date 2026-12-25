@@ -43,3 +43,19 @@ test('GPT SSE completion remains complete when the signal is aborted later', { t
   controller.abort();
   assert.equal(result.stopReason, 'stop');
 });
+
+// Tiller's completion-wins requirement: a terminal provider frame observed before Stop remains complete.
+test('GPT terminal frame observed before local settlement remains complete', { timeout: 5000 }, async () => {
+  const controller = new AbortController();
+  const terminal = { type: 'response.completed', response: { id: 'fixture', status: 'completed', output: [],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } };
+  const fakeFetch = async () => new Response(new ReadableStream({
+    start(body) { body.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(terminal)}\n\n`)); },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  const output = stream(model, context, {
+    apiKey: token, transport: 'sse', fetch: fakeFetch, signal: controller.signal,
+    onProviderStreamEvent(event) { if (event.type === 'response.completed') controller.abort(); },
+  });
+  const result = await output.result();
+  assert.equal(result.stopReason, 'stop', 'a terminal completed event must remain completed');
+});
