@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   modular-fixtures:
-    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]')"
+    if: "!contains(github.event.head_commit.message, '[bundled-proof]') && !contains(github.event.head_commit.message, '[rust-checkpoint]') && !contains(github.event.head_commit.message, '[retry-checkpoint]') && !contains(github.event.head_commit.message, '[pidns-proof]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -90,3 +90,11 @@ jobs:
           set -o pipefail
           node --test --test-reporter=tap --test-name-pattern='^(an abort acknowledged after completion|conditional stop aborts|a confirmed stop waits|a surviving descendant)' tests/claude-stream.test.mjs | tee "$RUNNER_TEMP/bridge-test.log"
           grep -Eq '^# pass 4$' "$RUNNER_TEMP/bridge-test.log"
+  pidns-feasibility:
+    if: "contains(github.event.head_commit.message, '[pidns-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe existing unprivileged PID namespace support
+        run: python3 tests/provider-pidns-feasibility.py
