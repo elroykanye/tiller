@@ -7230,7 +7230,7 @@ async fn assignment_fixture(
         response["error"]
             .as_str()
             .unwrap()
-            .contains("handling a background delivery"),
+            .contains("This chat is receiving a message"),
         "{response}"
     );
     release.notify_one();
