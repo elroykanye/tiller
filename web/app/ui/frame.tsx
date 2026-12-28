@@ -1062,6 +1062,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 <div className={classes.body} role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                   {view === 'chat' && chats[current.id] ? (
                     <ChatView conversation={chats[current.id]} hasChanges={changesRead && changed > 0}
+                      onOpenHistory={chats[current.id].nativeSession ? () => showPanel('history') : undefined}
                       draft={{
                         text: chatDrafts[current.id] ?? '',
                         setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })),

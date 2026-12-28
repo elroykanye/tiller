@@ -8,6 +8,8 @@ All notable changes to Tiller are listed here. Versions follow [semantic version
 
 - Claude Code requests now pass Pi instructions as system context, omit prior thinking from replayed user messages, and identify team messages correctly. This fixes a reproduced safeguard refusal on an ordinary team task.
 - Managed sessions now offer only tools permitted by the session profile, so a team manager is not offered tools that Tiller would reject.
+- Supported solo Stop and Retry flows keep the original attempt and its partial reply, and require confirmed local cleanup before retrying an interrupted reply. Repeated Retry clicks are tied to the attempt shown in the chat.
+- Managed mail retains recovery records when delivery or settlement cannot be confirmed, and shows a recovery warning with available details for uncertain deliveries without automatically sending them again.
 
 ## [0.2.0] - 2026-12-18
 

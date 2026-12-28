@@ -23,6 +23,7 @@ async function sendFirst(onSend = vi.fn(async () => {}), props: Partial<Paramete
 
 describe('the agent row while a reply is awaited', () => {
   it('distinguishes active mail from an uncertain saved delivery', () => {
+    const openHistory = vi.fn();
     const view = render(<ChatView conversation={{ ...conv([], false), mailRecovery: {
       pendingAdmissions: 1, activeAdmissions: 1, unknownAdmissions: 0, pendingSettlements: 0,
     } }} onAnswer={() => {}} />);
@@ -30,10 +31,12 @@ describe('the agent row while a reply is awaited', () => {
     view.rerender(<ChatView conversation={{ ...conv([], false), mailRecovery: {
       pendingAdmissions: 1, activeAdmissions: 0, unknownAdmissions: 1, pendingSettlements: 0,
       unknownDeliveries: [{ key: 'team-letter-1', source: 'human' }],
-    } }} onAnswer={() => {}} />);
+    } }} onAnswer={() => {}} onOpenHistory={openHistory} />);
     expect(screen.getByRole('alert')).toHaveTextContent('has not yet confirmed');
     expect(screen.getByRole('alert')).toHaveTextContent('Tiller has not resent it');
     expect(screen.getByText(/Source: human/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open session history' }));
+    expect(openHistory).toHaveBeenCalledTimes(1);
   });
   it('shows sending immediately while the engine is still accepting the message', async () => {
     let reject!: (error: Error) => void;
