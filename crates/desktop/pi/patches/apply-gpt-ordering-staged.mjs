@@ -120,6 +120,9 @@ replaceBundle('let response=event.response;typeof response?.end_turn=="boolean"'
 // inputs above have passed their existing integrity checks.
 const sessionFile = await safeFile('node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js');
 let session = await readFile(sessionFile, 'utf8');
+const rpcFile = await safeFile('node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js');
+let rpc = await readFile(rpcFile, 'utf8');
+if (createHash('sha256').update(rpc).digest('hex') !== 'c6fa9b9be113283f71be4a1bfdd8d248ad6f01886e556b6b75a824c71a8b342a') throw new Error('Unexpected pinned modular Pi RPC');
 const sessionBundleFile = await safeFile('node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-MM3LKT73.js');
 let sessionBundle = await readFile(sessionBundleFile, 'utf8');
 if (createHash('sha256').update(session).digest('hex') !== 'b87b7ed26b703d6af3655b075f764f981009ecadad2313bd3cee54c918f0b866') throw new Error('Unexpected pinned modular Pi session');
@@ -133,6 +136,10 @@ function replaceSessionBundle(before, after) {
   if (parts.length !== 2) throw new Error(`Unexpected bundled mail anchor: ${before.slice(0, 80)}`);
   sessionBundle = parts.join(after);
 }
+const rpcShutdown = 'shutdownHandler: () => {\n                shutdownRequested = true;\n            },';
+if (rpc.split(rpcShutdown).length !== 2) throw new Error('Unexpected modular RPC shutdown anchor');
+rpc = rpc.replace(rpcShutdown, 'shutdownHandler: () => {\n                shutdownRequested = true;\n                if (process.env.TILLER_NATIVE_SURFACE === "headless") setImmediate(() => { if (shuttingDown) return; if (session.isIdle) void checkShutdownRequested(); else { shutdownRequested = false; process.emit("tiller:headless-shutdown-cancelled"); } });\n            },');
+replaceSessionBundle('shutdownHandler:()=>{shutdownRequested=!0},onError:err=>', 'shutdownHandler:()=>{shutdownRequested=!0,process.env.TILLER_NATIVE_SURFACE==="headless"&&setImmediate(()=>{shuttingDown||(session.isIdle?checkShutdownRequested():(shutdownRequested=!1,process.emit("tiller:headless-shutdown-cancelled")))})},onError:err=>');
 const mailScopeBefore = '        let inputIds;\n        let revision;';
 const mailScopeAfter = `        // Mail settlement is tracked independently of single-owner Stop.
         // Only inputs actually present in this provider projection qualify.
@@ -183,3 +190,4 @@ await writeFile(loopFile, loopSource);
 await writeFile(bundleFile, bundle);
 await writeFile(sessionBundleFile, sessionBundle);
 await writeFile(sessionFile, session);
+await writeFile(rpcFile, rpc);

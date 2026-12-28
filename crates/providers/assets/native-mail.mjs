@@ -105,7 +105,7 @@ export function installMail(pi,lease){
     try{unlinkSync(join(recovery,recoveryName(kind,id)));}catch(error){if(error.code!=='ENOENT')throw error;}
     const fd=openSync(recovery,'r');try{fsyncSync(fd);}finally{closeSync(fd);}
   }
-  let watcher,ctx,draining=false,again=false,external=false,stopDeferred,stopRetryTimer,stopRetryDelay=250,stopListening=false;
+  let watcher,ctx,draining=false,again=false,external=false,stopDeferred,stopRetryTimer,stopRetryDelay=250,stopListening=false,headlessIdleTimer;
   const queued=new Set();
   let closing=false,retiring=false,retirementAcknowledged=false,retirementGeneration,retirementTimer,settlementHandlers=0,settlementTimer,settlementRunning=false,settlementDelay=1000;
   const pendingMailTurns=new Map();
@@ -115,7 +115,7 @@ export function installMail(pi,lease){
     try{return await handler(...args);}
     finally{
       settlementHandlers--;checkRetirement();
-      if(process.env.TILLER_NATIVE_SURFACE==='headless')setImmediate(()=>closeHeadless(ctx));
+      if(process.env.TILLER_NATIVE_SURFACE==='headless')setImmediate(()=>{void drain().then(()=>closeHeadless(ctx)).catch(reportError);});
     }
   });
   const retirementRequest=join(lease.dir,'mail-retire-'+lease.epoch);
@@ -148,6 +148,7 @@ export function installMail(pi,lease){
     closing=true;
     watcher?.close();
     clearTimeout(stopRetryTimer);
+    clearTimeout(headlessIdleTimer);headlessIdleTimer=undefined;
     clearInterval(retirementTimer);
     clearTimeout(settlementTimer);
     process.off('tiller:mail-settled',onMailSettled);
@@ -163,6 +164,14 @@ export function installMail(pi,lease){
         || settlementHandlers || settlementRunning || pendingMailTurns.size || unsettledMail.size)return;
     closeDeliveryWatch();
     context.shutdown();
+  }
+  function scheduleHeadlessIdle(){
+    if(closing || headlessIdleTimer || process.env.TILLER_NATIVE_SURFACE!=='headless')return;
+    headlessIdleTimer=setTimeout(()=>{
+      headlessIdleTimer=undefined;
+      void drain().then(()=>closeHeadless(ctx)).catch(reportError).finally(scheduleHeadlessIdle);
+    },5000);
+    headlessIdleTimer.unref();
   }
   const txt={type:'string'};
   lease.tools=new Set();
@@ -489,6 +498,18 @@ export function installMail(pi,lease){
   }
   const scheduleStopRetry=()=>{if(!stopRetryTimer && !closing && pendingStopMail()){const delay=stopRetryDelay;stopRetryDelay=Math.min(stopRetryDelay*2,4000);stopRetryTimer=setTimeout(()=>{stopRetryTimer=undefined;startDrain();scheduleStopRetry();},delay);stopRetryTimer.unref();}};
   const onStopFinished=()=>{if(!closing){if(draining)again=true;else setImmediate(startDrain);}};
+  const resumeAfterShutdownCancelled=()=>{
+    if(!closing)return;
+    closing=false;
+    process.on('tiller:mail-settled',onMailSettled);
+    if(!stopListening){process.on('tiller:operation-stop-finished',onStopFinished);stopListening=true;}
+    retirementTimer=setInterval(checkRetirement,250);
+    retirementTimer.unref();
+    watcher=watchFolder(messages,name=>{if(!name||name==='.wake'||name.endsWith('.json'))startDrain();});
+    void retrySavedSettlements();
+    scheduleHeadlessIdle();
+    setImmediate(startDrain);
+  };
   const onMailSettled=event=>{
     if(typeof event?.operationId!=='string' || !event.operationId || !Array.isArray(event.deliveries))return;
     try{
@@ -527,6 +548,7 @@ export function installMail(pi,lease){
     }
     if(unresolvedAdmission)reportError(Error('A saved mail delivery needs recovery; it has not been sent again.'));
     process.on('tiller:mail-settled',onMailSettled);
+    process.on('tiller:headless-shutdown-cancelled',resumeAfterShutdownCancelled);
     void retrySavedSettlements();
     retirementTimer=setInterval(checkRetirement,250);
     retirementTimer.unref();
@@ -687,8 +709,7 @@ export function installMail(pi,lease){
     });
     // Another owner can consume the mail before this client wins the lock.
     pi.on('session_start',(_,context)=>{
-      const timer=setTimeout(()=>{if(context.isIdle() && !draining && !queued.size && !pendingStopMail())closeHeadless(context);},5000);
-      timer.unref();
+      scheduleHeadlessIdle();
     });
   }
   pi.on('agent_settled',()=>{if(process.env.TILLER_NATIVE_SURFACE!=='headless')setImmediate(startDrain);});
@@ -699,7 +720,7 @@ export function installMail(pi,lease){
     if(external && !teamMcp && !['script_list','script_run','team_status','team_contact','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_request_review','team_verify','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','prepare_npm_dependencies','review_assignment','return_assignment','project_roots'].includes(event.toolName))
       return {block:true,reason:'A session notification cannot authorize this action. A human turn is required.'};
   });
-  pi.on('session_shutdown',closeDeliveryWatch);
+  pi.on('session_shutdown',()=>{closeDeliveryWatch();process.off('tiller:headless-shutdown-cancelled',resumeAfterShutdownCancelled);});
   // The lane may ask for one more provider request at a settle boundary.
   // A persisted marker fences replay across compaction, resume and takeover.
   let nextStep;

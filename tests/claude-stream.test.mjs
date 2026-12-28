@@ -182,7 +182,7 @@ async function pi(extensions, fixtureExtension, extraEnv = {}, enableTools = fal
     throw Error(`Fixture processes did not exit; evidence retained at ${tmp}`);
   };
   const releaseFirst = () => writeFile(barrier, 'release');
-  return { send, until, turn, calls, saved, close, events, releaseFirst, mailReceipt: `${barrier}.mail`, fixtureRoot: tmp };
+  return { send, until, turn, calls, saved, close, events, releaseFirst, exitCode: () => child.exitCode, mailReceipt: `${barrier}.mail`, fixtureRoot: tmp };
 }
 
 if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test('a managed mail turn reports its exact settlement and permits a later turn', async () => {
@@ -257,7 +257,7 @@ export default function(pi) {
   } finally { await p.close(); }
 });
 
-if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test('a real managed mailbox delivers a human letter after an hourly reply', async () => {
+for (const surface of ['desktop','headless']) if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test(`a real managed mailbox delivers a human letter after an hourly reply (${surface})`, async () => {
   const extension = `import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:net';
@@ -287,9 +287,8 @@ export default async function(pi) {
   });
   pi.on('session_shutdown',()=>server.close());
 }`;
-  // Keep the owner alive so this probes the mailbox, independent of headless re-arming.
   const sdk=fileURLToPath(new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js',import.meta.url));
-  const p = await pi([bridge], extension, {TILLER_NATIVE_SURFACE:'desktop',TILLER_TOOL_ACCESS:'project',WORKBENCH_PI_SDK:sdk}, true);
+  const p = await pi([bridge], extension, {TILLER_NATIVE_SURFACE:surface,TILLER_TOOL_ACCESS:'project',WORKBENCH_PI_SDK:sdk}, true);
   try {
     const mail=join(p.fixtureRoot,'managed','mail');
     await p.until(() => existsSync(join(p.fixtureRoot,'release-first.filtered')), 'native tool profile to filter declarations');
@@ -305,6 +304,10 @@ export default async function(pi) {
     const calls=await p.calls();
     const turns=calls.filter(call=>call.event==='message' && calls.some(start=>start.event==='start' && start.pid===call.pid && start.args.includes('-p')));
     assert.deepEqual(turns.map(call=>call.turn),['turn number 1','turn number 2'],'each mail delivery invokes one provider turn');
+    if(surface==='headless') {
+      await p.until(() => p.exitCode() !== null, 'headless RPC to exit');
+      assert.equal(p.exitCode(),0,'headless owner must exit cleanly after draining mail');
+    }
   } catch(error) {
     const mail=join(p.fixtureRoot,'managed','mail');
     const recovery=await readdir(join(mail,'recovery')).catch(()=>[]);
