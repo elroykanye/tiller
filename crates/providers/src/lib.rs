@@ -33,6 +33,9 @@ use tokio::{
 /// How long a model catalog read from Pi is reused before it is read again.
 const MODEL_CATALOG_FRESH: Duration = Duration::from_secs(60);
 
+#[cfg(all(feature = "test-supervisor", not(debug_assertions)))]
+compile_error!("The test supervisor feature requires debug assertions");
+
 pub struct Engine {
     sessions: PathBuf,
     assets: PathBuf,
@@ -56,6 +59,8 @@ pub struct Engine {
     provider_keys: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     /// Opens the pipe those keys travel through; tests replace it to make delivery fail.
     key_pipe: fn() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)>,
+    #[cfg(feature = "test-supervisor")]
+    test_supervisor: std::sync::Mutex<Option<PathBuf>>,
     settings: std::sync::Mutex<PiSettings>,
     harness: std::sync::Mutex<HarnessSettings>,
 }
@@ -648,6 +653,36 @@ const SESSION_PROJECT_TOOLS: &[&str] = &[
 ];
 
 impl Engine {
+    /// Explicit per-engine test hook; feature-gated and requiring debug assertions.
+    #[cfg(feature = "test-supervisor")]
+    pub fn set_test_supervisor(&self, path: &Path) -> std::io::Result<()> {
+        let path = fs::canonicalize(path)?;
+        if path.file_name().and_then(|name| name.to_str()) != Some("tiller") || !path.is_file() {
+            return Err(std::io::Error::other("Invalid test supervisor executable"));
+        }
+        *self
+            .test_supervisor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(path);
+        Ok(())
+    }
+
+    /// The real desktop executable, or an explicitly supplied test executable.
+    pub fn supervisor_executable(&self) -> Option<PathBuf> {
+        #[cfg(feature = "test-supervisor")]
+        if let Some(path) = self
+            .test_supervisor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+        {
+            return Some(path);
+        }
+        std::env::current_exe()
+            .ok()
+            .filter(|path| path.file_name().is_some_and(|name| name == "tiller"))
+    }
+
     /// Prepare bundled helpers in a caller-owned private state directory.
     pub fn new(state: PathBuf, claude: PathBuf, claude_bridge: PathBuf) -> std::io::Result<Self> {
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -772,6 +807,8 @@ impl Engine {
             model_generation: std::sync::atomic::AtomicU64::new(0),
             provider_keys: Default::default(),
             key_pipe: std::io::pipe,
+            #[cfg(feature = "test-supervisor")]
+            test_supervisor: std::sync::Mutex::new(None),
             pi_project_trust: std::sync::Mutex::new(
                 match fs::read(assets.join("tiller-pi-project-trust.json")) {
                     Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -1889,12 +1926,7 @@ impl Engine {
         delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
         if supervise {
-            if !cfg!(target_os = "linux")
-                || !std::env::current_exe()
-                    .ok()
-                    .and_then(|path| path.file_name().map(|name| name == "tiller"))
-                    .unwrap_or(false)
-            {
+            if !cfg!(target_os = "linux") || self.supervisor_executable().is_none() {
                 return Err(TurnError::NotStarted { message: "This session cannot verify local cleanup on this installation. No reply was started.".into() });
             }
             tokio::time::timeout(
@@ -2119,10 +2151,7 @@ impl Engine {
             .filter(|_| {
                 use_rpc
                     && managed.is_some()
-                    && std::env::current_exe()
-                        .ok()
-                        .and_then(|path| path.file_name().map(|name| name == "tiller"))
-                        .unwrap_or(false)
+                    && self.supervisor_executable().is_some()
                     && matches!(self.native_registry().owner(transcript), Ok(None))
             });
         #[cfg(not(target_os = "linux"))]
@@ -3929,6 +3958,23 @@ mod tests {
         saved_tool_activity,
     };
     use std::path::Path;
+
+    #[cfg(feature = "test-supervisor")]
+    #[test]
+    fn test_supervisor_is_never_selected_without_explicit_configuration() {
+        let state = tempfile::tempdir().unwrap();
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap();
+        assert_ne!(
+            std::env::current_exe().unwrap().file_name().unwrap(),
+            "tiller"
+        );
+        assert!(engine.supervisor_executable().is_none());
+    }
 
     // Elroy, 15 Dec: Settings "didn't load". Every open started a fresh Pi to list models (about 2 s each), once per
     // section that asked. The catalog is now read once and shared until it is cleared or goes stale.

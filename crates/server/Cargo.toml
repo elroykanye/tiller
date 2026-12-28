@@ -4,6 +4,9 @@ version.workspace = true
 license.workspace = true
 edition.workspace = true
 
+[features]
+test-supervisor = ["tiller-providers/test-supervisor"]
+
 [dependencies]
 libc = "0.2"
 url = "2"

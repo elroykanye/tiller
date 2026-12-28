@@ -4,6 +4,9 @@ version.workspace = true
 license.workspace = true
 edition.workspace = true
 
+[features]
+test-supervisor = []
+
 [dependencies]
 tiller-native-sessions = { path = "../native-sessions" }
 libc = "0.2"

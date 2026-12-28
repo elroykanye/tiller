@@ -3767,10 +3767,7 @@ fn launch_chat(
                         && !delegated
                         && role == tiller_core::SessionRole::Independent
                         && session == job_id
-                        && std::env::current_exe()
-                            .ok()
-                            .and_then(|path| path.file_name().map(|name| name == "tiller"))
-                            .unwrap_or(false);
+                        && app.engine.supervisor_executable().is_some();
                     let turn = app.engine.call_with_chat_tools_tagged_owned(
                         &provider,
                         &folder,
@@ -10429,6 +10426,12 @@ pub struct Runner {
 }
 
 impl Runner {
+    /// Configure the Cargo-built helper for isolated integration fixtures only.
+    #[cfg(feature = "test-supervisor")]
+    pub fn set_test_supervisor(&self, path: &FsPath) -> io::Result<()> {
+        self.app.engine.set_test_supervisor(path)
+    }
+
     pub fn open(runtime: &FsPath, ui_origin: String) -> io::Result<Self> {
         Self::open_with_pi(runtime, ui_origin, None)
     }

@@ -1266,6 +1266,14 @@ globalThis.setTimeout = function(callback, delay, ...args) {
         claude_bridge: bundled.claude_bridge.clone(),
     };
     let runner = Runner::open_with_pi(&state, ORIGIN.into(), Some(bundled)).unwrap();
+    if matches!(
+        scenario,
+        ManagedFixture::Recovery | ManagedFixture::Lifecycle
+    ) {
+        runner
+            .set_test_supervisor(std::path::Path::new(env!("CARGO_BIN_EXE_tiller")))
+            .unwrap();
+    }
     fs::write(assets.join("connect.mjs"),
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;

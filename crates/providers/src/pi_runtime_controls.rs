@@ -349,11 +349,9 @@ impl Engine {
             return Ok(self.pi_command());
         };
         let mut command = if let Some((attempt, transcript)) = attempt {
-            let executable =
-                std::env::current_exe().map_err(|_| "Could not locate the Tiller supervisor.")?;
-            if executable.file_name().and_then(|name| name.to_str()) != Some("tiller") {
-                return Err("The packaged Tiller supervisor is unavailable.".into());
-            }
+            let executable = self
+                .supervisor_executable()
+                .ok_or("The packaged Tiller supervisor is unavailable.")?;
             let mut command = self.command(executable);
             command
                 .kill_on_drop(false)
