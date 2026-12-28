@@ -92,7 +92,7 @@ function fromSpec(spec: TemplateSpec): Partial<WState> {
 
 function initial(p: TeamWizardProps): WState {
   const base: WState = {
-    step: 0, tpl: null, name: 'New team', managerModel: p.models[0] ?? null, source: 'jira',
+    step: 0, tpl: null, name: 'New team', managerModel: p.models[0] ?? null, source: 'conversation',
     query: 'sprint in openSprints() AND assignee = currentUser()', goal: '', picked: [], jobs: ['hourly', 'idle', 'handover'],
     // Null is not chosen; zero is an explicitly selected unlimited local budget.
     rules: { ...AUTH_DEFAULT }, lanes: [], dailyTokens: null, exhaustion: 'pause', smallerModels: {},
@@ -336,7 +336,7 @@ export function TeamWizard(props: TeamWizardProps) {
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
             </button>
           ))}
-          <button type="button" role="radio" aria-checked={w.tpl === 'empty'} onClick={() => { setError(null); up({ tpl: 'empty', lanes: [] }); }}>
+          <button type="button" role="radio" aria-checked={w.tpl === 'empty'} onClick={() => { setError(null); up({ tpl: 'empty', lanes: [], source: 'conversation' }); }}>
             <b>Start empty</b>Just the manager. Add lanes yourself.
             <span className="c-pills"><span data-manager="true">Manager</span></span>
           </button>

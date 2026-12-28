@@ -782,6 +782,7 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                 if messages.last().is_some_and(|message| message["content"].to_string().contains("Write a title for a chat")) {
                     return fixture_completion(0, None, "NONE").into_response();
                 }
+                let _ = fs::write(dossier.join("fixture-provider-non-title"), b"yes");
                 if matches!(scenario,ManagedFixture::Script|ManagedFixture::ScriptDeny) {
                     let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="script_run");
                     if !invoked {return fixture_completion(messages.len(),Some(("script_run",json!({"name":"fixture","arguments":[]}))),"").into_response();}
@@ -5470,10 +5471,45 @@ async fn conversational_team_fixture(
         .await;
         match result {
             Ok(team) => team,
-            Err(_) => panic!(
-                "conversational team did not reach the expected state: {}",
-                request(router, url, None).await
-            ),
+            Err(_) => {
+                let board = request(router, url, None).await;
+                if let Some(manager) = board["teams"][0]["manager"]["id"].as_str()
+                    && let Some(root) = std::env::var_os("TILLER_MANAGED_CHAT_CYCLE_FIXTURE")
+                {
+                    let root = std::path::PathBuf::from(root);
+                    eprintln!(
+                        "fixture provider received a non-title request: {}",
+                        root.join("fixture-provider-non-title").exists()
+                    );
+                    let dir = root.join("tiller-state/native-v1").join(manager);
+                    let owner: Option<Value> = fs::read(dir.join("owner.json"))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                    eprintln!(
+                        "fixture manager owner: {} delivery error: {} unresolved admission: {}",
+                        owner.as_ref().is_some_and(|value| value["pid"].is_number()),
+                        dir.join("delivery-error.json").exists(),
+                        dir.join("admission-unresolved.json").exists()
+                    );
+                    if let Ok(files) = fs::read_dir(dir.join("mail")) {
+                        eprintln!(
+                            "fixture manager mail entries: {}",
+                            files.filter_map(Result::ok).count()
+                        );
+                    }
+                    if let Some(project) = board["teams"][0]["manager"]["projectId"].as_str() {
+                        let path = format!("/api/v1/projects/{project}/sessions/{manager}");
+                        let (status, snapshot) = call(router, &path, None).await;
+                        eprintln!(
+                            "fixture manager session {status}: state={} entries={} mailRecovery={}",
+                            snapshot["state"],
+                            snapshot["entries"].as_array().map_or(0, Vec::len),
+                            snapshot["mailRecovery"]["unknownAdmissions"]
+                        );
+                    }
+                }
+                panic!("conversational team did not reach the expected state: {board}")
+            }
         }
     }
     async fn say(router: &Router, url: &str, commands: &str, id: &str, key: &str, text: &str) {

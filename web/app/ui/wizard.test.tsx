@@ -29,6 +29,17 @@ async function choose(label: string, option: string, n = 0) {
 }
 
 describe('New team', () => {
+  it('starts an empty team from chat even after selecting a different starter', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await next();
+    expect(screen.getByRole('radio', { name: 'What I tell it in chat' })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
+    await choose('Daily token budget', 'No local limit');
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect((sent(p)[0] as Extract<Command, { kind: 'create' }>).spec.source).toEqual({ kind: 'conversation' });
+  });
   it('allows leaving after an uncertain create but prevents a duplicate retry in the same form', async () => {
     const p = setup({ dispatch: vi.fn().mockRejectedValue(new Error('Team request timed out. The action may still have been applied; check the team board before trying again.')) });
     await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
