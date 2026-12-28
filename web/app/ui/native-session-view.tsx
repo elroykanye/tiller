@@ -28,6 +28,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   const [draftKeyReady, setDraftKeyReady] = useState<string | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, boolean>>({});
+  const [recoveryChoice, setRecoveryChoice] = useState<{ key: string; nonce: string } | null>(null);
   const attempt = useRef<Attempt | null>(null);
   // Your message, shown the moment you send it until the session's own entry carries it (Elroy, 8 Dec: "takes a few
   // business days to reflect on the UI"); `seen` counts your rows with these words at send time, so a repeat waits.
@@ -112,6 +113,17 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     catch (problem) { setError(reason(problem)); }
     finally { setBusy(false); }
   };
+  const decideRecovery = async () => {
+    if (!recoveryChoice || busy || readError || refreshing) return;
+    setBusy(true); setError(null);
+    try {
+      const result = await request<{ recorded?: boolean }>(`${endpoint}/mail/${encodeURIComponent(recoveryChoice.key)}/recovery`,
+        { action: 'continue_without_redelivery', nonce: recoveryChoice.nonce });
+      if (!result.recorded) throw new Error('The recovery choice was not recorded.');
+      setRecoveryChoice(null); setNotice('The choice is saved. Check session history for any later delivery result.'); setRound((value) => value + 1);
+    } catch (problem) { setError(reason(problem)); }
+    finally { setBusy(false); }
+  };
   const answer = async (approval: NonNullable<NativeSessionInspection['approvals']>[number], approved: boolean) => {
     if (busy || readError || refreshing) return;
     setBusy(true); setError(null);
@@ -149,6 +161,21 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
       <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, true)}>{approval.tool === 'script_run' ? 'Allow once' : 'Allow edit'}</Button></>}
     </article>)}
     {data?.live_inputs?.map((input) => <p className="c-meta" key={input.id}>{input.action === 'follow_up' ? 'Follow-up' : 'Steering'} · {input.status}: {input.text}</p>)}
+    {!!data?.mailRecovery?.laterEvidence && <p className="c-meta" role="status">New evidence exists for a delivery you chose not to resend. Check the session history and sender’s results.</p>}
+    {!!data?.mailRecovery?.unknownAdmissions && <section aria-label="Unconfirmed deliveries">
+      <p className="c-meta">A delivery has an unknown outcome. Check the session history and the sender’s results; work may already have happened.</p>
+      {data.mailRecovery.unknownDeliveries?.map((delivery) => <div key={delivery.key}>
+        <p className="c-meta">Delivery: {delivery.key} · Source: {delivery.source ?? 'unavailable'}</p>
+        {delivery.canDecide && delivery.nonce ? <Button variant="default" type="button" disabled={busy || !!readError || refreshing}
+          onClick={() => setRecoveryChoice({ key: delivery.key, nonce: delivery.nonce! })}>Review recovery choice</Button>
+          : <p className="c-meta">This delivery needs further recovery before Tiller can offer that choice.</p>}
+      </div>)}
+    </section>}
+    {recoveryChoice && <div role="dialog" aria-modal="true" aria-label="Confirm delivery recovery">
+      <p>The outcome of this delivery is still unknown. Tiller will keep that record and will not send this message again. Existing work may still have effects. Tiller checks the latest history and may ask you to try again if the session is still working.</p>
+      <Button variant="default" type="button" disabled={busy} onClick={() => setRecoveryChoice(null)}>Go back</Button>
+      <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void decideRecovery()}>Confirm: do not send again</Button>
+    </div>}
     {draftError && <p className="c-meta" role="status">{draftError}</p>}
     {notice && <p className="c-meta" role="status">{notice}</p>}{error && <p className="c-meta" role="alert">{error}</p>}
     <label>Message <textarea className="c-field" value={text} disabled={!data || busy} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {

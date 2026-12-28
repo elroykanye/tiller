@@ -251,6 +251,11 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
     use std::io::Read;
     use sha2::{Digest, Sha256};
     let directory = registry.directory(id)?.join("mail").join("recovery");
+    let team_bound = match fs::symlink_metadata(registry.directory(id)?.join("team-binding.json")) {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -261,6 +266,7 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
     let mut active = 0usize;
     let mut settlements = 0usize;
     let mut no_redelivery = 0usize;
+    let mut later_evidence = 0usize;
     let mut unknown_deliveries = Vec::new();
     for entry in entries {
         let entry = entry?;
@@ -283,6 +289,15 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
         if valid && let Some(key) = admission.as_ref().and_then(|item| item["key"].as_str())
             && registry.no_redelivery(id, key)? {
             no_redelivery += 1;
+            let received = directory.parent().unwrap().join(format!("{key}.received"));
+            let observed = directory.join(format!("observed-{:x}.json", Sha256::digest(key.as_bytes())));
+            for path in [received, observed] {
+                match fs::symlink_metadata(path) {
+                    Ok(_) => { later_evidence += 1; break; },
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+                    Err(error) => return Err(error),
+                }
+            }
             continue;
         }
         let uncertain = admission.as_ref().and_then(|item| item["key"].as_str()).map(|key| {
@@ -328,13 +343,13 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
                     });
                     let nonce = admission.as_ref().and_then(|item| item["nonce"].as_str())
                         .filter(|nonce| Uuid::parse_str(nonce).is_ok_and(|value| value.to_string() == *nonce));
-                    unknown_deliveries.push(json!({"key":key,"source":source,"nonce":nonce}));
+                    unknown_deliveries.push(json!({"key":key,"source":source,"nonce":nonce,"canDecide":!team_bound && nonce.is_some()}));
                 }
             }
         }
     }
     if admissions == 0 && settlements == 0 { return Ok(None); }
-    Ok(Some(json!({"pendingAdmissions":admissions,"activeAdmissions":active,"unknownAdmissions":unknown,"noRedeliveryDecisions":no_redelivery,"pendingSettlements":settlements,"unknownDeliveries":unknown_deliveries})))
+    Ok(Some(json!({"pendingAdmissions":admissions,"activeAdmissions":active,"unknownAdmissions":unknown,"noRedeliveryDecisions":no_redelivery,"laterEvidence":later_evidence,"pendingSettlements":settlements,"unknownDeliveries":unknown_deliveries})))
 }
 
 pub(super) async fn inspect(
@@ -1177,6 +1192,36 @@ pub(super) fn held_messages(registry: &Registry, id: &str) -> io::Result<Vec<Val
 #[derive(Deserialize)]
 pub(super) struct MailDecision {
     approved: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MailRecoveryDecision {
+    action: String,
+    nonce: String,
+}
+
+pub(super) async fn decide_mail_recovery(
+    State(app): State<Arc<App>>,
+    Path((pid, id, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(decision): Json<MailRecoveryDecision>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if decision.action != "continue_without_redelivery" {
+        return Err(error(StatusCode::BAD_REQUEST, "Choose a recovery action."));
+    }
+    let registry = registry_for(&app, &pid, &id).await?;
+    // Team deliveries can have moved to another lane session. Do not expose a
+    // same-session decision until that handoff is reconciled as well.
+    match fs::symlink_metadata(registry.directory(&id).map_err(native_error)?.join("team-binding.json")) {
+        Ok(_) => return Err(error(StatusCode::CONFLICT, "This team delivery needs lane recovery before it can be decided here.")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+        Err(e) => return Err(native_error(e)),
+    }
+    registry.record_no_redelivery(&id, &key, &decision.nonce, &decision.nonce).map_err(native_error)?;
+    wake_addressed(&app, &id).await;
+    Ok(Json(json!({"recorded":true,"redelivery":"disabled"})))
 }
 pub(super) async fn release_mail(
     State(app): State<Arc<App>>,

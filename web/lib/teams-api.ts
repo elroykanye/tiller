@@ -214,7 +214,7 @@ export interface NativeSessionStatus {
   state: 'idle' | 'starting' | 'working'; owner: NativeOwner | null; context: NativeContext | null;
   approvals: NativeEditApproval[]; held: HeldMessage[];
 }
-export interface MailRecovery { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; unknownDeliveries?: { key: string; source: string | null; nonce?: string | null }[] }
+export interface MailRecovery { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; laterEvidence?: number; unknownDeliveries?: { key: string; source: string | null; nonce?: string | null; canDecide?: boolean }[] }
 
 /** Also accepts 0.1 histories and an empty conversation before the first inspection. */
 export interface NativeConversation extends Partial<NativeSessionStatus> {

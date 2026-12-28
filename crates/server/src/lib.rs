@@ -9543,6 +9543,10 @@ impl Runner {
                     post(native_sessions::release_mail),
                 )
                 .route(
+                    "/api/v1/projects/{pid}/sessions/{id}/mail/{key}/recovery",
+                    post(native_sessions::decide_mail_recovery),
+                )
+                .route(
                     "/api/v1/projects/{pid}/sessions/{id}/activate",
                     post(native_sessions::activate),
                 )

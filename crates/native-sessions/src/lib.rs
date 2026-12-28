@@ -105,6 +105,9 @@ impl Registry {
             std::fs::TryLockError::Error(error) => error,
         })?;
         let _admission = self.lock_admission(id)?;
+        if evidence_exists(&self.directory(id)?.join("team-binding.json"))? {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "This team delivery needs lane recovery before it can be decided here"));
+        }
         let directory = self.directory(id)?.join("mail");
         let recovery = directory.join("recovery");
         let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
@@ -116,6 +119,12 @@ impl Registry {
         if admission["version"] != 1 || admission["session"] != id || admission["key"] != key
             || admission["nonce"] != nonce || envelope["version"] != 1 || envelope["target"] != id || envelope["key"] != key {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Delivery identity changed"));
+        }
+        let decision_path = recovery.join(format!("no-redelivery-{digest}.json"));
+        if evidence_exists(&decision_path)? {
+            let saved: Value = serde_json::from_slice(&read_disposition_evidence(&decision_path)?)?;
+            if self.no_redelivery(id, key)? && saved["decision"] == decision && saved["nonce"] == nonce { return Ok(()); }
+            return Err(io::Error::other("Another delivery decision already exists"));
         }
         if evidence_exists(&directory.join(format!("{key}.received")))? {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "The delivery was recorded in the session; inspect it before deciding"));

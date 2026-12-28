@@ -3395,6 +3395,51 @@ fn release_board_slot(
     )?;
     Ok(())
 }
+
+/// Confirm an earlier writer's settlement only when its exact team event was committed.
+pub(super) fn saved_mail_settlement_receipt(app: &App, session: &str, saved: &Value, delivery: &Value) -> Result<bool, String> {
+    let registry = app.engine.native_registry();
+    let binding: Binding = serde_json::from_reader(fs::File::open(registry.directory(session).map_err(|e| e.to_string())?.join("team-binding.json"))
+        .map_err(|_| "Saved session has no team binding")?).map_err(|_| "Invalid saved team binding")?;
+    let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
+    let team = store.team(&binding.project, &binding.team).map_err(|e| format!("{e:?}"))?;
+    let member = if let Some(lane_id) = binding.lane.as_ref() {
+        team["lanes"].as_array().into_iter().flatten().any(|lane| lane["id"] == *lane_id &&
+            (lane["session"]["id"] == session || lane["previousSessions"].as_array().into_iter().flatten().any(|old| old["id"] == session)))
+    } else { binding.team == session && team["manager"]["id"] == session };
+    if !member { return Err("Saved session is no longer part of this team history".into()); }
+    let key = saved["key"].as_str().ok_or("Missing saved delivery key")?;
+    let nonce = saved["nonce"].as_str().ok_or("Missing saved delivery nonce")?;
+    let epoch = saved["epoch"].as_str().ok_or("Missing saved writer epoch")?;
+    if saved["version"] != 1 || saved["session"] != session || Uuid::parse_str(nonce).is_err()
+        || Uuid::parse_str(epoch).is_err() || delivery["type"] != "custom_message"
+        || delivery["customType"] != "tiller.delivery" || delivery["id"] != saved["deliveryEntry"]
+        || delivery["details"]["key"] != key || delivery["details"]["tillerMailNonce"] != nonce {
+        return Err("Saved settlement does not match its delivery".into());
+    }
+    let (receipt_key, event) = match saved["operation"].as_str() {
+        Some("board_settled") if key.starts_with("team-letter-") || key.starts_with("team-decision-") => {
+            let lane = binding.lane.as_ref().ok_or("Saved board settlement has no lane")?;
+            let digest = format!("{:x}", Sha256::digest(format!("{lane}/{epoch}/{key}")));
+            (format!("end-board-{digest}"), tiller_teams::RuntimeEvent::MailEnded {
+                lane_id: lane.clone(), key: key.into(), epoch: epoch.into(),
+            })
+        }
+        Some("team_plan_settled") if binding.lane.is_none() && delivery["details"]["source"] == "service" => {
+            let generation = if key == "team-plan" { 0 } else {
+                key.strip_prefix("team-plan-").and_then(|n| n.parse::<u64>().ok())
+                    .filter(|n| *n > 0 && key == format!("team-plan-{n}"))
+                    .ok_or("Invalid saved planning generation")?
+            };
+            (format!("planning-failed-{key}"), tiller_teams::RuntimeEvent::PlanningFailed {
+                generation, session_id: session.into(), key: key.into(),
+            })
+        }
+        _ => return Err("Saved settlement cannot be reconciled this way".into()),
+    };
+    store.runtime_receipt(&binding.project, &binding.team, &receipt_key, event)
+        .map(|receipt| receipt.is_some()).map_err(|e| format!("{e:?}"))
+}
 pub(super) fn board_settled(
     app: &App,
     session: &str,

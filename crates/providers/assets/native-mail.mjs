@@ -463,7 +463,12 @@ export function installMail(pi,lease){
         // epoch may repeat an unconfirmed operation; a replacement owner must
         // not apply the earlier writer's slot transition as its own.
         if(record.operation!=='delivery_settled' && record.epoch!==lease.epoch
-            && !existsSync(join(recovery,recoveryName('completed',record.request)))){waiting=true;continue;}
+            && !existsSync(join(recovery,recoveryName('completed',record.request)))){
+          const result=await service(lease,record.session,record.entry,'mail_settlement_receipt',
+            {settlementRequest:record.request},'reconcile-'+createHash('sha256').update(record.request).digest('hex'));
+          if(result?.confirmed!==true){waiting=true;continue;}
+          saveRecovery('completed',record.request,{version:1,session:record.session,request:record.request,key:record.key,nonce:record.nonce});
+        }
         unsettledMail.add(record.nonce);
         await sendSavedSettlement(record);
         if(pendingMailTurns.get(record.key)===record.nonce){

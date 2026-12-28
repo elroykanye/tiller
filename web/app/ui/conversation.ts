@@ -41,7 +41,7 @@ export interface Conversation {
   replyRetryEligible?: boolean;
   replyRetryIdentity?: string | null;
   replyRetryNotStarted?: boolean;
-  mailRecovery?: { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; unknownDeliveries?: { key: string; source: string | null; nonce?: string | null }[] } | null;
+  mailRecovery?: { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; unknownDeliveries?: { key: string; source: string | null; nonce?: string | null; canDecide?: boolean }[] } | null;
   initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
   /** Null or absent when no lane reports one (sample data, a solo run): never assumed. */
   policy?: Policy | null;
