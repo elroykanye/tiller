@@ -84,6 +84,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const error = actionError ?? readError;
   const observedStopTurns = useRef<Record<string, string>>({});
   const observedRunStops = useRef<Record<string, { runId: string; generation: string; turnId: string }>>({});
+  const retryInFlight = useRef(new Map<string, Promise<void>>());
   const state = useRef({ snapshot, natives, solos, loose });
   state.current = { snapshot, natives, solos, loose };
   const [models, setModels] = useState<Model[]>([]);
@@ -366,7 +367,10 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       else delete observedRunStops.current[taskId];
       return reply;
     },
-    onRetry: (taskId) => post(async () => {
+    onRetry: (taskId) => {
+      const existing = retryInFlight.current.get(taskId);
+      if (existing) return existing;
+      const attempt = post(async () => {
       const loose = looseOf(taskId); const solo = soloOf(taskId);
       if (solo) {
         if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
@@ -383,7 +387,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       // refused because the reply already ended is fine; the retry then says whether there is anything to retry.
       await client.replyAction(chat, { action: 'stop' }).catch(() => {});
       await client.replyAction(chat, { action: 'retry', model });
-    }),
+      });
+      retryInFlight.current.set(taskId, attempt);
+      const release = () => { if (retryInFlight.current.get(taskId) === attempt) retryInFlight.current.delete(taskId); };
+      void attempt.then(release, release);
+      return attempt;
+    },
     onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
       { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
     onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),

@@ -508,6 +508,67 @@ describe('solo tasks in the live source (audit #6)', () => {
     });
   };
 
+  it('coalesces repeated clicks while a solo retry is being claimed', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', initialRetryEligible: true }
+      : reads[run]);
+    let complete!: (value: object) => void;
+    const retryInitialRun = vi.fn(() => new Promise<object>(resolve => { complete = resolve; }));
+    Object.assign(c, { retryInitialRun });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    let first!: Promise<unknown>; let second!: Promise<unknown>;
+    act(() => {
+      first = Promise.resolve(result.current.routes.onRetry!('r2'));
+      second = Promise.resolve(result.current.routes.onRetry!('r2'));
+    });
+    expect(retryInitialRun).toHaveBeenCalledTimes(1);
+    await act(async () => { complete({}); await Promise.all([first, second]); });
+    expect(result.current.error).toBeNull();
+  });
+
+  it('keeps a real solo retry failure visible after repeated clicks', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', initialRetryEligible: true }
+      : reads[run]);
+    let reject!: (error: Error) => void;
+    const retryInitialRun = vi.fn(() => new Promise<object>((_, fail) => { reject = fail; }));
+    Object.assign(c, { retryInitialRun });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    let first!: Promise<unknown>; let second!: Promise<unknown>;
+    act(() => {
+      first = Promise.resolve(result.current.routes.onRetry!('r2'));
+      second = Promise.resolve(result.current.routes.onRetry!('r2'));
+    });
+    expect(retryInitialRun).toHaveBeenCalledTimes(1);
+    await act(async () => { reject(new Error('Retry could not start')); await Promise.allSettled([first, second]); });
+    expect(result.current.error).toContain('Retry could not start');
+    retryInitialRun.mockResolvedValueOnce({});
+    await act(async () => { await result.current.routes.onRetry!('r2'); });
+    expect(retryInitialRun).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('allows retries for different tasks at the same time', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => ({ ...reads[run], status: 'Blocked', initialRetryEligible: true }));
+    const completions: Array<(value: object) => void> = [];
+    const retryInitialRun = vi.fn(() => new Promise<object>(resolve => { completions.push(resolve); }));
+    Object.assign(c, { retryInitialRun });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r1?.initialRetryEligible && result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    let first!: Promise<unknown>; let second!: Promise<unknown>;
+    act(() => {
+      first = Promise.resolve(result.current.routes.onRetry!('r1'));
+      second = Promise.resolve(result.current.routes.onRetry!('r2'));
+    });
+    expect(retryInitialRun).toHaveBeenCalledTimes(2);
+    await act(async () => { completions.forEach(resolve => resolve({})); await Promise.all([first, second]); });
+  });
+
   it('reads each solo run by its own id into its own conversation and changes', async () => {
     const c = soloFake();
     const { result } = await live(c);
