@@ -5819,7 +5819,7 @@ async fn observed_turn(
     if stop_allowed {
         let digest = run_inputs::digest(prompt);
         update_run(app, id, |run| {
-            if run.initial_generation.as_deref() == Some(generation) && run.initial_prompt_digest.is_none() {
+            if run.initial_generation.as_deref() == Some(generation.as_str()) && run.initial_prompt_digest.is_none() {
                 run.initial_prompt_digest = Some(digest);
             }
         }).await?;
