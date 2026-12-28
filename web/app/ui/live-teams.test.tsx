@@ -569,6 +569,21 @@ describe('solo tasks in the live source (audit #6)', () => {
     await act(async () => { completions.forEach(resolve => resolve({})); await Promise.all([first, second]); });
   });
 
+  it('retries the verified stopped follow-up rather than the original solo run', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', replyRetryEligible: true, initialRetryEligible: true }
+      : reads[run]);
+    const retryInitialRun = vi.fn(async () => ({}));
+    const replyAction = vi.fn(async () => ({}));
+    Object.assign(c, { retryInitialRun, replyAction });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.replyRetryEligible).toBe(true));
+    await act(async () => { await result.current.routes.onRetry!('r2'); });
+    expect(replyAction).toHaveBeenCalledWith('c2', { action: 'retry', model: 'Claude' });
+    expect(retryInitialRun).not.toHaveBeenCalled();
+  });
+
   it('reads each solo run by its own id into its own conversation and changes', async () => {
     const c = soloFake();
     const { result } = await live(c);

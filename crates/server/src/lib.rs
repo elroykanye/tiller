@@ -1977,6 +1977,13 @@ async fn project_run_conversation(
                     chat.messages.iter().any(|message| message.attempt_id.as_deref() == Some(dispatch_id))))
             || chat.completed_attempts.iter().any(|receipt| receipt.request_id == request_id
                 && chat.messages.iter().any(|message| message.attempt_id.as_deref() == Some(receipt.dispatch_id.as_str()))));
+    let reply_retry_eligible = verified_reply_retry(chat, &chat.id)
+        && chat.retry_message.and_then(|index| chat.messages.get(index))
+            .is_some_and(|message| message.recovery_of_run.as_deref() == Some(run.id.as_str()));
+    let reply_retry_not_started = reply_retry_eligible && chat.retry_message.and_then(|index| chat.messages.get(index))
+        .and_then(|message| message.request_id.as_deref())
+        .and_then(|request| chat.attempt_settlements.iter().rev().find(|receipt| receipt.request_id == request))
+        .is_some_and(|receipt| matches!(receipt.kind, tiller_core::ChatAttemptSettlementKind::NotStarted));
     let mut response = json!({
         "recoveryEntry": recovery_entry,
         "recoveryCompleted": recovery_completed,
@@ -1986,6 +1993,8 @@ async fn project_run_conversation(
             && !run.initial_retry_claim.as_ref().is_some_and(|claim|
                 chat.messages.iter().any(|message| message.request_id.as_ref() == Some(claim))),
         "initialRetryReason": initial_retry_reason(run),
+        "replyRetryEligible": reply_retry_eligible,
+        "replyRetryNotStarted": reply_retry_not_started,
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
         "permission": run.permission.map(|permission| if run.status == "Queued" || run_queue::working(&run.status) { chat.mode } else { permission }),
         "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "baseBranch": run.base_branch, "baseRevision": run.base_revision, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
@@ -3438,7 +3447,16 @@ fn launch_chat(
         } else {
             match (workflow.transpose(), mcp) {
                 (Ok(workflow), Ok(operation)) => {
-                    let turn = app.engine.call_with_chat_tools_tagged(
+                    // A free, independent managed transcript can use the
+                    // same per-attempt cleanup proof as an initial solo run.
+                    // Existing writers remain on their current path; do not
+                    // evict a parked process that may be handling mail.
+                    let supervise = app.private_connector_host && cfg!(target_os = "linux")
+                        && native && user_turn && !delegated && role == tiller_core::SessionRole::Independent
+                        && session == job_id
+                        && std::env::current_exe().ok().and_then(|path| path.file_name().map(|name| name == "tiller")).unwrap_or(false)
+                        && matches!(app.engine.native_registry().owner(&session), Ok(None));
+                    let turn = app.engine.call_with_chat_tools_tagged_owned(
                         &provider,
                         &folder,
                         &session,
@@ -3465,6 +3483,7 @@ fn launch_chat(
                                 model: None,
                             }),
                         &active_turn_id,
+                        supervise,
                         |_, event| {
                             if let Some(ToolEvent::Started { tool, path, .. }) = event {
                                 let label = path.map_or_else(
@@ -3549,6 +3568,7 @@ fn launch_chat(
                     entry_id: terminal.entry_id.clone(), request_id: attempt.request_id.clone(),
                     input_entry_id, kind: tiller_core::ChatAttemptSettlementKind::Completed,
                     provider_group_exited: false,
+                    local_cleanup_verified: false,
                 })
             });
             // Settling this exact request does not assert that the writer is
@@ -3568,8 +3588,8 @@ fn launch_chat(
                 unsent_retry = Some((run_id, attempt.request_id.clone()));
             }
             let aborted_receipt = match &response {
-                Err(TurnError::Aborted { operation_id, entry_id, provider_group_exited, .. }) =>
-                    Some((operation_id.clone(), entry_id.clone(), *provider_group_exited)),
+                Err(TurnError::Aborted { operation_id, entry_id, provider_group_exited, local_cleanup_verified, .. }) =>
+                    Some((operation_id.clone(), entry_id.clone(), *provider_group_exited, *local_cleanup_verified == Some(true))),
                 _ => None,
             };
             chat.busy = false;
@@ -3625,7 +3645,8 @@ fn launch_chat(
             {
                 native_sessions::bind_turn(chat, turn, request);
             }
-            if let Some((operation_id, entry_id, provider_group_exited)) = aborted_receipt
+            let mut settled_abort = false;
+            if let Some((operation_id, entry_id, provider_group_exited, local_cleanup_verified)) = aborted_receipt
                 && !operation_id.is_empty() && !entry_id.is_empty()
                 && let Ok(entries) = app.engine.native_registry().entries(&session)
                 && let Some(attempt) = matching_pending.as_ref()
@@ -3639,7 +3660,9 @@ fn launch_chat(
                     request_id: attempt.request_id.clone(), input_entry_id,
                     kind: tiller_core::ChatAttemptSettlementKind::Aborted,
                     provider_group_exited,
+                    local_cleanup_verified,
                 });
+                settled_abort = local_cleanup_verified;
             }
             if !receipt_conflicts && let Some(receipt) = completion_receipt
                 && !chat.attempt_settlements.iter().any(|saved| saved.operation_id == receipt.operation_id)
@@ -3653,6 +3676,19 @@ fn launch_chat(
                     dispatch_id: attempt.dispatch_id.clone(), request_id: attempt.request_id.clone(),
                 });
             }
+            if definitely_not_started && let Some(attempt) = matching_pending.as_ref() {
+                let operation_id = format!("not-started:{}", attempt.dispatch_id);
+                if !chat.attempt_settlements.iter().any(|receipt| receipt.operation_id == operation_id) {
+                    added_settlement = Some(operation_id.clone());
+                    chat.attempt_settlements.push(tiller_core::ChatAttemptSettlement {
+                        operation_id, dispatch_id: Some(attempt.dispatch_id.clone()),
+                        transcript_id: attempt.transcript_id.clone(), entry_id: String::new(),
+                        request_id: attempt.request_id.clone(), input_entry_id: String::new(),
+                        kind: tiller_core::ChatAttemptSettlementKind::NotStarted,
+                        provider_group_exited: false, local_cleanup_verified: false,
+                    });
+                }
+            }
             if interrupted.is_some() {
                 add_message(
                     chat,
@@ -3661,7 +3697,7 @@ fn launch_chat(
                     None,
                 );
             }
-            if settled_success || definitely_not_started {
+            if settled_success || settled_abort || definitely_not_started {
                 cleared_pending = chat.pending_attempt.take();
             }
         }
@@ -3908,6 +3944,18 @@ enum ReplyAction {
     Retry { model: String },
 }
 
+fn verified_reply_retry(chat: &Chat, session: &str) -> bool {
+    if chat.busy || chat.archived || chat.pending_attempt.is_some() { return false; }
+    let Some(index) = chat.retry_message else { return false };
+    let Some(message) = chat.messages.get(index).filter(|message| message.speaker == "You") else { return false };
+    if chat.messages[index + 1..].iter().any(|message| message.speaker == "You") { return false; }
+    let Some(request) = message.request_id.as_deref() else { return false };
+    chat.attempt_settlements.iter().rev().find(|receipt| receipt.request_id == request)
+        .is_some_and(|receipt| receipt.transcript_id == session && receipt.dispatch_id.is_some()
+            && (matches!(receipt.kind, tiller_core::ChatAttemptSettlementKind::NotStarted)
+                || (receipt.local_cleanup_verified && matches!(receipt.kind, tiller_core::ChatAttemptSettlementKind::Aborted))))
+}
+
 async fn reply_action(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -4016,6 +4064,10 @@ async fn reply_action(
             } else {
                 None
             };
+            if native && !verified_reply_retry(chat, &id) {
+                return Err(error(StatusCode::CONFLICT,
+                    "The saved reply does not have a confirmed interruption and local cleanup. Check the session before retrying."));
+            }
             let prompt = if let Some(request_id) = resumed {
                 format!("\0tiller:resume:{request_id}:{}", original.text)
             } else if native {
@@ -11111,6 +11163,35 @@ mod solo_native_event_tests {
         assert!(runner.app.data.lock().await.chats[0].busy);
         assert!(!active.is_finished());
         active.abort();
+    }
+
+    #[test]
+    fn retry_requires_the_latest_matched_abort_and_local_cleanup() {
+        let mut chat = new_chat("chat".into(), None);
+        add_message(&mut chat, "You", "original", None);
+        chat.messages[0].request_id = Some("request".into());
+        chat.retry_message = Some(0);
+        chat.attempt_settlements.push(tiller_core::ChatAttemptSettlement {
+            operation_id: "operation".into(), dispatch_id: Some("dispatch".into()),
+            transcript_id: "chat".into(), entry_id: "reply".into(), request_id: "request".into(),
+            input_entry_id: "input".into(), kind: tiller_core::ChatAttemptSettlementKind::Aborted,
+            provider_group_exited: true, local_cleanup_verified: false,
+        });
+        assert!(!verified_reply_retry(&chat, "chat"));
+        chat.attempt_settlements[0].local_cleanup_verified = true;
+        assert!(verified_reply_retry(&chat, "chat"));
+        chat.attempt_settlements[0].kind = tiller_core::ChatAttemptSettlementKind::NotStarted;
+        chat.attempt_settlements[0].local_cleanup_verified = false;
+        assert!(verified_reply_retry(&chat, "chat"));
+        assert!(!verified_reply_retry(&chat, "other"));
+        chat.pending_attempt = Some(tiller_core::ChatPendingAttempt {
+            dispatch_id: "new".into(), request_id: "request".into(), message_index: 0,
+            transcript_id: "chat".into(), stop_operation_id: None,
+        });
+        assert!(!verified_reply_retry(&chat, "chat"));
+        chat.pending_attempt = None;
+        add_message(&mut chat, "You", "later", None);
+        assert!(!verified_reply_retry(&chat, "chat"));
     }
 
     #[tokio::test]

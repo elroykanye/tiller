@@ -373,6 +373,13 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       const attempt = post(async () => {
       const loose = looseOf(taskId); const solo = soloOf(taskId);
       if (solo) {
+        if (state.current.solos[solo.id]?.replyRetryEligible) {
+          await settled(solo.chatId);
+          const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
+          if (!model || !client.replyAction) throw new Error('This chat cannot retry the saved reply yet.');
+          await client.replyAction(solo.chatId, { action: 'retry', model });
+          return;
+        }
         if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
           throw new Error('This task does not have a confirmed outcome that can be retried.');
         await client.retryInitialRun(project, solo.id);

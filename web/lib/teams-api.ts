@@ -144,6 +144,8 @@ export interface SoloConversation {
   runId: Id; chatId: Id; status: string; reviewPending: boolean; review: { verdict: string; criteria: string } | null;
   recoveryCompleted?: boolean;
   initialRetryEligible?: boolean;
+  replyRetryEligible?: boolean;
+  replyRetryNotStarted?: boolean;
   initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
   activeRecoveryRunId?: string | null;
   patch: string; model: string;

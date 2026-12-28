@@ -322,7 +322,7 @@ pub struct ChatCompletedAttempt {
     pub request_id: String,
 }
 
-/// A provider-correlated terminal receipt; absent for older or uncertain attempts.
+/// A terminal receipt or a confirmed pre-dispatch failure for an exact attempt.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ChatAttemptSettlement {
     pub operation_id: String,
@@ -334,6 +334,8 @@ pub struct ChatAttemptSettlement {
     pub input_entry_id: String,
     pub kind: ChatAttemptSettlementKind,
     pub provider_group_exited: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_cleanup_verified: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -341,6 +343,7 @@ pub struct ChatAttemptSettlement {
 pub enum ChatAttemptSettlementKind {
     Aborted,
     Completed,
+    NotStarted,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

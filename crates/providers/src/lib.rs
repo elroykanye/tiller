@@ -1852,6 +1852,23 @@ impl Engine {
         .await
     }
 
+    /// Use the per-attempt supervisor for an eligible solo chat, retaining the
+    /// existing tagged path for sessions whose writer cannot be handed over.
+    pub async fn call_with_chat_tools_tagged_owned(
+        &self, provider: &str, dir: &Path, session: &str, prompt: &str,
+        access: ToolAccess, mcp: Option<McpSession<'_>>, images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>, turn_id: &str, supervise: bool,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>), delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        if supervise {
+            self.call_with_transcript_supervised(provider, dir, session, session, prompt, access,
+                mcp, images, chat_tools, turn_id, observe, delta).await
+        } else {
+            self.call_with_chat_tools_tagged(provider, dir, session, prompt, access,
+                mcp, images, chat_tools, turn_id, observe, delta).await
+        }
+    }
+
     /// One short question to a provider: no tools, no saved session, no thinking. Uses the provider's small model where
     /// Pi offers one, else `model`, else its default.
     pub async fn ask_once(
