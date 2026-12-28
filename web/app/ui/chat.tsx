@@ -200,7 +200,7 @@ export function Stalled({ model, onStop, onRetry }: { model?: string | null; onS
   );
 }
 
-export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, onOpenHistory, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, onOpenHistory, onOpenSeparateChat, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
   conversation: Conversation;
   /** The model menu of a chat of its own; without it the model is shown as a chip. */
   modelControl?: ReactNode;
@@ -209,6 +209,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   /** Retries a stalled reply: POST /api/chats/{id}/reply action stop, then action retry on the chat's model (live-teams.ts onRetry). */
   onRetry?: () => void;
   onOpenHistory?: () => void;
+  onOpenSeparateChat?: () => void;
   /** Whether the task has measured changes; only then does the composer offer to ask about them. */
   hasChanges?: boolean;
   sendBlocked?: string;
@@ -318,6 +319,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
       <div className="c-composer">
         {conversation.mailRecovery && (conversation.mailRecovery.unknownAdmissions > 0 || (conversation.mailRecovery.pendingSettlements > 0 && conversation.mailRecovery.activeAdmissions === 0)) && <p className="c-meta" role="alert">{conversation.mailRecovery.unknownAdmissions > 0 ? 'Tiller has not yet confirmed a message delivery. If this does not clear, check this session’s history and the sender’s results. Tiller has not resent it.' : 'A message result is waiting for confirmation. Tiller will keep its saved receipt for recovery.'}</p>}
         {!!conversation.mailRecovery?.unknownAdmissions && onOpenHistory && <Button type="button" size="compact-sm" variant="default" onClick={onOpenHistory}>Open session history</Button>}
+        {!!conversation.mailRecovery?.unknownAdmissions && onOpenSeparateChat && <div className="c-meta"><p>You can open the new chat composer without copying this session’s queued messages. Check any existing draft and folder choice; nothing starts until you send. Work from this session may still affect the same project.</p><Button type="button" size="compact-sm" variant="default" onClick={onOpenSeparateChat}>Open new chat composer</Button></div>}
         {!!conversation.mailRecovery?.unknownDeliveries?.length && <details className="c-meta"><summary>Delivery details</summary>{conversation.mailRecovery.unknownDeliveries.map(delivery => <p key={delivery.key}>Delivery: {delivery.key} · Source: {delivery.source ?? 'unavailable'}</p>)}</details>}
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
         {sendBlocked && <p className="c-meta" role="status" id="c-send-blocked">{sendBlocked}</p>}

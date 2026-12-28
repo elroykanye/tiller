@@ -1063,6 +1063,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                   {view === 'chat' && chats[current.id] ? (
                     <ChatView conversation={chats[current.id]} hasChanges={changesRead && changed > 0}
                       onOpenHistory={chats[current.id].nativeSession ? () => showPanel('history') : undefined}
+                      onOpenSeparateChat={openNewChat}
                       draft={{
                         text: chatDrafts[current.id] ?? '',
                         setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })),
