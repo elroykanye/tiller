@@ -801,9 +801,23 @@ pub(super) fn start_wake_scheduler(app: &Arc<App>) {
     tokio::spawn(async move {
         while let Some(signal) = rx.recv().await {
             let Some(app) = app.upgrade() else { break };
-            match signal {
-                WakeSignal::Wake(id) => wake_addressed(&app, &id).await,
-                WakeSignal::Schedule => super::schedule(app).await,
+            // A failed wake must not drop the receiver and strand all later
+            // notifications. The mail files remain authoritative on disk.
+            let action_app = Arc::clone(&app);
+            let action = tokio::spawn(async move {
+                match signal {
+                    WakeSignal::Wake(id) => wake_addressed(&action_app, &id).await,
+                    WakeSignal::Schedule => super::schedule(action_app).await,
+                }
+            });
+            if action.await.is_err() {
+                eprintln!("Native mail wake failed; rechecking durable mail.");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let chats: Vec<_> = app.data.lock().await.chats.iter().map(|chat| chat.id.clone()).collect();
+                for chat in chats { request_wake(&app, &chat); }
+                if app.native_wake_tx.send(WakeSignal::Schedule).is_err() {
+                    eprintln!("Could not re-arm queued runs after native wake failure.");
+                }
             }
         }
     });
@@ -909,7 +923,7 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
 }
 
 fn pending_addressed(mail: &FsPath) -> HashSet<OsString> {
-    fs::read_dir(mail)
+    let mut pending: HashSet<_> = fs::read_dir(mail)
         .into_iter()
         .flatten()
         .flatten()
@@ -918,7 +932,13 @@ fn pending_addressed(mail: &FsPath) -> HashSet<OsString> {
                 && !entry.path().with_extension("received").exists()
         })
         .map(|entry| entry.file_name())
-        .collect()
+        .collect();
+    if fs::read_dir(mail.join("recovery")).into_iter().flatten().flatten()
+        .any(|entry| entry.path().extension().is_some_and(|extension| extension == "json")
+            && entry.file_name().to_str().is_some_and(|name| name.starts_with("admission-") || name.starts_with("settlement-"))) {
+        pending.insert(OsString::from("tiller-mail-recovery"));
+    }
+    pending
 }
 
 async fn addressed_command(

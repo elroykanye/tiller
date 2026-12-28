@@ -43,7 +43,7 @@ pub struct Engine {
     runtime_options: std::sync::Mutex<RuntimeOptions>,
     pi_inventories: std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, PiInventory>>>,
     pi_cache_updates: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
-    pi_workers: std::sync::Mutex<pi_worker::WorkerPool>,
+    pi_workers: std::sync::Arc<std::sync::Mutex<pi_worker::WorkerPool>>,
     pi_project_trust: std::sync::Mutex<HashMap<PathBuf, ProjectTrust>>,
     live_pi: std::sync::Mutex<HashMap<String, pi_runtime_controls::LivePiSlot>>,
     pi_package_jobs: tokio::sync::Mutex<()>,
@@ -745,7 +745,7 @@ impl Engine {
                 pi_runtime_controls::restore_inventories(&assets),
             )),
             pi_cache_updates: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
-            pi_workers: std::sync::Mutex::default(),
+            pi_workers: std::sync::Arc::default(),
             live_pi: std::sync::Mutex::default(),
             pi_package_jobs: tokio::sync::Mutex::default(),
             model_cache: std::sync::Mutex::default(),
@@ -1861,6 +1861,12 @@ impl Engine {
         observe: impl FnMut(Option<&str>, Option<ToolEvent>), delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
         if supervise {
+            if !cfg!(target_os = "linux") || !std::env::current_exe().ok()
+                .and_then(|path| path.file_name().map(|name| name == "tiller")).unwrap_or(false) {
+                return Err(TurnError::NotStarted { message: "This session cannot verify local cleanup on this installation. No reply was started.".into() });
+            }
+            tokio::time::timeout(Duration::from_secs(5), self.handoff_for_supervision(session)).await
+                .map_err(|_| TurnError::NotStarted { message: "This session is still completing background work. Try again when it finishes.".into() })??;
             self.call_with_transcript_supervised(provider, dir, session, session, prompt, access,
                 mcp, images, chat_tools, turn_id, observe, delta).await
         } else {
@@ -2407,10 +2413,15 @@ impl Engine {
             .as_ref()
             .and_then(|_| pi_worker::WorkerSources::capture(dir, None));
         let parked = if supervised_attempt.is_some() { None } else {
-            self.take_parked_pi(&lease, transcript, worker_key.as_ref()).await
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.take_parked_pi(&lease, transcript, worker_key.as_ref()),
+            ).await.map_err(|_| TurnError::NotStarted {
+                message: "The previous session is still completing background work. Try again when it finishes.".into(),
+            })?
         };
         let reused = parked.is_some();
-        let (mut child, stdout, stderr, stdin, binding, initial_inventory, loaded_sources) =
+        let (mut child, stdout, stderr, stdin, binding, initial_inventory, loaded_sources, mail_fence) =
             if let Some(mut worker) = parked {
                 if let (Some(snapshot), Some(path)) = (&mut worker.inventory, &activity_root) {
                     snapshot.cache_owner = Some(lease.epoch.number);
@@ -2427,6 +2438,7 @@ impl Engine {
                     worker.binding,
                     worker.inventory,
                     Some(worker.loaded_sources),
+                    worker.mail_fence,
                 )
             } else {
                 let binding = workflow_socket
@@ -2451,7 +2463,7 @@ impl Engine {
                 )
                 .lines();
                 let stdin = child.stdin.take();
-                (child, stdout, stderr, stdin, binding, None, None)
+                (child, stdout, stderr, stdin, binding, None, None, None)
             };
         drop(command);
         let mut child = Some(child);
@@ -3180,6 +3192,7 @@ impl Engine {
                         inventory,
                         loaded_sources,
                         binding,
+                        mail_fence,
                     },
                     inventory_lease,
                 );

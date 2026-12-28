@@ -3447,15 +3447,13 @@ fn launch_chat(
         } else {
             match (workflow.transpose(), mcp) {
                 (Ok(workflow), Ok(operation)) => {
-                    // A free, independent managed transcript can use the
-                    // same per-attempt cleanup proof as an initial solo run.
-                    // Existing writers remain on their current path; do not
-                    // evict a parked process that may be handling mail.
+                    // Independent managed turns use the initial-run cleanup
+                    // boundary. The provider handoff fences and drains a
+                    // parked owner, or defers without starting a new turn.
                     let supervise = app.private_connector_host && cfg!(target_os = "linux")
                         && native && user_turn && !delegated && role == tiller_core::SessionRole::Independent
                         && session == job_id
-                        && std::env::current_exe().ok().and_then(|path| path.file_name().map(|name| name == "tiller")).unwrap_or(false)
-                        && matches!(app.engine.native_registry().owner(&session), Ok(None));
+                        && std::env::current_exe().ok().and_then(|path| path.file_name().map(|name| name == "tiller")).unwrap_or(false);
                     let turn = app.engine.call_with_chat_tools_tagged_owned(
                         &provider,
                         &folder,

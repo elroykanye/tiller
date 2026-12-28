@@ -116,6 +116,53 @@ replaceBundle('async function*mapCodexEvents(events,output,model,onProviderStrea
   'async function*mapCodexEvents(events,output,model,onProviderStreamEvent,onTerminal){for await(let event of events){["response.completed","response.done","response.incomplete","response.failed","error"].includes(event.type)&&onTerminal?.();try{');
 replaceBundle('let response=event.response;typeof response?.end_turn=="boolean"',
   'let response=event.response;if(!response||!["completed","incomplete","failed","cancelled"].includes(response.status))throw new Error("Codex terminal frame has invalid response status");if(type==="response.completed"&&response.status!=="completed"||type==="response.incomplete"&&response.status!=="incomplete")throw new Error("Codex terminal frame conflicts with response status");typeof response?.end_turn=="boolean"');
+// This additive mail handoff runs only after the pinned ownership and GPT
+// inputs above have passed their existing integrity checks.
+const sessionFile = await safeFile('node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js');
+let session = await readFile(sessionFile, 'utf8');
+const sessionBundleFile = await safeFile('node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-MM3LKT73.js');
+let sessionBundle = await readFile(sessionBundleFile, 'utf8');
+if (createHash('sha256').update(session).digest('hex') !== 'b87b7ed26b703d6af3655b075f764f981009ecadad2313bd3cee54c918f0b866') throw new Error('Unexpected pinned modular Pi session');
+function replaceSession(before, after) {
+  const parts = session.split(before);
+  if (parts.length !== 2) throw new Error(`Unexpected modular mail anchor: ${before.slice(0, 80)}`);
+  session = parts.join(after);
+}
+function replaceSessionBundle(before, after) {
+  const parts = sessionBundle.split(before);
+  if (parts.length !== 2) throw new Error(`Unexpected bundled mail anchor: ${before.slice(0, 80)}`);
+  sessionBundle = parts.join(after);
+}
+const mailScopeBefore = '        let inputIds;\n        let revision;';
+const mailScopeAfter = `        // Mail settlement is tracked independently of single-owner Stop.
+        // Only inputs actually present in this provider projection qualify.
+        const mailInputs = relevant.filter(message => message.customType === "tiller.delivery" &&
+            typeof message.details?.key === "string" && typeof message.details?.tillerMailNonce === "string");
+        const mailInputsPersisted = mailInputs.every(message => persistedIds.has(this._entryIdsByMessage.get(message)));
+        if (projectionChanged || !mailInputsPersisted) this._tillerMailScope = undefined;
+        else if (mailInputs.length) {
+            const prior = this._tillerMailScope?.deliveries ?? [];
+            this._tillerMailScope = { operationId: this._tillerMailScope?.operationId ?? globalThis.crypto.randomUUID(),
+                deliveries: [...prior, ...mailInputs.map(message => ({key: message.details.key, nonce: message.details.tillerMailNonce}))] };
+        }
+        let inputIds;
+        let revision;`;
+replaceSession(mailScopeBefore, mailScopeAfter);
+replaceSessionBundle(mailScopeBefore, mailScopeAfter);
+replaceSession('const operationId = trigger.tillerOperationId ?? globalThis.crypto.randomUUID();\n        this._tillerReservation = undefined;',
+  'const operationId = trigger.tillerOperationId ?? globalThis.crypto.randomUUID();\n        this._tillerMailScope = undefined;\n        this._tillerReservation = undefined;');
+replaceSessionBundle('let operationId=trigger.tillerOperationId??globalThis.crypto.randomUUID();this._tillerReservation=void 0;',
+  'let operationId=trigger.tillerOperationId??globalThis.crypto.randomUUID();this._tillerMailScope=void 0;this._tillerReservation=void 0;');
+replaceSession('const operationId = aborted ? this._tillerAbortedOperation : this._tillerReceiptOperation;\n            this._emit({ type: "agent_settled", aborted, operationId });',
+  'const operationId = aborted ? this._tillerAbortedOperation : this._tillerReceiptOperation;\n            this._emit({ type: "agent_settled", aborted, operationId });\n            if (this._tillerMailScope) process.emit("tiller:mail-settled", this._tillerMailScope);\n            this._tillerMailScope = undefined;');
+replaceSessionBundle('this._emit({type:"agent_settled",aborted,operationId:aborted?this._tillerAbortedOperation:this._tillerReceiptOperation})',
+  '(this._emit({type:"agent_settled",aborted,operationId:aborted?this._tillerAbortedOperation:this._tillerReceiptOperation}),this._tillerMailScope&&process.emit("tiller:mail-settled",this._tillerMailScope),this._tillerMailScope=void 0)');
+replaceSession('await this._extensionRunner.emit({ type: "agent_settled", aborted });',
+  'await this._extensionRunner.emit({ type: "agent_settled", aborted, tillerMailDeliveries: this._tillerMailScope?.deliveries ?? [] });');
+replaceSessionBundle('this._extensionRunner.emit({type:"agent_settled",aborted})',
+  'this._extensionRunner.emit({type:"agent_settled",aborted,tillerMailDeliveries:this._tillerMailScope?.deliveries??[]})');
 await writeFile(file, source);
 await writeFile(loopFile, loopSource);
 await writeFile(bundleFile, bundle);
+await writeFile(sessionBundleFile, sessionBundle);
+await writeFile(sessionFile, session);
