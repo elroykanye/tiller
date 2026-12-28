@@ -6702,14 +6702,16 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
                         .unwrap_or_default();
                         let approvals = history["approvals"].as_array();
                         panic!(
-                            "Lane approval timed out; renewed={} owner_present={} state={} approvals={} matching_path={}",
+                            "Lane approval timed out; renewed={} owner_present={} state={} approvals={} matching_path={} unknown_admissions={} pending_settlements={}",
                             previous.is_some(),
                             history["owner"].is_object(),
                             history["state"],
                             approvals.map_or(0, Vec::len),
                             approvals.is_some_and(|items| items
                                 .iter()
-                                .any(|item| item["path"] == approval_path))
+                                .any(|item| item["path"] == approval_path)),
+                            history["mailRecovery"]["unknownAdmissions"],
+                            history["mailRecovery"]["pendingSettlements"]
                         );
                     }
                 }
@@ -8498,13 +8500,22 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     fs::write(folder.path().join("pi.sh.release"), "").unwrap();
     let mut replies_delivered = false;
+    let mut settled_peer = None;
     for _ in 0..100 {
         let snapshot = request(&router, "/api/state", None).await;
         let second_cards = cards(&snapshot, &second);
+        let peer = snapshot["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == peer_id)
+            .unwrap();
         if second_cards.len() == 2
             && second_cards
                 .iter()
                 .all(|card| card["reply"] == "Second queued answer.")
+            && peer["busy"] == false
+            && peer["pending_attempt"].is_null()
         {
             let first_cards = cards(&snapshot, &first);
             assert!(
@@ -8514,6 +8525,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
                         .all(|card| card["reply"] == "First queued answer.")
             );
             assert_eq!(notice_count(&snapshot), 1);
+            settled_peer = Some(peer.clone());
             replies_delivered = true;
             break;
         }
@@ -8531,11 +8543,38 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     let restart_state = folder.path().join("restart");
     fs::create_dir(&restart_state).unwrap();
     let mut saved = json!({"chats":queued["chats"],"projects":queued["projects"],"runs":[]});
+    let settled_peer = settled_peer.expect("the peer's settled state was observed");
     for chat in saved["chats"].as_array_mut().unwrap() {
         if chat["id"] == peer_id {
-            // The user turn settled immediately before the process exited, leaving both questions waiting.
-            chat["busy"] = json!(false);
-            chat["retry_message"] = Value::Null;
+            // Reconstruct the instant after the original turn settled, before
+            // either queued question was delivered, from the observed reply
+            // and settlement rather than clearing an unresolved attempt.
+            let dispatch = chat["pending_attempt"]["dispatch_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let replies: Vec<_> = settled_peer["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["attempt_id"] == dispatch)
+                .cloned()
+                .collect();
+            assert!(
+                !replies.is_empty(),
+                "the original settled reply must be retained"
+            );
+            chat["messages"].as_array_mut().unwrap().extend(replies);
+            for field in [
+                "busy",
+                "retry_message",
+                "pending_attempt",
+                "attempt_settlements",
+                "completed_attempts",
+            ] {
+                chat[field] = settled_peer[field].clone();
+            }
+            assert!(chat["pending_attempt"].is_null());
         }
     }
     fs::write(
@@ -10079,12 +10118,74 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     })
     .await
     .expect("The stopped command did not release its writer");
-    request(
+    let (retry_status, _) = call(
         router,
         &format!("/api/chats/{id}/reply"),
         Some(json!({"action":"retry","model":"GPT"})),
     )
     .await;
+    if !retry_status.is_success() {
+        let state = request(router, "/api/state", None).await;
+        let row = state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let entries = registry.entries(id).unwrap();
+        let pending = &row["pending_attempt"];
+        let inputs: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                entry["message"]["role"] == "user"
+                    && entry["message"]["tillerRequestId"] == pending["request_id"]
+                    && entry["message"]["tillerAttemptId"] == pending["dispatch_id"]
+            })
+            .collect();
+        let ancestry = if let [input] = inputs.as_slice() {
+            let input_id = input["id"].as_str();
+            entries
+                .iter()
+                .filter(|entry| entry["message"]["stopReason"] == "aborted")
+                .any(|entry| {
+                    let mut parent = entry["parentId"].as_str();
+                    for _ in 0..entries.len() {
+                        if parent.is_none() {
+                            break;
+                        }
+                        if parent == input_id {
+                            return true;
+                        }
+                        let Some(next) = entries
+                            .iter()
+                            .find(|candidate| candidate["id"].as_str() == parent)
+                        else {
+                            break;
+                        };
+                        if next["message"]["role"] == "user" {
+                            break;
+                        }
+                        parent = next["parentId"].as_str();
+                    }
+                    false
+                })
+        } else {
+            false
+        };
+        panic!(
+            "Native Stop retry failed: status={retry_status} pending={} stop_recorded={} cleanup_confirmed={} receipts={} aborted_entries={} tagged_inputs={} matching_ancestry={}",
+            row["pending_attempt"].is_object(),
+            row["pending_attempt"]["stop_operation_id"].is_string(),
+            row["pending_attempt"]["local_cleanup_verified"] == true,
+            row["attempt_settlements"].as_array().map_or(0, Vec::len),
+            entries
+                .iter()
+                .filter(|entry| entry["message"]["stopReason"] == "aborted")
+                .count(),
+            inputs.len(),
+            ancestry
+        );
+    }
     let retry_epoch = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let history = request(router, &live, None).await;
