@@ -34,9 +34,16 @@ export function installLiveInputReceipts(AgentSession, lease) {
           return start.call(this,messages,images);
         const index = messages.findLastIndex(message=>message.role === 'user');
         if (index < 0) throw Error('Pi did not prepare a user message for the resumed instruction.');
-        messages = messages.with(index, pending.initial
+        const original = messages[index];
+        const tagged = pending.initial
           ? {...messages[index],tillerRequestId:pending.input.id,tillerAttemptId:pending.input.attempt}
-          : {...messages[index],tillerInputId:pending.input.id});
+          : {...messages[index],tillerInputId:pending.input.id};
+        // Pi's request-scope patch associates the prepared object with its
+        // operation in a WeakMap. Preserve that owner when adding durable
+        // request tags; otherwise a successful retry has no terminal receipt.
+        const owner = session._tillerQueuedOwners?.get(original);
+        if (owner) session._tillerQueuedOwners.set(tagged, owner);
+        messages = messages.with(index, tagged);
       }
       return start.call(this,messages,images);
     };
