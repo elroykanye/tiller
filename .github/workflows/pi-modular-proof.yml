@@ -152,8 +152,8 @@ jobs:
           node --test tests/pi-gpt-bundled-agent.test.mjs
           modular_status=0
           bundled_status=0
-          TILLER_MAIL_SCOPE_PROOF=1 node --test --test-name-pattern='^a (managed mail turn|real managed mailbox)' tests/claude-stream.test.mjs || modular_status=$?
-          TILLER_MAIL_SCOPE_PROOF=1 TILLER_PROOF_BUNDLED=1 node --test --test-name-pattern='^a (managed mail turn|real managed mailbox)' tests/claude-stream.test.mjs || bundled_status=$?
+          TILLER_MAIL_SCOPE_PROOF=1 node --test --test-name-pattern='^a (managed mail turn|real managed mailbox|rewritten managed mail|forged tool declaration)' tests/claude-stream.test.mjs || modular_status=$?
+          TILLER_MAIL_SCOPE_PROOF=1 TILLER_PROOF_BUNDLED=1 node --test --test-name-pattern='^a (managed mail turn|real managed mailbox|rewritten managed mail|forged tool declaration)' tests/claude-stream.test.mjs || bundled_status=$?
           echo "Modular mail proof: $modular_status; bundled mail proof: $bundled_status"
           test "$modular_status" -eq 0 && test "$bundled_status" -eq 0
   gpt-transport:

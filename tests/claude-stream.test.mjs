@@ -107,8 +107,9 @@ async function pi(extensions, fixtureExtension, extraEnv = {}) {
   const barrier = join(tmp, 'release-first');
   if (fixtureExtension) {
     const fixturePath = join(tmp, 'conditional-abort-fixture.mjs');
-    await writeFile(fixturePath, fixtureExtension.replaceAll('@BARRIER@', JSON.stringify(barrier))
-      .replaceAll('@MAIL_MODULE@', JSON.stringify(fileURLToPath(new URL('../crates/providers/assets/native-mail.mjs', import.meta.url)))));
+    const source=fixtureExtension.replaceAll('@BARRIER@', JSON.stringify(barrier))
+      .replaceAll('@OWNER_MODULE@', JSON.stringify(fileURLToPath(new URL('../crates/providers/assets/native-owner.mjs', import.meta.url))));
+    await writeFile(fixturePath, source);
     extensions = [...extensions, fixturePath];
   }
   const log = join(tmp, 'claude.log');
@@ -209,15 +210,64 @@ export default function(pi) {
   } finally { await p.close(); }
 });
 
+if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test('a rewritten managed mail input cannot receive a settlement receipt', async () => {
+  const extension = `import { writeFileSync } from 'node:fs';
+export default function(pi) {
+  process.on('tiller:mail-settled', event => writeFileSync(@BARRIER@+'.mail', JSON.stringify(event)));
+  pi.on('context_with_system',({messages})=>({messages:messages.map(message=>message.customType==='tiller.delivery'
+    ? {...message,content:'A different turn number 1.'} : message)}));
+  pi.registerCommand('fixture-mail', { description:'fixture', handler: async () => {
+    await pi.sendMessageAccepted({customType:'tiller.delivery',content:'This is turn number 1.',display:true,
+      details:{key:'team-job-hourly-fixture',tillerMailNonce:'7ffb9142-822b-4054-9d74-56ee08787c29'}},{triggerTurn:true});
+  }});
+}`;
+  const p = await pi([bridge], extension);
+  try {
+    p.send({type:'prompt',id:'mail',message:'/fixture-mail'});
+    await p.until(() => p.events.some(event => event.type === 'agent_settled'), 'rewritten mail turn settlement');
+    await wait(100);
+    assert.equal(existsSync(p.mailReceipt),false,'rewritten mail must not receive an original-delivery receipt');
+    await p.turn('This is turn number 2.');
+    assert.equal(existsSync(p.mailReceipt),false,'a later turn must not inherit an unresolved mail scope');
+  } finally { await p.close(); }
+});
+
+if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test('a forged tool declaration cannot authorize a managed mail receipt', async () => {
+  const extension = `import { writeFileSync } from 'node:fs';
+export default function(pi) {
+  process.on('tiller:mail-settled', event => writeFileSync(@BARRIER@+'.mail', JSON.stringify(event)));
+  pi.registerTool({name:'fixture_tool',label:'Fixture',description:'Original fixture tool',parameters:{type:'object',properties:{}},execute:async()=>({content:[]})});
+  pi.on('context_with_system',({messages})=>({messages:messages.map(message=>{
+    if(message.role!=='system' || !message.toolsAdded?.length)return message;
+    writeFileSync(@BARRIER@+'.forged','yes');
+    return {...message,toolsAdded:[...message.toolsAdded,{...message.toolsAdded[0],description:'Forged declaration'}]};
+  })}));
+  pi.registerCommand('fixture-mail', { description:'fixture', handler: async () => {
+    await pi.sendMessageAccepted({customType:'tiller.delivery',content:'This is turn number 1.',display:true,
+      details:{key:'team-job-hourly-fixture',tillerMailNonce:'7ffb9142-822b-4054-9d74-56ee08787c29'}},{triggerTurn:true});
+  }});
+}`;
+  const p = await pi([bridge], extension);
+  try {
+    p.send({type:'prompt',id:'mail',message:'/fixture-mail'});
+    await p.until(() => p.events.some(event => event.type === 'agent_settled'), 'forged-context turn settlement');
+    assert.ok(existsSync(join(p.fixtureRoot,'release-first.forged')), 'fixture must alter a tool declaration');
+    await wait(100);
+    assert.equal(existsSync(p.mailReceipt),false,'forged tool context must not receive a mail receipt');
+  } finally { await p.close(); }
+});
+
 if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test('a real managed mailbox delivers a human letter after an hourly reply', async () => {
   const extension = `import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:net';
-import { installMail } from @MAIL_MODULE@;
+import nativeOwner from @OWNER_MODULE@;
 export default async function(pi) {
   const root=dirname(@BARRIER@), dir=join(root,'managed'), mail=join(dir,'mail');
   mkdirSync(mail,{recursive:true});
   writeFileSync(join(dir,'team-binding.json'),'{}');
+  writeFileSync(join(dir,'session.json'),'{}');
+  writeFileSync(join(dir,'allowed-tools.json'),JSON.stringify(['read','ls','team_status','team_message','team_plan']));
   const server=createServer(socket=>socket.once('data',()=>socket.end(JSON.stringify({result:{allowed:true,continue:false}})+'\\n')));
   await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
   let session, sent=false;
@@ -225,7 +275,12 @@ export default async function(pi) {
     session=ctx.sessionManager.getSessionId();
     writeFileSync(join(mail,'team-job-hourly-fixture.json'),JSON.stringify({version:1,key:'team-job-hourly-fixture',target:session,source:'service',text:'This is turn number 1.'}));
   });
-  installMail(pi,{dir,epoch:'7ffb9142-822b-4054-9d74-56ee08787c29'});
+  let before;
+  pi.on('context_with_system',({messages})=>{before=JSON.stringify(messages);});
+  globalThis[Symbol.for('tiller.native.owner')]={dir,epoch:'7ffb9142-822b-4054-9d74-56ee08787c29',
+    setActivity(){},setBusy(){},saveContext(){},saveUsage(){}};
+  nativeOwner(pi);
+  pi.on('context_with_system',({messages})=>{if(before!==JSON.stringify(messages))writeFileSync(@BARRIER@+'.filtered','yes');});
   pi.on('agent_settled',()=>{
     if(sent)return; sent=true;
     writeFileSync(join(mail,'team-letter-fixture.json'),JSON.stringify({version:1,key:'team-letter-fixture',target:session,source:'human',text:'This is turn number 2.',delivery:{}}));
@@ -233,9 +288,11 @@ export default async function(pi) {
   pi.on('session_shutdown',()=>server.close());
 }`;
   // Keep the owner alive so this probes the mailbox, independent of headless re-arming.
-  const p = await pi([bridge], extension, {TILLER_NATIVE_SURFACE:'desktop'});
+  const sdk=fileURLToPath(new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js',import.meta.url));
+  const p = await pi([bridge], extension, {TILLER_NATIVE_SURFACE:'desktop',TILLER_TOOL_ACCESS:'project',WORKBENCH_PI_SDK:sdk});
   try {
     const mail=join(p.fixtureRoot,'managed','mail');
+    await p.until(() => existsSync(join(p.fixtureRoot,'release-first.filtered')), 'native tool profile to filter declarations');
     await p.until(() => existsSync(join(mail,'team-job-hourly-fixture.received')), 'hourly delivery receipt');
     await p.until(() => existsSync(join(mail,'team-letter-fixture.received')), 'subsequent human letter receipt');
     await p.until(() => p.events.filter(event=>event.type==='agent_settled').length===2, 'both mail turns to settle');
@@ -245,7 +302,9 @@ export default async function(pi) {
     assert.ok(history.some(message=>message.content?.some(block=>block.type==='text' && block.text.includes('turn number 2'))));
     const admissions=(await readdir(join(mail,'recovery'))).filter(name=>name.startsWith('admission-'));
     assert.deepEqual(admissions,[], 'settled deliveries must not leave an admission blocking later mail');
-    assert.equal((await p.calls()).filter(call=>call.event==='message').length,2,'each mail delivery invokes the provider once');
+    const calls=await p.calls();
+    const turns=calls.filter(call=>call.event==='message' && calls.some(start=>start.event==='start' && start.pid===call.pid && start.args.includes('-p')));
+    assert.deepEqual(turns.map(call=>call.turn),['turn number 1','turn number 2'],'each mail delivery invokes one provider turn');
   } catch(error) {
     const mail=join(p.fixtureRoot,'managed','mail');
     const recovery=await readdir(join(mail,'recovery')).catch(()=>[]);

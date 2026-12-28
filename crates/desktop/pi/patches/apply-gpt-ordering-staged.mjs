@@ -139,7 +139,24 @@ const mailScopeAfter = `        // Mail settlement is tracked independently of s
         const mailInputs = relevant.filter(message => message.customType === "tiller.delivery" &&
             typeof message.details?.key === "string" && typeof message.details?.tillerMailNonce === "string");
         const mailInputsPersisted = mailInputs.every(message => persistedIds.has(this._entryIdsByMessage.get(message)));
-        if (projectionChanged || !mailInputsPersisted) this._tillerMailScope = undefined;
+        // Native-owner legitimately filters system tool declarations for the
+        // current session profile. Permit only ordered removal of those tools;
+        // retain exact comparison of all message content and provider input.
+        const orderedSubset = (original = [], filtered = []) => {
+            if (!Array.isArray(original) || !Array.isArray(filtered)) return false;
+            let index = 0;
+            for (const item of original) if (index < filtered.length && JSON.stringify(item) === JSON.stringify(filtered[index])) index++;
+            return index === filtered.length;
+        };
+        const mailProjectionMatches = projection.messages.length === messages.length && projection.messages.every((original, index) => {
+            const actual = messages[index];
+            if (original.role !== "system" || actual?.role !== "system") return JSON.stringify(original) === JSON.stringify(actual);
+            const { toolsAdded: oldAdded, toolsRemoved: oldRemoved, ...oldRest } = original;
+            const { toolsAdded: newAdded, toolsRemoved: newRemoved, ...newRest } = actual;
+            return JSON.stringify(oldRest) === JSON.stringify(newRest) && orderedSubset(oldAdded, newAdded) && orderedSubset(oldRemoved, newRemoved);
+        });
+        const mailProviderMatches = JSON.stringify(convertToLlm(messages)) === JSON.stringify(llmMessages);
+        if (!mailProjectionMatches || !mailProviderMatches || !mailInputsPersisted) this._tillerMailScope = undefined;
         else if (mailInputs.length) {
             const prior = this._tillerMailScope?.deliveries ?? [];
             this._tillerMailScope = { operationId: this._tillerMailScope?.operationId ?? globalThis.crypto.randomUUID(),
