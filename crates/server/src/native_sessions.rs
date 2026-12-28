@@ -485,6 +485,22 @@ pub(super) async fn inspect(
     Query(cursor): Query<Cursor>,
 ) -> ResultJson {
     let registry = registry_for(&app, &pid, &id).await?;
+    let stop_turn_id = {
+        let jobs = app.chat_jobs.lock().await;
+        let data = app.data.lock().await;
+        jobs.iter()
+            .find(|(chat_id, job)| {
+                job.live_session.as_deref() == Some(id.as_str())
+                && data.chats.iter().find(|chat| &chat.id == *chat_id)
+                    .and_then(|chat| chat.pending_attempt.as_ref())
+                    .is_some_and(|attempt| attempt.transcript_id == id && attempt.dispatch_id == job.turn_id)
+            })
+            .and_then(|(_, job)| {
+                (app.engine.pi_live_registration_id(&id).as_deref() == Some(job.turn_id.as_str()))
+                    .then(|| app.engine.pi_live_turn_id(&id))
+                    .flatten()
+            })
+    };
     let result=tokio::task::spawn_blocking(move||{
         let history_revision=registry.revision(&id)?;
         let owner=registry.owner(&id)?;
@@ -545,6 +561,8 @@ pub(super) async fn inspect(
         }).collect::<Vec<_>>();
         Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs,"mailRecovery":mail_recovery}))
     }).await.map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read the Pi session."))?.map_err(native_error)?;
+    let mut result = result;
+    result["stopTurnId"] = json!(stop_turn_id);
     Ok(Json(result))
 }
 
@@ -610,6 +628,8 @@ fn session_entry_row(
 #[derive(Deserialize)]
 pub(super) struct Release {
     epoch: String,
+    #[serde(default)]
+    turn_id: Option<String>,
 }
 pub(super) async fn release(
     State(app): State<Arc<App>>,
@@ -1959,6 +1979,44 @@ pub(super) async fn stop_owner(
         ));
     }
     let dir = registry.directory(&id).map_err(native_error)?;
+    let data = app.data.lock().await;
+    let has_pending = data.chats.iter().any(|chat| {
+        chat.pending_attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.transcript_id == id)
+    });
+    let chat_job = jobs
+        .iter()
+        .find(|(chat_id, job)| {
+            job.live_session.as_deref() == Some(id.as_str())
+            && data.chats.iter().find(|chat| &chat.id == *chat_id)
+                .and_then(|chat| chat.pending_attempt.as_ref())
+                .is_some_and(|attempt| attempt.transcript_id == id && attempt.dispatch_id == job.turn_id)
+        })
+        .map(|(chat, _)| chat.clone());
+    drop(data);
+    if let Some(chat) = chat_job {
+        let turn_id = input.turn_id.ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "The reply changed. Refresh before stopping it.",
+            )
+        })?;
+        drop(jobs);
+        return super::stop_chat_turn(
+            State(app),
+            Path(chat),
+            headers,
+            Json(super::ChatTurnStop { turn_id }),
+        )
+        .await;
+    }
+    if input.turn_id.is_some() || has_pending {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "The reply changed. Refresh before stopping it.",
+        ));
+    }
     let job = jobs
         .values_mut()
         .find(|job| job.live_session.as_deref() == Some(&id));

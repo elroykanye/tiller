@@ -9934,14 +9934,14 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
         })),
     )
     .await;
-    let old_epoch = tokio::time::timeout(Duration::from_secs(15), async {
+    let (old_epoch, old_turn) = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let history = request(router, &live, None).await;
-            if history["owner"]["active_tools"]
+            if history["stopTurnId"].is_string() && history["owner"]["active_tools"]
                 .as_array()
                 .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "bash"))
             {
-                break history["owner"]["epoch"].clone();
+                break (history["owner"]["epoch"].clone(), history["stopTurnId"].clone());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -9950,7 +9950,11 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     .expect("Pi did not start the command to stop");
     let stop = format!("{live}/stop");
     assert_eq!(
-        request(router, &stop, Some(json!({"epoch":old_epoch}))).await["requested"],
+        call(router, &stop, Some(json!({"epoch":old_epoch,"turn_id":"stale-turn"}))).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(router, &stop, Some(json!({"epoch":old_epoch,"turn_id":old_turn}))).await["requested"],
         true
     );
     tokio::time::timeout(Duration::from_secs(15), async {

@@ -109,7 +109,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   const stop = async () => {
     if (!data?.owner?.epoch || busy || readError || refreshing) return;
     setBusy(true); setError(null);
-    try { const result = await request<{ requested?: boolean }>(`${endpoint}/stop`, { epoch: data.owner.epoch }); if (!result.requested) throw new Error('The stop request was not recorded.'); setNotice('Stop requested.'); setRound((value) => value + 1); }
+    try { const result = await request<{ requested?: boolean }>(`${endpoint}/stop`, { epoch: data.owner.epoch, ...(data.stopTurnId ? { turn_id: data.stopTurnId } : {}) }); if (!result.requested) throw new Error('The stop request was not recorded.'); setNotice('Stop requested.'); setRound((value) => value + 1); }
     catch (problem) { setError(reason(problem)); }
     finally { setBusy(false); }
   };

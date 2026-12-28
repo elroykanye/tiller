@@ -212,6 +212,7 @@ export interface SessionInputResult { accepted: boolean; request_id?: Id; status
 export interface SessionStop { epoch: Id }
 export interface NativeSessionStatus {
   state: 'idle' | 'starting' | 'working'; owner: NativeOwner | null; context: NativeContext | null;
+  stopTurnId?: Id | null;
   approvals: NativeEditApproval[]; held: HeldMessage[];
 }
 export interface MailRecovery { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; laterEvidence?: number; unknownDeliveries?: { key: string; source: string | null; nonce?: string | null; canDecide?: boolean }[] }
