@@ -323,7 +323,7 @@ export function installMail(pi,lease){
             const header=mail.key.startsWith('team-plan')?planningHeader:assignment?assignmentHeader:mail.delivery?.review_of?reviewHeader:notificationHeader;
             const mailNonce=mail.key.startsWith('idle:')?undefined:randomUUID();
             if(mailNonce){
-              saveRecovery('admission',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce:mailNonce});
+              saveRecovery('admission',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce:mailNonce,epoch:lease.epoch,at:Date.now()});
               pendingMailTurns.set(mail.key,mailNonce);
             }
             await pi.sendMessageAccepted({customType:'tiller.delivery',content:header+JSON.stringify({from:mail.source,message:mail.text,sandbox_checks:checks||undefined,assignment_result:mail.delivery?.assignment_result,review_result:mail.delivery?.review_result,task:mail.delivery?.task}),display:true,
@@ -332,7 +332,13 @@ export function installMail(pi,lease){
             if(stopDeferred===mail.key)stopDeferred=undefined;clearTimeout(stopRetryTimer);stopRetryTimer=undefined;stopRetryDelay=250;
             if(mail.key.startsWith('idle:')){receipts();continue;}
             break;
-          }catch(e){queued.delete(mail.key);if(e?.message==='operation_stopping'){pendingMailTurns.delete(mail.key);removeRecovery('admission',mail.key);stopDeferred=mail.key;return;}throw e;}
+          }catch(e){
+            queued.delete(mail.key);
+            if(e?.message==='operation_stopping'){pendingMailTurns.delete(mail.key);removeRecovery('admission',mail.key);stopDeferred=mail.key;return;}
+            const nonce=pendingMailTurns.get(mail.key);
+            if(nonce)saveRecovery('uncertain',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce});
+            throw e;
+          }
         }
       }while(again);
     }finally{
@@ -406,7 +412,7 @@ export function installMail(pi,lease){
   }
   async function queueSettlement(entry,operation,args,request,nonce){
     const record={version:1,session:ctx.sessionManager.getSessionId(),entry:ctx.sessionManager.getLeafId(),
-      deliveryEntry:entry.id,key:entry.details.key,nonce,operation,args,request};
+      deliveryEntry:entry.id,key:entry.details.key,nonce,operation,args,request,epoch:lease.epoch};
     saveRecovery('settlement',request,record);
     await sendSavedSettlement(record);
   }
@@ -423,15 +429,17 @@ export function installMail(pi,lease){
         const observed=JSON.parse(readFileSync(observedPath,'utf8'));
         if(observed.session!==record.session || observed.key!==record.key || observed.nonce!==record.nonce
             || typeof observed.operationId!=='string' || !observed.operationId)throw Error('Saved mail settlement has no matching completion.');
-        // Team and board operations do not use the native request journal.
-        // A locally saved completion may be cleaned up, but never replayed.
-        if(record.operation!=='delivery_settled' && !existsSync(join(recovery,recoveryName('completed',record.request)))){waiting=true;continue;}
+        // Team and board use their own keyed records. Only the same writer
+        // epoch may repeat an unconfirmed operation; a replacement owner must
+        // not apply the earlier writer's slot transition as its own.
+        if(record.operation!=='delivery_settled' && record.epoch!==lease.epoch
+            && !existsSync(join(recovery,recoveryName('completed',record.request)))){waiting=true;continue;}
         unsettledMail.add(record.nonce);
         await sendSavedSettlement(record);
         if(pendingMailTurns.get(record.key)===record.nonce){
           saveRecovery('ready',record.key,{version:1,session:record.session,key:record.key,nonce:record.nonce});
           removeSettlementsFor(record.key,record.nonce);
-          removeRecovery('admission',record.key);removeRecovery('observed',record.key);removeRecovery('ready',record.key);pendingMailTurns.delete(record.key);
+          removeRecovery('admission',record.key);removeRecovery('observed',record.key);removeRecovery('ready',record.key);removeRecovery('uncertain',record.key);pendingMailTurns.delete(record.key);
         }
       }
       settlementDelay=waiting?Math.min(settlementDelay*2,30000):1000;
@@ -453,7 +461,7 @@ export function installMail(pi,lease){
         saveRecovery('observed',item.key,{version:1,session:ctx.sessionManager.getSessionId(),key:item.key,nonce:item.nonce,operationId:event.operationId,ready:!unsettledMail.has(item.nonce)});
         if(!unsettledMail.has(item.nonce)){
           removeSettlementsFor(item.key,item.nonce);
-          removeRecovery('admission',item.key);removeRecovery('observed',item.key);pendingMailTurns.delete(item.key);
+          removeRecovery('admission',item.key);removeRecovery('observed',item.key);removeRecovery('uncertain',item.key);pendingMailTurns.delete(item.key);
         }
       }
     }catch(error){reportError(error);}
@@ -475,7 +483,7 @@ export function installMail(pi,lease){
       if(observed?.version===1 && observed.session===saved.session && observed.key===saved.key
           && observed.nonce===saved.nonce && typeof observed.operationId==='string' && observed.operationId
           && (observed.ready===true || (ready?.version===1 && ready.session===saved.session && ready.key===saved.key && ready.nonce===saved.nonce)) && !pendingSettlement){
-        removeRecovery('admission',saved.key);removeRecovery('observed',saved.key);removeRecovery('ready',saved.key);
+        removeRecovery('admission',saved.key);removeRecovery('observed',saved.key);removeRecovery('ready',saved.key);removeRecovery('uncertain',saved.key);
         continue;
       }
       pendingMailTurns.set(saved.key,saved.nonce);

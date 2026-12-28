@@ -146,6 +146,7 @@ export interface SoloConversation {
   initialRetryEligible?: boolean;
   replyRetryEligible?: boolean;
   replyRetryNotStarted?: boolean;
+  mailRecovery?: MailRecovery | null;
   initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
   activeRecoveryRunId?: string | null;
   patch: string; model: string;
@@ -211,12 +212,14 @@ export interface NativeSessionStatus {
   state: 'idle' | 'starting' | 'working'; owner: NativeOwner | null; context: NativeContext | null;
   approvals: NativeEditApproval[]; held: HeldMessage[];
 }
+export interface MailRecovery { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; unknownDeliveries?: { key: string; source: string | null }[] }
 
 /** Also accepts 0.1 histories and an empty conversation before the first inspection. */
 export interface NativeConversation extends Partial<NativeSessionStatus> {
   version: 1; session: Id; revision: string; entries?: NativeEntry[];
   unresolved?: { entry: Id; call: Id; tool: string; path: string | null }[];
   live_inputs?: NativeLiveInput[];
+  mailRecovery?: MailRecovery | null;
 }
 
 /** The live 0.2 endpoint always supplies the current status, including on revision polls. */

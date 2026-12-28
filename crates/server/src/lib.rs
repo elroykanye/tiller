@@ -2053,6 +2053,7 @@ async fn project_run_conversation(
                     }
                     response["nativeEvents"] = snapshot["entries"].clone();
                     response["nativeUnresolved"] = snapshot["unresolved"].clone();
+                    response["mailRecovery"] = snapshot["mailRecovery"].clone();
                 }
                 Err((_, Json(problem))) => response["nativeEventsError"] = problem["error"].clone(),
             }

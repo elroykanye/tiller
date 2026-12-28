@@ -39,6 +39,7 @@ export interface Conversation {
   initialRetryEligible?: boolean;
   replyRetryEligible?: boolean;
   replyRetryNotStarted?: boolean;
+  mailRecovery?: { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; unknownDeliveries?: { key: string; source: string | null }[] } | null;
   initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
   /** Null or absent when no lane reports one (sample data, a solo run): never assumed. */
   policy?: Policy | null;
@@ -261,5 +262,5 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
   const percent = native.context?.percent;
   // The live context names the model running now; otherwise the newest assistant entry, which follows a handoff.
   const model = native.context?.model ?? [...(native.entries ?? [])].reverse().find((n) => n.role === 'assistant' && n.model)?.model ?? null;
-  return { running: native.state === 'working' || native.state === 'starting', contextPercent: percent == null ? null : Math.round(percent), entries, model };
+  return { running: native.state === 'working' || native.state === 'starting', contextPercent: percent == null ? null : Math.round(percent), entries, model, mailRecovery: native.mailRecovery };
 }

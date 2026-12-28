@@ -246,6 +246,89 @@ fn conversation_context(
     })))
 }
 
+/// Report bounded recovery facts without exposing message contents or nonce values.
+fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) -> io::Result<Option<Value>> {
+    use std::io::Read;
+    use sha2::{Digest, Sha256};
+    let directory = registry.directory(id)?.join("mail").join("recovery");
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut admissions = 0usize;
+    let mut unknown = 0usize;
+    let mut active = 0usize;
+    let mut settlements = 0usize;
+    let mut unknown_deliveries = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".json") { continue; }
+        if name.starts_with("settlement-") { settlements += 1; continue; }
+        if !name.starts_with("admission-") { continue; }
+        admissions += 1;
+        let admission = entry.file_type().ok().filter(|kind| kind.is_file())
+            .and_then(|_| fs::File::open(entry.path()).ok())
+            .and_then(|file| { let mut bytes=Vec::new(); file.take(4097).read_to_end(&mut bytes).ok()?; Some(bytes) })
+            .filter(|bytes| bytes.len() <= 4096)
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let valid = admission.as_ref().is_some_and(|item| {
+            item["session"] == id && item["nonce"].as_str().is_some_and(|nonce| !nonce.is_empty())
+                && item["key"].as_str().is_some_and(|key|
+                    name == format!("admission-{:x}.json", Sha256::digest(key.as_bytes())))
+        });
+        let uncertain = admission.as_ref().and_then(|item| item["key"].as_str()).map(|key| {
+            let path = directory.join(format!("uncertain-{:x}.json", Sha256::digest(key.as_bytes())));
+            match fs::File::open(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                // Any existing or unreadable marker requires inspection.
+                _ => true,
+            }
+        }).unwrap_or(true);
+        let matched = admission.as_ref().and_then(|item| {
+            let key = item["key"].as_str()?;
+            let nonce = item["nonce"].as_str()?;
+            if item["session"] != id || name != format!("admission-{:x}.json", Sha256::digest(key.as_bytes())) { return None; }
+            let observed = directory.join(format!("observed-{:x}.json", Sha256::digest(key.as_bytes())));
+            let mut bytes = Vec::new();
+            fs::File::open(observed).ok()?.take(4097).read_to_end(&mut bytes).ok()?;
+            if bytes.len() > 4096 { return None; }
+            let value: Value = serde_json::from_slice(&bytes).ok()?;
+            Some(value["session"] == id && value["key"] == key && value["nonce"] == nonce
+                && value["operationId"].as_str().is_some_and(|operation| !operation.is_empty()))
+        }).unwrap_or(false);
+        if !matched {
+            if valid && !uncertain && admission.as_ref().and_then(|item| item["epoch"].as_str()).is_some_and(|epoch|
+                owner.and_then(|writer| writer["epoch"].as_str()) == Some(epoch)
+                    && admission.as_ref().and_then(|item| item["at"].as_u64())
+                        .is_some_and(|at| { let now = evidence_now(); at <= now && now - at < 30_000 })) { active += 1; }
+            else {
+                unknown += 1;
+                if valid && unknown_deliveries.len() < 10
+                    && let Some(key) = admission.as_ref().and_then(|item| item["key"].as_str())
+                    && key.len() <= 180 && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_: .".contains(&byte) && byte != b' ')
+                {
+                    let path = directory.parent().unwrap().join(format!("{key}.json"));
+                    let source = fs::File::open(path).ok().and_then(|file| {
+                        let mut bytes = Vec::new();
+                        file.take(4097).read_to_end(&mut bytes).ok()?;
+                        if bytes.len() > 4096 { return None; }
+                        serde_json::from_slice::<Value>(&bytes).ok()
+                    }).and_then(|value| {
+                        if value["key"] != key || value["target"] != id { return None; }
+                        value["source"].as_str().filter(|source| source.len() <= 180 && !source.chars().any(char::is_control)).map(str::to_owned)
+                    });
+                    unknown_deliveries.push(json!({"key":key,"source":source}));
+                }
+            }
+        }
+    }
+    if admissions == 0 && settlements == 0 { return Ok(None); }
+    Ok(Some(json!({"pendingAdmissions":admissions,"activeAdmissions":active,"unknownAdmissions":unknown,"pendingSettlements":settlements,"unknownDeliveries":unknown_deliveries})))
+}
+
 pub(super) async fn inspect(
     State(app): State<Arc<App>>,
     Path((pid, id)): Path<(String, String)>,
@@ -262,6 +345,7 @@ pub(super) async fn inspect(
             Some(_) => "idle",
         };
         let context = conversation_context(&registry, &id, owner.as_ref())?;
+        let mail_recovery = mail_recovery_status(&registry, &id, owner.as_ref())?;
         // Queued input becomes interrupted when its busy writer exits, even if Pi
         // never appended another entry. Invalidate cached receipts on that transition.
         let epoch = owner.as_ref().and_then(|writer| writer["epoch"].as_str()).unwrap_or("");
@@ -269,7 +353,7 @@ pub(super) async fn inspect(
         let approvals=pending(&registry,&id)?;
         let held=held_messages(&registry,&id)?;
         if cursor.entry.is_none() && cursor.revision.as_ref()==Some(&revision){
-            return Ok(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"held":held,"approvals":approvals}));
+            return Ok(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"held":held,"approvals":approvals,"mailRecovery":mail_recovery}));
         }
         let entries=registry.entries(&id)?;
         let live_inputs=live_input_receipts(&entries,&id,owner.as_ref()).into_iter()
@@ -309,7 +393,7 @@ pub(super) async fn inspect(
             if let Some(steps)=e["id"].as_str().and_then(|id|saved_steps.get(id)) { row["steps"]=json!(steps); }
             Some(row)
         }).collect::<Vec<_>>();
-        Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs}))
+        Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs,"mailRecovery":mail_recovery}))
     }).await.map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read the Pi session."))?.map_err(native_error)?;
     Ok(Json(result))
 }
@@ -1593,6 +1677,40 @@ pub(super) async fn review_history(State(app): State<Arc<App>>) -> ResultJson {
 #[cfg(test)]
 mod mail_expiry_tests {
     use super::*;
+
+    #[test]
+    fn recovery_status_reports_unknown_and_observed_without_message_contents() {
+        use sha2::{Digest, Sha256};
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::at(temp.path());
+        let session = registry.create(temp.path()).unwrap();
+        let dir = registry.directory(&session.id).unwrap().join("mail/recovery");
+        fs::create_dir_all(&dir).unwrap();
+        let key = "peer:example";
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        fs::write(dir.join(format!("admission-{digest}.json")),
+            json!({"session":session.id,"key":key,"nonce":"private-nonce"}).to_string()).unwrap();
+        fs::write(dir.join("settlement-one.json"), "private message").unwrap();
+        let unknown = mail_recovery_status(&registry, &session.id, None).unwrap().unwrap();
+        assert_eq!(unknown["unknownAdmissions"], 1);
+        assert_eq!(unknown["pendingSettlements"], 1);
+        assert!(!unknown.to_string().contains("private"));
+        fs::write(dir.parent().unwrap().join(format!("{key}.json")),
+            json!({"key":key,"target":session.id,"source":"service"}).to_string()).unwrap();
+        assert_eq!(mail_recovery_status(&registry, &session.id, None).unwrap().unwrap()["unknownDeliveries"][0]["source"], "service");
+        fs::write(dir.parent().unwrap().join(format!("{key}.json")),
+            json!({"key":key,"target":"other","source":"wrong"}).to_string()).unwrap();
+        assert!(mail_recovery_status(&registry, &session.id, None).unwrap().unwrap()["unknownDeliveries"][0]["source"].is_null());
+        fs::write(dir.join(format!("admission-{digest}.json")),
+            json!({"session":session.id,"key":key,"nonce":"private-nonce","epoch":"owner-a","at":evidence_now()}).to_string()).unwrap();
+        let active = mail_recovery_status(&registry, &session.id, Some(&json!({"epoch":"owner-a","busy":true}))).unwrap().unwrap();
+        assert_eq!(active["activeAdmissions"], 1);
+        assert_eq!(active["unknownAdmissions"], 0);
+        assert_eq!(mail_recovery_status(&registry, &session.id, Some(&json!({"epoch":"owner-b"}))).unwrap().unwrap()["unknownAdmissions"], 1);
+        fs::write(dir.join(format!("observed-{digest}.json")),
+            json!({"session":session.id,"key":key,"nonce":"private-nonce","operationId":"operation"}).to_string()).unwrap();
+        assert_eq!(mail_recovery_status(&registry, &session.id, None).unwrap().unwrap()["unknownAdmissions"], 0);
+    }
 
     #[test]
     fn held_message_expires_once_and_the_sender_gets_its_receipt() {

@@ -315,6 +315,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
         </div>
       </div>
       <div className="c-composer">
+        {conversation.mailRecovery && (conversation.mailRecovery.unknownAdmissions > 0 || (conversation.mailRecovery.pendingSettlements > 0 && conversation.mailRecovery.activeAdmissions === 0)) && <p className="c-meta" role="alert">{conversation.mailRecovery.unknownAdmissions > 0 ? 'Tiller has not yet confirmed a message delivery. If this does not clear, check this session’s history and the sender’s results. Tiller has not resent it.' : 'A message result is waiting for confirmation. Tiller will keep its saved receipt for recovery.'}</p>}
+        {!!conversation.mailRecovery?.unknownDeliveries?.length && <details className="c-meta"><summary>Delivery details</summary>{conversation.mailRecovery.unknownDeliveries.map(delivery => <p key={delivery.key}>Delivery: {delivery.key} · Source: {delivery.source ?? 'unavailable'}</p>)}</details>}
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
         {sendBlocked && <p className="c-meta" role="status" id="c-send-blocked">{sendBlocked}</p>}
         {oversizedDraft ? <p className="c-meta" role="alert">{MESSAGE_LIMIT_NOTICE}</p>
