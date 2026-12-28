@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,writeFile,rename,rm} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {createServer} from 'node:net';
+import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -323,14 +324,14 @@ for(const ordering of ['after-gate','before-gate','finish-before-catch'])test(`h
 
 test('a mail spool survives owner exit after in-memory admission and is not replayed after persistence',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-mail-restart-'));
-  const dir=join(root,'session'), history=[];
+  const dir=join(root,'session'), history=[],notices=[];
   const priorSurface=process.env.TILLER_NATIVE_SURFACE;
   process.env.TILLER_NATIVE_SURFACE='desktop';
   const server=createServer(socket=>socket.once('data',()=>socket.end('{"result":{"allowed":true}}\n')));
   await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
   let handlers;
   const context={isIdle:()=>true,sessionManager:{getSessionId:()=>'session',getEntries:()=>history,getBranch:()=>history,
-    getLeafId:()=>history.at(-1)?.id??'entry',getSessionFile:()=>undefined},ui:{notify:message=>assert.fail(message)}};
+    getLeafId:()=>history.at(-1)?.id??'entry',getSessionFile:()=>undefined},ui:{notify:message=>notices.push(message)}};
   const start=onAdmission=>{
     handlers=new Map();
     const pi={registerTool(){},registerCommand(){},appendEntry(){},
@@ -341,8 +342,8 @@ test('a mail spool survives owner exit after in-memory admission and is not repl
   };
   const stop=()=>{for(const handler of handlers?.get('session_shutdown')??[])handler();};
   try{
-    let first=0,second=0,third=0;
-    start(()=>{first++;});
+    let first=0,second=0,third=0,admitted;
+    start(message=>{first++;admitted=message;});
     const spool=join(dir,'mail','background:restart.json');
     const staged=join(dir,'mail','.background-restart.tmp');
     await writeFile(staged,JSON.stringify({version:1,key:'background:restart',target:'session',source:'fixture',text:'Ready'}));
@@ -352,15 +353,24 @@ test('a mail spool survives owner exit after in-memory admission and is not repl
     stop();
     assert.equal(existsSync(spool),true);
     assert.equal(existsSync(join(dir,'mail','background:restart.received')),false);
-    start(message=>{second++;history.push({type:'custom_message',customType:'tiller.delivery',id:'persisted',details:message.details});});
-    for(let i=0;i<100&&!second;i++)await delay(10);
-    assert.equal(second,1);
+    start(()=>{second++;});
+    await delay(100);
+    assert.equal(second,0,'an uncertain admission is not sent again');
+    assert.deepEqual(notices,['A saved mail delivery needs recovery; it has not been sent again.']);
+    const admission=join(dir,'mail','recovery',`admission-${createHash('sha256').update('background:restart').digest('hex')}.json`);
+    assert.equal(existsSync(spool),true);
+    assert.equal(existsSync(admission),true,'the unresolved admission remains durable');
+    assert.equal(existsSync(join(dir,'mail','background:restart.received')),false);
+    // Simulate a later exact provider confirmation after the history becomes visible.
+    history.push({type:'custom_message',customType:'tiller.delivery',id:'persisted',details:admitted.details});
+    process.emit('tiller:mail-settled',{operationId:'fixture-operation',deliveries:[{key:admitted.details.key,nonce:admitted.details.tillerMailNonce}]});
     for(const handler of handlers.get('agent_settled'))await handler({aborted:false},context);
     assert.equal(existsSync(join(dir,'mail','background:restart.received')),true);
     stop();
     start(()=>{third++;});
     await delay(100);
     assert.equal(third,0);
+    assert.deepEqual(notices,['A saved mail delivery needs recovery; it has not been sent again.']);
   }finally{
     stop();
     await new Promise(resolve=>server.close(resolve));
@@ -394,6 +404,7 @@ test('a closing headless owner leaves new mail for its successor',async()=>{
     installMail(pi,{dir,epoch:'fixture'});
     for(const handler of handlers.get('session_start'))await handler({},context);
     for(const handler of handlers.get('agent_settled'))await handler({aborted:false},context);
+    for(let i=0;i<100&&!shuttingDown;i++)await delay(10);
     assert.equal(shuttingDown,true);
     await writeFile(join(dir,'mail','background:late.json'),JSON.stringify({
       version:1,key:'background:late',target:'session',source:'fixture',text:'A new delivery',
