@@ -2072,6 +2072,10 @@ async fn project_run_conversation(
         "recoveryCompleted": recovery_completed,
         "activeRecoveryRunId": chat.pending_attempt.as_ref().and_then(|attempt|
             chat.messages.get(attempt.message_index)).and_then(|message| message.recovery_of_run.as_deref()),
+        "unknownRecovery": chat.pending_attempt.as_ref().filter(|attempt| attempt.local_cleanup_verified && !chat.busy
+            && chat.messages.get(attempt.message_index).and_then(|message| message.recovery_of_run.as_deref())
+                .or_else(|| data.runs.iter().rev().find(|candidate| candidate.chat_id == chat.id).map(|candidate| candidate.id.as_str())) == Some(run.id.as_str()))
+            .map(|attempt| json!({"chatId":chat.id,"dispatchId":attempt.dispatch_id})),
         "initialRetryEligible": initial_retry_eligible,
         "initialRetryIdentity": initial_retry_identity,
         "initialRetryReason": initial_retry_reason(run),

@@ -368,6 +368,13 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       else delete observedRunStops.current[taskId];
       return reply;
     },
+    onContinueUnknown: (taskId, recovery) => post(async () => {
+      const solo = soloOf(taskId);
+      const loose = looseOf(taskId);
+      const chatId = solo?.chatId ?? loose?.id;
+      if (!chatId || chatId !== recovery.chatId || !client.replyAction) throw new Error('This recovery choice changed. Refresh and try again.');
+      await client.replyAction(chatId, { action: 'continue_without_replay', expected_dispatch_id: recovery.dispatchId });
+    }),
     onRetry: (taskId, shownIdentity) => {
       if (shownIdentity && acceptedRetries.current.get(taskId)?.has(shownIdentity)) return Promise.resolve();
       const existing = retryInFlight.current.get(taskId);

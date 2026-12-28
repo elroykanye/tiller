@@ -161,6 +161,7 @@ export type ChatRoutes = {
   live?: (taskId: string) => Promise<LiveReply | null>;
   /** Retries a stalled reply: stops it, then sends the last message again on the chat's own model. */
   onRetry?: (taskId: string, shownIdentity?: string | null) => Done;
+  onContinueUnknown?: (taskId: string, recovery: { chatId: string; dispatchId: string }) => Done;
   /** review_task: accept or return a task ready for review, with the checkpoint entry the review was shown for. */
   onReview?: (taskId: string, accepted: boolean, entryId: string | null) => Done;
   /** Answers a card (edit prompt or inbox item). Without it, answers stay on this screen only. */
@@ -628,6 +629,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
     onQueue: routes.onQueue && ((t: string) => routes.onQueue!(current.id, t)),
     onStop: routes.onStop && (() => quiet(routes.onStop!(current.id))),
+    onContinueUnknown: routes.onContinueUnknown && ((recovery: { chatId: string; dispatchId: string }) => routes.onContinueUnknown!(current.id, recovery)),
   } : {};
   const onReview = current && routes.onReview ? (accepted: boolean) => quiet(routes.onReview!(current.id, accepted, current.checkpointEntry ?? null)) : undefined;
   // "Applied edits" is the engine's own name for this measure (TEAMS-API.md, request 1); shown only when measured.

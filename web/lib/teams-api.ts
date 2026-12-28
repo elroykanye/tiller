@@ -151,6 +151,7 @@ export interface SoloConversation {
   mailRecovery?: MailRecovery | null;
   initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
   activeRecoveryRunId?: string | null;
+  unknownRecovery?: { chatId: Id; dispatchId: Id } | null;
   patch: string; model: string;
   /** Paths of successful direct edits that have no proposal patch. */
   directEditPaths?: string[];

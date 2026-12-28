@@ -200,7 +200,7 @@ export function Stalled({ model, onStop, onRetry }: { model?: string | null; onS
   );
 }
 
-export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, onOpenHistory, onOpenSeparateChat, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, onContinueUnknown, onOpenHistory, onOpenSeparateChat, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
   conversation: Conversation;
   /** The model menu of a chat of its own; without it the model is shown as a chip. */
   modelControl?: ReactNode;
@@ -208,6 +208,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   live?: LiveReply | null;
   /** Retries a stalled reply: POST /api/chats/{id}/reply action stop, then action retry on the chat's model (live-teams.ts onRetry). */
   onRetry?: () => void;
+  onContinueUnknown?: (recovery: { chatId: string; dispatchId: string }) => void | Promise<void>;
   onOpenHistory?: () => void;
   onOpenSeparateChat?: () => void;
   /** Whether the task has measured changes; only then does the composer offer to ask about them. */
@@ -226,6 +227,11 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   onSend?: (text: string) => void | Promise<void>; onQueue?: (text: string) => void | Promise<void>; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
 }) {
   const [localText, setLocalText] = useState('');
+  const [unknownChoice, setUnknownChoice] = useState<{ chatId: string; dispatchId: string } | null>(null);
+  const [resolvingUnknown, setResolvingUnknown] = useState(false);
+  useEffect(() => {
+    setUnknownChoice(current => current && (current.chatId !== conversation.unknownRecovery?.chatId || current.dispatchId !== conversation.unknownRecovery?.dispatchId) ? null : current);
+  }, [conversation.unknownRecovery?.chatId, conversation.unknownRecovery?.dispatchId]);
   const text = draft?.text ?? localText;
   const oversizedDraft = useMemo(() => messageExceedsLimit(text), [text]);
   const setText = draft?.setText ?? setLocalText;
@@ -317,6 +323,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
         </div>
       </div>
       <div className="c-composer">
+        {conversation.unknownRecovery && onContinueUnknown && <div role="status"><p>The previous reply may be incomplete. Local work ended, but its outcome is unknown and it may have changed the project.</p><Button type="button" size="compact-sm" variant="default" disabled={resolvingUnknown} onClick={() => setUnknownChoice(conversation.unknownRecovery ?? null)}>Continue without replay</Button></div>}
+        {unknownChoice && <div role="dialog" aria-modal="true" aria-label="Continue without replay"><p>The previous request will not be sent again. Check the project for changes before continuing.</p><Button variant="default" disabled={resolvingUnknown} onClick={() => setUnknownChoice(null)}>Cancel</Button><Button disabled={resolvingUnknown} onClick={() => { setResolvingUnknown(true); void Promise.resolve(onContinueUnknown?.(unknownChoice)).then(() => setUnknownChoice(null)).catch(() => {}).finally(() => setResolvingUnknown(false)); }}>Continue</Button></div>}
         {conversation.mailRecovery && (conversation.mailRecovery.unknownAdmissions > 0 || (conversation.mailRecovery.pendingSettlements > 0 && conversation.mailRecovery.activeAdmissions === 0)) && <p className="c-meta" role="alert">{conversation.mailRecovery.unknownAdmissions > 0 ? 'Tiller has not yet confirmed a message delivery. If this does not clear, check this session’s history and the sender’s results. Tiller has not resent it.' : 'A message result is waiting for confirmation. Tiller will keep its saved receipt for recovery.'}</p>}
         {!!conversation.mailRecovery?.unknownAdmissions && onOpenHistory && <Button type="button" size="compact-sm" variant="default" onClick={onOpenHistory}>Open session history</Button>}
         {!!conversation.mailRecovery?.unknownAdmissions && onOpenSeparateChat && <div className="c-meta"><p>You can open the new chat composer without copying this session’s queued messages. Check any existing draft and folder choice; nothing starts until you send. Work from this session may still affect the same project.</p><Button type="button" size="compact-sm" variant="default" onClick={onOpenSeparateChat}>Open new chat composer</Button></div>}

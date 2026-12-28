@@ -43,7 +43,7 @@ export interface TeamsClient {
   /** A chat's running turn as the engine reports it (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
   liveReply?(chatId: string): Promise<LiveReply>;
   /** Stops a chat's running reply, or retries the last one on a model (POST /api/chats/{id}/reply, lib.rs:2207-2250). */
-  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string; expected_retry_identity?: string }): Promise<unknown>;
+  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string; expected_retry_identity?: string } | { action: 'continue_without_replay'; expected_dispatch_id: string }): Promise<unknown>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
   pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
   /** PA's chat id from the saved PA configuration (GET /api/v1/personal-assistant `configuration.sessionId`, the chat id per

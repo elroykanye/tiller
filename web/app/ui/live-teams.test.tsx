@@ -42,6 +42,17 @@ const live = async (c = fake()) => {
 };
 
 describe('chats with no folder (managed Pi chats, edb3415)', () => {
+  it('uses the exact chat and attempt for unknown-outcome recovery', async () => {
+    const c = fake();
+    c.chats = vi.fn(async () => ({ runs: [], chats: [{ id: 'c7', project_id: null, title: 'Explain', model: 'GPT', busy: false, messages: [], pending_attempt: { dispatch_id: 'attempt-a', local_cleanup_verified: true } }] as never }));
+    c.replyAction = vi.fn(async () => ({}));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations['chat:c7']?.unknownRecovery?.dispatchId).toBe('attempt-a'));
+    await act(async () => { await expect(result.current.routes.onContinueUnknown!('chat:c7', { chatId: 'other', dispatchId: 'attempt-a' })).rejects.toThrow('changed'); });
+    expect(c.replyAction).not.toHaveBeenCalled();
+    await act(async () => { await result.current.routes.onContinueUnknown!('chat:c7', { chatId: 'c7', dispatchId: 'attempt-a' }); });
+    expect(c.replyAction).toHaveBeenCalledWith('c7', { action: 'continue_without_replay', expected_dispatch_id: 'attempt-a' });
+  });
   it('lists each folderless, unarchived chat as a teamless chat with its own conversation', async () => {
     const { result } = await live();
     await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
@@ -507,6 +518,19 @@ describe('solo tasks in the live source (audit #6)', () => {
       cancelRun: vi.fn(async (_run: string) => ({})),
     });
   };
+
+  it('sends the captured recovery identity for a solo chat and surfaces a rejected decision', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', unknownRecovery: { chatId: 'c2', dispatchId: 'attempt-a' } } : reads[run]);
+    const replyAction = vi.fn(async () => { throw new Error('Recovery changed'); });
+    Object.assign(c, { replyAction });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.unknownRecovery?.dispatchId).toBe('attempt-a'));
+    await act(async () => { await expect(result.current.routes.onContinueUnknown!('r2', { chatId: 'c2', dispatchId: 'attempt-a' })).rejects.toThrow('Recovery changed'); });
+    expect(replyAction).toHaveBeenCalledWith('c2', { action: 'continue_without_replay', expected_dispatch_id: 'attempt-a' });
+    expect(result.current.error).toBe('Recovery changed');
+  });
 
   it('coalesces repeated clicks while a solo retry is being claimed', async () => {
     const c = soloFake();

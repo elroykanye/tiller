@@ -11,6 +11,31 @@ const you: ChatEntry = { kind: 'you', id: 'm0', text: 'Check the readme links.' 
 const conv = (entries: ChatEntry[], running: boolean): Conversation => ({ running, model: 'GPT-5.5', contextPercent: null, entries });
 const working = () => screen.queryByRole('status', { name: 'Agent working' });
 
+it('keeps the draft and confirms the exact unknown attempt without replay', async () => {
+  const recover = vi.fn(async () => {});
+  const conversation = { ...conv([], false), unknownRecovery: { chatId: 'chat-a', dispatchId: 'attempt-a' } };
+  render(<ChatView conversation={conversation} onContinueUnknown={recover} onAnswer={() => {}} />);
+  const input = screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(input, { target: { value: 'keep this draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue without replay' }));
+  expect(recover).not.toHaveBeenCalled();
+  expect(screen.getByRole('dialog', { name: 'Continue without replay' })).toHaveTextContent('will not be sent again');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Continue$/ })); });
+  expect(recover).toHaveBeenCalledWith({ chatId: 'chat-a', dispatchId: 'attempt-a' });
+  expect(input).toHaveValue('keep this draft');
+});
+
+it('dismisses a recovery confirmation when the attempt changes', () => {
+  const recover = vi.fn();
+  const conversation = { ...conv([], false), unknownRecovery: { chatId: 'chat-a', dispatchId: 'attempt-a' } };
+  const view = render(<ChatView conversation={conversation} onContinueUnknown={recover} onAnswer={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Continue without replay' }));
+  expect(screen.getByRole('dialog', { name: 'Continue without replay' })).toBeInTheDocument();
+  view.rerender(<ChatView conversation={{ ...conversation, unknownRecovery: { chatId: 'chat-a', dispatchId: 'attempt-b' } }} onContinueUnknown={recover} onAnswer={() => {}} />);
+  expect(screen.queryByRole('dialog', { name: 'Continue without replay' })).not.toBeInTheDocument();
+  expect(recover).not.toHaveBeenCalled();
+});
+
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
