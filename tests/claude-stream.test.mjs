@@ -180,8 +180,33 @@ async function pi(extensions, fixtureExtension) {
     throw Error(`Fixture processes did not exit; evidence retained at ${tmp}`);
   };
   const releaseFirst = () => writeFile(barrier, 'release');
-  return { send, until, turn, calls, saved, close, events, releaseFirst };
+  return { send, until, turn, calls, saved, close, events, releaseFirst, mailReceipt: `${barrier}.mail` };
 }
+
+if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test('a managed mail turn reports its exact settlement and permits a later turn', async () => {
+  const extension = `import { writeFileSync } from 'node:fs';
+export default function(pi) {
+  process.on('tiller:mail-settled', event => writeFileSync(@BARRIER@+'.mail', JSON.stringify(event)));
+  pi.on('message_start', async event => { if (event.message?.customType === 'tiller.delivery') await new Promise(resolve => setTimeout(resolve, 25)); });
+  pi.registerCommand('fixture-mail', { description:'fixture', handler: async () => {
+    await pi.sendMessageAccepted({customType:'tiller.delivery',content:'This is turn number 1.',display:true,
+      details:{key:'team-job-hourly-fixture',tillerMailNonce:'7ffb9142-822b-4054-9d74-56ee08787c29'}},{triggerTurn:true});
+  }});
+}`;
+  const p = await pi([bridge], extension);
+  try {
+    p.send({type:'prompt',id:'mail',message:'/fixture-mail'});
+    await p.until(() => p.events.some(event => event.type === 'agent_settled'), 'mail turn settlement');
+    const saved = (await p.saved()).at(-1);
+    assert.equal(saved?.stopReason,'stop');
+    await p.until(() => existsSync(p.mailReceipt), 'the matched delivery settlement event', 40);
+    const receipt = JSON.parse(await readFile(p.mailReceipt,'utf8'));
+    assert.ok(receipt.operationId);
+    assert.deepEqual(receipt.deliveries,[{key:'team-job-hourly-fixture',nonce:'7ffb9142-822b-4054-9d74-56ee08787c29'}]);
+    await p.turn('This is turn number 2.');
+    assert.equal((await p.saved()).at(-1)?.stopReason,'stop');
+  } finally { await p.close(); }
+});
 
 /** The assistant updates of one turn's events, as [kind, delta] in arrival order. */
 const updates = events => events.filter(e => e.type === 'message_update').map(e => e.assistantMessageEvent)
