@@ -8572,7 +8572,12 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
                 "attempt_settlements",
                 "completed_attempts",
             ] {
-                chat[field] = settled_peer[field].clone();
+                let object = chat.as_object_mut().unwrap();
+                if let Some(value) = settled_peer.get(field) {
+                    object.insert(field.to_owned(), value.clone());
+                } else {
+                    object.remove(field);
+                }
             }
             assert!(chat["pending_attempt"].is_null());
         }
