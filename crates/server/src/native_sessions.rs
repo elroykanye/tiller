@@ -260,6 +260,7 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
     let mut unknown = 0usize;
     let mut active = 0usize;
     let mut settlements = 0usize;
+    let mut no_redelivery = 0usize;
     let mut unknown_deliveries = Vec::new();
     for entry in entries {
         let entry = entry?;
@@ -279,6 +280,11 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
                 && item["key"].as_str().is_some_and(|key|
                     name == format!("admission-{:x}.json", Sha256::digest(key.as_bytes())))
         });
+        if valid && let Some(key) = admission.as_ref().and_then(|item| item["key"].as_str())
+            && registry.no_redelivery(id, key)? {
+            no_redelivery += 1;
+            continue;
+        }
         let uncertain = admission.as_ref().and_then(|item| item["key"].as_str()).map(|key| {
             let path = directory.join(format!("uncertain-{:x}.json", Sha256::digest(key.as_bytes())));
             match fs::File::open(path) {
@@ -326,7 +332,7 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
         }
     }
     if admissions == 0 && settlements == 0 { return Ok(None); }
-    Ok(Some(json!({"pendingAdmissions":admissions,"activeAdmissions":active,"unknownAdmissions":unknown,"pendingSettlements":settlements,"unknownDeliveries":unknown_deliveries})))
+    Ok(Some(json!({"pendingAdmissions":admissions,"activeAdmissions":active,"unknownAdmissions":unknown,"noRedeliveryDecisions":no_redelivery,"pendingSettlements":settlements,"unknownDeliveries":unknown_deliveries})))
 }
 
 pub(super) async fn inspect(
@@ -985,7 +991,10 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
             // same lock that new notifications use to claim a writer.
             let finished = {
                 let _wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
-                let pending = pending_addressed(&mail);
+                let pending = match pending_addressed(&app.engine.native_registry(), &id, &mail) {
+                    Ok(pending) => pending,
+                    Err(error) => { eprintln!("Could not validate a mail disposition: {}", error.kind()); return; }
+                };
                 let finished = !clean_exit || pending.is_empty() || pending == addressed;
                 if finished {
                     drained = clean_exit && pending.is_empty();
@@ -1006,23 +1015,38 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
     });
 }
 
-fn pending_addressed(mail: &FsPath) -> HashSet<OsString> {
-    let mut pending: HashSet<_> = fs::read_dir(mail)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry.path().extension().is_some_and(|s| s == "json")
-                && !entry.path().with_extension("received").exists()
-        })
-        .map(|entry| entry.file_name())
-        .collect();
-    if fs::read_dir(mail.join("recovery")).into_iter().flatten().flatten()
-        .any(|entry| entry.path().extension().is_some_and(|extension| extension == "json")
-            && entry.file_name().to_str().is_some_and(|name| name.starts_with("admission-") || name.starts_with("settlement-"))) {
-        pending.insert(OsString::from("tiller-mail-recovery"));
+fn pending_addressed(registry: &Registry, id: &str, mail: &FsPath) -> io::Result<HashSet<OsString>> {
+    let mut pending = HashSet::new();
+    let mail_entries = match fs::read_dir(mail) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    for entry in mail_entries.into_iter().flatten() {
+        let entry = entry?;
+        if entry.path().extension().is_none_or(|s| s != "json") || entry.path().with_extension("received").exists() { continue; }
+        let name = entry.file_name();
+        let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
+        if !registry.no_redelivery(id, key)? { pending.insert(name); }
     }
-    pending
+    let recovery_entries = match fs::read_dir(mail.join("recovery")) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    for entry in recovery_entries.into_iter().flatten() {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".json") { continue; }
+        if name.starts_with("settlement-") { pending.insert(OsString::from("tiller-mail-recovery")); continue; }
+        if name.starts_with("admission-") {
+            let record: Value = serde_json::from_reader(fs::File::open(entry.path())?)?;
+            let key = record["key"].as_str().ok_or_else(|| io::Error::other("Invalid saved mail admission"))?;
+            if !registry.no_redelivery(id, key)? { pending.insert(OsString::from("tiller-mail-recovery")); }
+        }
+    }
+    Ok(pending)
 }
 
 async fn addressed_command(
@@ -1043,7 +1067,7 @@ async fn addressed_command(
         return None;
     }
     let mail = registry.directory(id).ok()?.join("mail");
-    let addressed = pending_addressed(&mail);
+    let addressed = pending_addressed(&registry, id, &mail).ok()?;
     if addressed.is_empty() {
         return None;
     }

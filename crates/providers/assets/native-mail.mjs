@@ -1,4 +1,4 @@
-import {watch,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync,openSync,closeSync,fsyncSync} from 'node:fs';
+import {watch,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync,openSync,closeSync,fsyncSync,lstatSync,fstatSync,constants} from 'node:fs';
 import {join} from 'node:path';
 import {createConnection} from 'node:net';
 import {createHash,randomUUID} from 'node:crypto';
@@ -62,6 +62,32 @@ export function installMail(pi,lease){
   const recovery=join(messages,'recovery');
   mkdirSync(recovery,{recursive:true,mode:0o700});
   const recoveryName=(kind,id)=>kind+'-'+createHash('sha256').update(id).digest('hex')+'.json';
+  function noRedelivery(key){
+    const path=join(recovery,recoveryName('no-redelivery',key));
+    let info;
+    try{info=lstatSync(path);}catch(error){if(error.code==='ENOENT')return false;throw error;}
+    if(!info.isFile() || info.isSymbolicLink() || info.size>1048576)throw Error('Invalid delivery disposition.');
+    const readEvidence=file=>{
+      const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW);
+      try{
+        const info=fstatSync(fd);
+        if(!info.isFile() || info.size>1048576)throw Error('Invalid delivery evidence.');
+        return readFileSync(fd);
+      }finally{closeSync(fd);}
+    };
+    const decision=JSON.parse(readEvidence(path));
+    const admissionBytes=readEvidence(join(recovery,recoveryName('admission',key)));
+    const envelopeBytes=readEvidence(join(messages,key+'.json'));
+    const admission=JSON.parse(admissionBytes), envelope=JSON.parse(envelopeBytes);
+    const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+    if(decision.version!==1 || decision.kind!=='no_redelivery' || decision.session!==ctx.sessionManager.getSessionId()
+        || decision.key!==key || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(decision.decision??'')
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(decision.nonce??'')
+        || admission.version!==1 || admission.session!==decision.session || admission.key!==key || admission.nonce!==decision.nonce
+        || envelope.version!==1 || envelope.target!==decision.session || envelope.key!==key
+        || decision.admissionSha256!==digest(admissionBytes) || decision.envelopeSha256!==digest(envelopeBytes))throw Error('Saved delivery disposition does not match its evidence.');
+    return true;
+  }
   function saveRecovery(kind,id,value){
     const path=join(recovery,recoveryName(kind,id));
     const encoded=JSON.stringify(value);
@@ -75,6 +101,7 @@ export function installMail(pi,lease){
     const fd=openSync(recovery,'r');try{fsyncSync(fd);}finally{closeSync(fd);}
   }
   function removeRecovery(kind,id){
+    if(kind==='admission' && noRedelivery(id))return;
     try{unlinkSync(join(recovery,recoveryName(kind,id)));}catch(error){if(error.code!=='ENOENT')throw error;}
     const fd=openSync(recovery,'r');try{fsyncSync(fd);}finally{closeSync(fd);}
   }
@@ -127,6 +154,7 @@ export function installMail(pi,lease){
     if(stopListening){process.off('tiller:operation-stop-finished',onStopFinished);stopListening=false;}
   }
   function pendingStopMail(){
+    if(stopDeferred && noRedelivery(stopDeferred))stopDeferred=undefined;
     if(stopDeferred && (!existsSync(join(messages,stopDeferred+'.json')) || existsSync(join(messages,stopDeferred+'.received'))))stopDeferred=undefined;
     return !!stopDeferred;
   }
@@ -295,6 +323,7 @@ export function installMail(pi,lease){
           if(existsSync(join(messages,name.slice(0,-5)+'.received')))continue;
           const mail=JSON.parse(readFileSync(join(messages,name),'utf8'));
           if(mail.v!==undefined||mail.version!==1||name!==mail.key+'.json'||mail.target!==ctx.sessionManager.getSessionId()||seen.has(mail.key)||queued.has(mail.key))continue;
+          if(noRedelivery(mail.key))continue;
           // The server currently authorizes one active delivery per turn.
           // Keep later envelopes on disk until the admitted one is settled.
           if(pendingMailTurns.size)continue;
@@ -316,6 +345,7 @@ export function installMail(pi,lease){
             return;
           }
           if(atToolBoundary&&!gate.in_turn)continue;
+          if(noRedelivery(mail.key))continue;
           queued.add(mail.key);
           try{
             const assignment=mail.key.startsWith('peer:')&&mail.delivery?.assignment===true&&mail.delivery?.allow_review_edits===true;
@@ -474,6 +504,7 @@ export function installMail(pi,lease){
       const saved=JSON.parse(readFileSync(join(recovery,name),'utf8'));
       if(saved.version!==1 || saved.session!==context.sessionManager.getSessionId() || typeof saved.key!=='string'
           || typeof saved.nonce!=='string' || name!==recoveryName('admission',saved.key))throw Error('Invalid saved mail admission.');
+      if(noRedelivery(saved.key))continue;
       const observedPath=join(recovery,recoveryName('observed',saved.key));
       const observed=existsSync(observedPath)?JSON.parse(readFileSync(observedPath,'utf8')):null;
       const readyPath=join(recovery,recoveryName('ready',saved.key));

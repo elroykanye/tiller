@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -38,7 +38,132 @@ fn valid_id(id: &str) -> io::Result<()> {
     }
 }
 
+fn read_disposition_evidence(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
+    if !file.metadata()?.is_file() { return Err(io::Error::other("Invalid delivery evidence")); }
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 { return Err(io::Error::other("Delivery evidence is too large")); }
+    Ok(bytes)
+}
+
+fn evidence_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl Registry {
+    /// True only for a disposition bound to the unchanged original admission
+    /// and envelope. An invalid record is an error, never permission to send.
+    pub fn no_redelivery(&self, id: &str, key: &str) -> io::Result<bool> {
+        use sha2::{Digest, Sha256};
+        if key.is_empty() || key.len() > 180 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_: .".contains(&b) && b != b' ') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid delivery key"));
+        }
+        let mail = self.directory(id)?.join("mail");
+        let recovery = mail.join("recovery");
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let path = recovery.join(format!("no-redelivery-{digest}.json"));
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {},
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        let bytes = read_disposition_evidence(&path)?;
+        let record: Value = serde_json::from_slice(&bytes)?;
+        let admission_bytes = read_disposition_evidence(&recovery.join(format!("admission-{digest}.json")))?;
+        let admission: Value = serde_json::from_slice(&admission_bytes)?;
+        let envelope_bytes = read_disposition_evidence(&mail.join(format!("{key}.json")))?;
+        let envelope: Value = serde_json::from_slice(&envelope_bytes)?;
+        if record["version"] != 1 || record["kind"] != "no_redelivery" || record["session"] != id || record["key"] != key
+            || record["decision"].as_str().is_none_or(|decision| valid_id(decision).is_err())
+            || record["nonce"].as_str().is_none_or(|nonce| valid_id(nonce).is_err())
+            || admission["version"] != 1 || admission["session"] != id || admission["key"] != key || admission["nonce"] != record["nonce"]
+            || envelope["version"] != 1 || envelope["target"] != id || envelope["key"] != key
+            || record["admissionSha256"] != format!("{:x}", Sha256::digest(&admission_bytes))
+            || record["envelopeSha256"] != format!("{:x}", Sha256::digest(&envelope_bytes)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Delivery disposition no longer matches its evidence"));
+        }
+        Ok(true)
+    }
+    /// Record a non-success decision for one exact saved admission. This does
+    /// not establish that the old process or its effects have stopped.
+    pub fn record_no_redelivery(&self, id: &str, key: &str, nonce: &str, decision: &str) -> io::Result<()> {
+        use sha2::{Digest, Sha256};
+        valid_id(decision)?;
+        if key.is_empty() || key.len() > 180 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_: .".contains(&b) && b != b' ') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid delivery key"));
+        }
+        let writer = File::options().read(true).write(true).create(true).truncate(false)
+            .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(self.directory(id)?.join("writer.lock"))?;
+        if !writer.metadata()?.is_file() { return Err(io::Error::other("Invalid transcript writer lock")); }
+        writer.try_lock().map_err(|problem| match problem {
+            std::fs::TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "Transcript has an active writer"),
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        let _admission = self.lock_admission(id)?;
+        let directory = self.directory(id)?.join("mail");
+        let recovery = directory.join("recovery");
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let admission_bytes = read_disposition_evidence(&recovery.join(format!("admission-{digest}.json")))?;
+        let admission: Value = serde_json::from_slice(&admission_bytes)?;
+        let envelope_bytes = read_disposition_evidence(&directory.join(format!("{key}.json")))?;
+        let envelope: Value = serde_json::from_slice(&envelope_bytes)?;
+        valid_id(nonce)?;
+        if admission["version"] != 1 || admission["session"] != id || admission["key"] != key
+            || admission["nonce"] != nonce || envelope["version"] != 1 || envelope["target"] != id || envelope["key"] != key {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Delivery identity changed"));
+        }
+        if evidence_exists(&directory.join(format!("{key}.received")))? {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "The delivery was recorded in the session; inspect it before deciding"));
+        }
+        if let Some(path) = self.transcript(id)? {
+            use std::io::{Seek, SeekFrom};
+            let mut file = File::open(path)?;
+            if file.metadata()?.len() > 0 {
+                file.seek(SeekFrom::End(-1))?;
+                let mut last = [0];
+                file.read_exact(&mut last)?;
+                if last[0] != b'\n' {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "Transcript ends with an incomplete record"));
+                }
+            }
+        }
+        if self.entries(id)?.iter().any(|entry| entry["type"] == "custom_message"
+            && entry["customType"] == "tiller.delivery" && entry["details"]["key"] == key
+            && entry["details"]["tillerMailNonce"] == nonce) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "The delivery is present in the session; inspect it before deciding"));
+        }
+        if evidence_exists(&recovery.join(format!("observed-{digest}.json")))? {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "The delivery has a settlement record; inspect it before deciding"));
+        }
+        for entry in fs::read_dir(&recovery)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if !name.to_str().is_some_and(|name| name.starts_with("settlement-") && name.ends_with(".json")) { continue; }
+            let saved: Value = serde_json::from_slice(&read_disposition_evidence(&entry.path())?)?;
+            if saved["key"] == key && saved["nonce"] == nonce {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "The delivery has a settlement record; inspect it before deciding"));
+            }
+        }
+        let record = serde_json::json!({"version":1,"kind":"no_redelivery","session":id,"key":key,"nonce":nonce,
+            "decision":decision,"admissionSha256":format!("{:x}",Sha256::digest(&admission_bytes)),
+            "envelopeSha256":format!("{:x}",Sha256::digest(&envelope_bytes))});
+        let mut staged = tempfile::NamedTempFile::new_in(&recovery)?;
+        serde_json::to_writer(&mut staged, &record)?;
+        staged.as_file().sync_all()?;
+        match staged.persist_noclobber(recovery.join(format!("no-redelivery-{digest}.json"))) {
+            Ok(_) => File::open(recovery)?.sync_all(),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                let saved: Value = serde_json::from_slice(&read_disposition_evidence(&recovery.join(format!("no-redelivery-{digest}.json")))?)?;
+                if saved == record { Ok(()) } else { Err(io::Error::other("Another delivery decision already exists")) }
+            }
+            Err(error) => Err(error.error),
+        }
+    }
     pub fn at(profile: &Path) -> Self {
         Self(profile.join("native-v1"))
     }

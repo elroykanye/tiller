@@ -2003,9 +2003,20 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
             if let Some(l) = lane {
                 let mut acknowledged = false;
                 for old in l["previousSessions"].as_array().into_iter().flatten() {
+                    let old_id = old["id"].as_str().ok_or("Missing prior session ID")?;
                     let dir = registry
-                        .directory(old["id"].as_str().ok_or("Missing prior session ID")?)
+                        .directory(old_id)
                         .map_err(|e| e.to_string())?;
+                    if registry.no_redelivery(old_id, &key).map_err(|e| e.to_string())? {
+                        let prior: Value = serde_json::from_slice(&fs::read(dir.join("mail").join(format!("{key}.json"))).map_err(|e| e.to_string())?)
+                            .map_err(|e| e.to_string())?;
+                        if prior["source"] == source && prior["origin_entry"] == item["entryId"]
+                            && prior["delivery"]["teamId"] == team["id"] && prior["delivery"]["boardItem"] == id
+                            && prior["delivery"]["boardKind"] == kind {
+                            acknowledged = true;
+                            break;
+                        }
+                    }
                     if dir
                         .join("mail")
                         .join(format!("{key}.received"))
@@ -2025,6 +2036,14 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                 .map_err(|e| e.to_string())?
                 .join("mail")
                 .join(format!("{key}.json"));
+            if registry.no_redelivery(target, &key).map_err(|e| e.to_string())? {
+                let prior: Value = serde_json::from_slice(&fs::read(&file).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+                if prior["source"] == source && prior["origin_entry"] == item["entryId"]
+                    && prior["delivery"]["teamId"] == team["id"] && prior["delivery"]["boardItem"] == id
+                    && prior["delivery"]["boardKind"] == kind { continue; }
+                return Err("A delivery disposition does not match the current board item".into());
+            }
             if file.with_extension("received").exists() {
                 continue;
             }
