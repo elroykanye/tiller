@@ -33,11 +33,9 @@ jobs:
       - name: Build the desktop and expose its exact Pi archive to tests
         run: |
           cargo build --locked -p tiller-desktop
-          shopt -s nullglob
-          archives=(target/debug/build/tiller-desktop-*/out/pi-*.tar.gz)
-          test "${#archives[@]}" -eq 1
+          target/debug/tiller --print-pi-archive > "$RUNNER_TEMP/tiller-pi-archive.tar.gz"
           mkdir -p "$RUNNER_TEMP/tiller-pi-archive"
-          tar -xzf "${archives[0]}" -C "$RUNNER_TEMP/tiller-pi-archive"
+          tar -xzf "$RUNNER_TEMP/tiller-pi-archive.tar.gz" -C "$RUNNER_TEMP/tiller-pi-archive"
           test ! -e crates/desktop/pi/node_modules
           ln -s "$RUNNER_TEMP/tiller-pi-archive/node_modules" crates/desktop/pi/node_modules
       - name: Check formatting and types
