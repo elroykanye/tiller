@@ -3528,6 +3528,7 @@ async fn deliver_message_inner(
             message_index,
             transcript_id: session.clone(),
             stop_operation_id: None,
+            local_cleanup_verified: false,
         });
     }
     if let Err(error) = save(&app, &mut data) {
@@ -3845,8 +3846,16 @@ fn launch_chat(
         // An RPC acknowledgement is not an outcome. Preserve streamed text only for Pi's settled aborted result.
         let interrupted = match &response {
             Err(TurnError::Aborted { partial, .. }) => Some(partial.clone()),
+            Err(TurnError::CleanedUnknown { .. }) => Some(
+                active_preview
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone(),
+            ),
             _ => None,
         };
+        let confirmed_abort = matches!(&response, Err(TurnError::Aborted { .. }));
+        let cleaned_unknown = matches!(&response, Err(TurnError::CleanedUnknown { .. }));
         let outcome = completion.as_ref().map(|_| {
             response
                 .as_ref()
@@ -3857,6 +3866,7 @@ fn launch_chat(
         let mut added_settlement = None;
         let mut added_completion = None;
         let mut cleared_pending = None;
+        let mut added_cleanup_evidence = false;
         let mut unsent_retry = None;
         let mut cleared_claim = None;
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == job_id) {
@@ -3879,6 +3889,13 @@ fn launch_chat(
             let pending_request_index = matching_pending
                 .as_ref()
                 .map(|attempt| attempt.message_index);
+            if matching_pending.is_some()
+                && matches!(&response, Err(TurnError::CleanedUnknown { .. }))
+                && let Some(attempt) = chat.pending_attempt.as_mut()
+            {
+                added_cleanup_evidence = !attempt.local_cleanup_verified;
+                attempt.local_cleanup_verified = true;
+            }
             let request_index = pending_request_index.or(chat.retry_message);
             let completion_receipt = response.as_ref().ok().and_then(|reply| {
                 let attempt = matching_pending.as_ref()?;
@@ -4082,11 +4099,19 @@ fn launch_chat(
                         });
                 }
             }
-            if interrupted.is_some() {
+            if confirmed_abort {
                 add_message(
                     chat,
                     "Tiller",
                     "Pi reported that the reply was aborted.",
+                    None,
+                );
+            }
+            if cleaned_unknown {
+                add_message(
+                    chat,
+                    "Tiller",
+                    "The previous reply may be incomplete. Local processes have ended, but its outcome is unknown and it may have changed the project.",
                     None,
                 );
             }
@@ -4113,6 +4138,9 @@ fn launch_chat(
             if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == job_id) {
                 if let Some(pending) = cleared_pending {
                     chat.pending_attempt = Some(pending);
+                }
+                if added_cleanup_evidence && let Some(attempt) = chat.pending_attempt.as_mut() {
+                    attempt.local_cleanup_verified = false;
                 }
                 if let Some(operation_id) = added_settlement {
                     chat.attempt_settlements
@@ -4466,6 +4494,10 @@ async fn stop_chat_turn(
 #[serde(tag = "action", rename_all = "lowercase")]
 enum ReplyAction {
     Stop,
+    #[serde(rename = "continue_without_replay")]
+    ContinueWithoutReplay {
+        expected_dispatch_id: String,
+    },
     Retry {
         model: String,
         #[serde(default)]
@@ -4548,6 +4580,135 @@ async fn reply_action(
     let chat = &data.chats[index];
     let before = chat.clone();
     match action {
+        ReplyAction::ContinueWithoutReplay {
+            expected_dispatch_id,
+        } => {
+            if chat.attempt_settlements.iter().any(|receipt| {
+                receipt.dispatch_id.as_deref() == Some(expected_dispatch_id.as_str())
+                    && matches!(
+                        receipt.kind,
+                        tiller_core::ChatAttemptSettlementKind::ContinuedUnknown
+                    )
+            }) {
+                if chat.busy {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "Recovery storage has not been confirmed. Reopen the session before continuing.",
+                    ));
+                }
+                return Ok(Json(json!({"accepted":true})));
+            }
+            let pending = chat
+                .pending_attempt
+                .as_ref()
+                .filter(|attempt| {
+                    attempt.dispatch_id == expected_dispatch_id
+                        && attempt.local_cleanup_verified
+                        && chat
+                            .messages
+                            .get(attempt.message_index)
+                            .is_some_and(|message| {
+                                message.speaker == "You"
+                                    && message.request_id.as_deref()
+                                        == Some(attempt.request_id.as_str())
+                            })
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::CONFLICT,
+                        "This recovery choice changed. Refresh and check the session.",
+                    )
+                })?;
+            if chat.busy || chat.archived || jobs.contains_key(&id) || native_wake_active(&app, &id)
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "This session is still in use. Try again when it is idle.",
+                ));
+            }
+            let registry = app.engine.native_registry();
+            let directory = registry.directory(&pending.transcript_id).map_err(|_| {
+                error(
+                    StatusCode::CONFLICT,
+                    "Could not check the previous session.",
+                )
+            })?;
+            use std::os::unix::fs::OpenOptionsExt;
+            let writer = fs::File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(directory.join("writer.lock"))
+                .map_err(|_| error(StatusCode::CONFLICT, "Could not check the session writer."))?;
+            if !writer
+                .metadata()
+                .map_err(|_| error(StatusCode::CONFLICT, "Could not check the session writer."))?
+                .is_file()
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Could not check the session writer.",
+                ));
+            }
+            writer.try_lock().map_err(|_| {
+                error(
+                    StatusCode::CONFLICT,
+                    "The previous session is still in use.",
+                )
+            })?;
+            let _admission = registry
+                .lock_admission(&pending.transcript_id)
+                .map_err(|_| {
+                    error(
+                        StatusCode::CONFLICT,
+                        "The previous session is still being checked.",
+                    )
+                })?;
+            let chat = &mut data.chats[index];
+            chat.attempt_settlements
+                .push(tiller_core::ChatAttemptSettlement {
+                    operation_id: format!("continued-unknown:{}", pending.dispatch_id),
+                    dispatch_id: Some(pending.dispatch_id),
+                    transcript_id: pending.transcript_id,
+                    entry_id: String::new(),
+                    request_id: pending.request_id,
+                    input_entry_id: String::new(),
+                    kind: tiller_core::ChatAttemptSettlementKind::ContinuedUnknown,
+                    provider_group_exited: false,
+                    local_cleanup_verified: true,
+                });
+            chat.pending_attempt = None;
+            chat.retry_message = None;
+            add_message(
+                chat,
+                "Tiller",
+                "You chose to continue without replaying the previous request. Its outcome remains unknown; it may have changed the project.",
+                None,
+            );
+            if let Err(error) = save(&app, &mut data) {
+                data.chats[index] = before;
+                return Err(error);
+            }
+            if let Err(problem) = app
+                .file
+                .parent()
+                .ok_or_else(|| io::Error::other("No state directory"))
+                .and_then(fs::File::open)
+                .and_then(|directory| directory.sync_all())
+            {
+                data.chats[index].busy = true;
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Could not confirm recovery storage ({:?}). Reopen the session before continuing.",
+                        problem.kind()
+                    ),
+                ));
+            }
+        }
         ReplyAction::Stop => {
             if !chat.busy || !jobs.contains_key(&id) {
                 return Err(error(
@@ -4708,6 +4869,7 @@ async fn reply_action(
                 message_index,
                 transcript_id: session.clone(),
                 stop_operation_id: None,
+                local_cleanup_verified: false,
             });
             if let Err(error) = save(&app, &mut data) {
                 data.chats[index] = before;
@@ -12524,12 +12686,149 @@ mod solo_native_event_tests {
             message_index: 0,
             transcript_id: "chat".into(),
             stop_operation_id: None,
+            local_cleanup_verified: false,
         });
         assert!(!verified_reply_retry(&chat, "chat"));
         assert!(reply_retry_identity(&chat).is_none());
         chat.pending_attempt = None;
         add_message(&mut chat, "You", "later", None);
         assert!(!verified_reply_retry(&chat, "chat"));
+    }
+
+    #[tokio::test]
+    async fn unknown_reply_can_continue_only_after_confirmed_cleanup_without_replay() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let id = Uuid::new_v4().to_string();
+        runner
+            .app
+            .engine
+            .native_registry()
+            .ensure_session(&id, runtime.path())
+            .unwrap();
+        let mut chat = new_chat(id.clone(), None);
+        add_message(&mut chat, "You", "original request", None);
+        chat.messages[0].request_id = Some("request".into());
+        chat.pending_attempt = Some(tiller_core::ChatPendingAttempt {
+            dispatch_id: "dispatch".into(),
+            request_id: "request".into(),
+            message_index: 0,
+            transcript_id: id.clone(),
+            stop_operation_id: None,
+            local_cleanup_verified: false,
+        });
+        runner.app.data.lock().await.chats.push(chat);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let action = |dispatch: &str| ReplyAction::ContinueWithoutReplay {
+            expected_dispatch_id: dispatch.into(),
+        };
+        assert_eq!(
+            reply_action(
+                State(Arc::clone(&runner.app)),
+                Path(id.clone()),
+                headers.clone(),
+                Json(action("dispatch"))
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::CONFLICT
+        );
+        runner.app.data.lock().await.chats[0]
+            .pending_attempt
+            .as_mut()
+            .unwrap()
+            .local_cleanup_verified = true;
+        assert_eq!(
+            reply_action(
+                State(Arc::clone(&runner.app)),
+                Path(id.clone()),
+                headers.clone(),
+                Json(action("old"))
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::CONFLICT
+        );
+        {
+            let mut data = runner.app.data.lock().await;
+            persist(&runner.app, &mut data).unwrap();
+        }
+        let backup = runner.app.file.with_extension("test-backup");
+        fs::rename(&runner.app.file, &backup).unwrap();
+        fs::create_dir(&runner.app.file).unwrap();
+        assert_eq!(
+            reply_action(
+                State(Arc::clone(&runner.app)),
+                Path(id.clone()),
+                headers.clone(),
+                Json(action("dispatch"))
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(
+            runner.app.data.lock().await.chats[0]
+                .pending_attempt
+                .is_some()
+        );
+        fs::remove_dir(&runner.app.file).unwrap();
+        fs::rename(&backup, &runner.app.file).unwrap();
+        reply_action(
+            State(Arc::clone(&runner.app)),
+            Path(id.clone()),
+            headers.clone(),
+            Json(action("dispatch")),
+        )
+        .await
+        .unwrap();
+        reply_action(
+            State(Arc::clone(&runner.app)),
+            Path(id.clone()),
+            headers.clone(),
+            Json(action("dispatch")),
+        )
+        .await
+        .unwrap();
+        let data = load(&runner.app.file).unwrap();
+        let chat = &data.chats[0];
+        assert!(chat.pending_attempt.is_none());
+        assert!(!verified_reply_retry(chat, &id));
+        assert_eq!(
+            chat.messages
+                .iter()
+                .filter(|message| message.speaker == "You")
+                .count(),
+            1
+        );
+        assert!(matches!(
+            chat.attempt_settlements[0].kind,
+            tiller_core::ChatAttemptSettlementKind::ContinuedUnknown
+        ));
+        drop(runner);
+        let reopened = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        reply_action(
+            State(Arc::clone(&reopened.app)),
+            Path(id.clone()),
+            headers,
+            Json(action("dispatch")),
+        )
+        .await
+        .unwrap();
+        let data = reopened.app.data.lock().await;
+        assert_eq!(data.chats[0].attempt_settlements.len(), 1);
+        assert_eq!(
+            data.chats[0]
+                .messages
+                .iter()
+                .filter(|message| message.speaker == "You")
+                .count(),
+            1
+        );
     }
 
     #[test]

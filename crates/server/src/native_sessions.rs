@@ -485,10 +485,11 @@ pub(super) async fn inspect(
     Query(cursor): Query<Cursor>,
 ) -> ResultJson {
     let registry = registry_for(&app, &pid, &id).await?;
-    let stop_turn_id = {
+    let (stop_turn_id, unknown_recovery) = {
         let jobs = app.chat_jobs.lock().await;
         let data = app.data.lock().await;
-        jobs.iter()
+        let stop_turn_id = jobs
+            .iter()
             .find(|(chat_id, job)| {
                 job.live_session.as_deref() == Some(id.as_str())
                     && data
@@ -504,7 +505,16 @@ pub(super) async fn inspect(
                 (app.engine.pi_live_registration_id(&id).as_deref() == Some(job.turn_id.as_str()))
                     .then(|| app.engine.pi_live_turn_id(&id))
                     .flatten()
-            })
+            });
+        let unknown_recovery = data.chats.iter().find_map(|chat| {
+            chat.pending_attempt
+                .as_ref()
+                .filter(|attempt| {
+                    attempt.transcript_id == id && attempt.local_cleanup_verified && !chat.busy
+                })
+                .map(|attempt| json!({"chatId":chat.id,"dispatchId":attempt.dispatch_id}))
+        });
+        (stop_turn_id, unknown_recovery)
     };
     let result=tokio::task::spawn_blocking(move||{
         let history_revision=registry.revision(&id)?;
@@ -568,6 +578,7 @@ pub(super) async fn inspect(
     }).await.map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read the Pi session."))?.map_err(native_error)?;
     let mut result = result;
     result["stopTurnId"] = json!(stop_turn_id);
+    result["unknownRecovery"] = json!(unknown_recovery);
     Ok(Json(result))
 }
 

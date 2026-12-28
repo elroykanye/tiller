@@ -29,6 +29,7 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   const [draftError, setDraftError] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, boolean>>({});
   const [recoveryChoice, setRecoveryChoice] = useState<{ key: string; nonce: string } | null>(null);
+  const [confirmUnknown, setConfirmUnknown] = useState<{ chatId: string; dispatchId: string } | null>(null);
   const attempt = useRef<Attempt | null>(null);
   // Your message, shown the moment you send it until the session's own entry carries it (Elroy, 8 Dec: "takes a few
   // business days to reflect on the UI"); `seen` counts your rows with these words at send time, so a repeat waits.
@@ -60,6 +61,9 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     } catch { setDraftKeyReady(null); setDraftError('Could not read this session draft. Its saved contents have not been overwritten.'); }
   }, [storageKey]);
   useEffect(() => { if (draftKeyReady === storageKey) persist(text, attempt.current); }, [text, draftKeyReady, storageKey]);
+  useEffect(() => {
+    setConfirmUnknown(current => current && (current.chatId !== data?.unknownRecovery?.chatId || current.dispatchId !== data?.unknownRecovery?.dispatchId) ? null : current);
+  }, [data?.unknownRecovery?.chatId, data?.unknownRecovery?.dispatchId]);
 
   useEffect(() => {
     if (!active) return;
@@ -124,6 +128,16 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     } catch (problem) { setError(reason(problem)); }
     finally { setBusy(false); }
   };
+  const continueWithoutReplay = async () => {
+    const recovery = confirmUnknown;
+    if (!recovery || busy || readError || refreshing) return;
+    setBusy(true); setError(null);
+    try {
+      await request(`chats/${encodeURIComponent(recovery.chatId)}/reply`, { action: 'continue_without_replay', expected_dispatch_id: recovery.dispatchId });
+      setConfirmUnknown(null); setNotice('You can continue. The previous request was not replayed.'); setRound((value) => value + 1);
+    } catch (problem) { setError(reason(problem)); }
+    finally { setBusy(false); }
+  };
   const answer = async (approval: NonNullable<NativeSessionInspection['approvals']>[number], approved: boolean) => {
     if (busy || readError || refreshing) return;
     setBusy(true); setError(null);
@@ -138,6 +152,8 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
       <Button variant="default" type="button" autoFocus onClick={() => setConfirmBack(false)}>Keep editing</Button>
       <Button variant="default" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</Button></div>}
     {data && <p className="c-meta">{planningStopped && !running ? 'Stopped before proposing a plan' : running ? 'Working' : ownerState ?? (data.state.charAt(0).toUpperCase() + data.state.slice(1))} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
+    {data?.unknownRecovery && <div role="status"><p>The previous request ended locally, but its result is unknown. It may have changed the project.</p><Button variant="default" disabled={busy || !!readError || refreshing} onClick={() => setConfirmUnknown(data.unknownRecovery ?? null)}>Continue without replay</Button></div>}
+    {confirmUnknown && <div role="dialog" aria-modal="true" aria-label="Continue without replay"><p>The previous request will not be sent again. Check the project for changes before continuing.</p><Button variant="default" onClick={() => setConfirmUnknown(null)}>Cancel</Button><Button onClick={() => void continueWithoutReplay()} disabled={busy}>Continue</Button></div>}
     {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}
     {!data && !readError && <p className="c-meta">Reading Pi session…</p>}
     <div className="c-col" role="log" aria-label="Session">{rows.map((row) => {

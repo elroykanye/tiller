@@ -2815,15 +2815,49 @@ async fn interrupted_live_input_fixture(
         call(router, &live, Some(conflicting)).await.0,
         StatusCode::CONFLICT
     );
+    let independent = json!({
+        "text":"Complete the independent session fixture","chat_model":"GPT","run_model":"GPT",
+        "mode":"Build","delivery":"direct","auto":true,"manual":false
+    });
+    assert_eq!(
+        call(router, &messages, Some(independent.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    let dispatch = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let state = request(router, "/api/state", None).await;
+            let row = state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == chat)
+                .unwrap();
+            if row["pending_attempt"]["local_cleanup_verified"] == true {
+                assert!(row["messages"].as_array().unwrap().iter().any(|message| {
+                    message["speaker"] == "Tiller"
+                        && message["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("outcome is unknown"))
+                }));
+                break row["pending_attempt"]["dispatch_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the supervisor did not confirm cleanup for the killed writer");
     request(
         router,
-        &messages,
+        &format!("/api/chats/{chat}/reply"),
         Some(json!({
-            "text":"Complete the independent session fixture","chat_model":"GPT","run_model":"GPT",
-            "mode":"Build","delivery":"direct","auto":true,"manual":false
+            "action":"continue_without_replay", "expected_dispatch_id":dispatch
         })),
     )
     .await;
+    request(router, &messages, Some(independent)).await;
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let history = request(router, &session, None).await;

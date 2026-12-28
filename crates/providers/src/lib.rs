@@ -171,6 +171,11 @@ pub enum TurnError {
     CleanupUnknown {
         metered_tokens: Option<u64>,
     },
+    /// Local descendants exited, but the provider's terminal outcome is unknown.
+    CleanedUnknown {
+        message: String,
+        metered_tokens: Option<u64>,
+    },
     TerminalFailure {
         message: String,
         operation_id: String,
@@ -204,6 +209,7 @@ impl std::fmt::Display for TurnError {
         match self {
             Self::NotStarted { message } => out.write_str(message),
             Self::CleanupUnknown { .. } => out.write_str("Pi finished but local cleanup is not confirmed. Check the saved session before continuing."),
+            Self::CleanedUnknown { message, .. } => out.write_str(message),
             Self::TerminalFailure { message, .. } => out.write_str(message),
             Self::StopUnknown { .. } => out.write_str("Pi did not establish the Stop outcome. Inspect the saved session before continuing."),
             Self::Aborted { .. } => out.write_str("Pi reported that the reply was aborted."),
@@ -237,6 +243,7 @@ impl TurnError {
         match self {
             Self::NotStarted { .. } => None,
             Self::CleanupUnknown { metered_tokens } => *metered_tokens,
+            Self::CleanedUnknown { metered_tokens, .. } => *metered_tokens,
             Self::TerminalFailure { metered_tokens, .. } => *metered_tokens,
             Self::StopUnknown { metered_tokens } => *metered_tokens,
             Self::Aborted { metered_tokens, .. }
@@ -3241,7 +3248,20 @@ impl Engine {
                 Ok(turn) => turn,
                 Err(problem) => {
                     #[cfg(target_os = "linux")]
-                    if supervisor_observer.is_some() {
+                    if let Some(mut observer) = supervisor_observer.take() {
+                        let mut diagnostics = stderr;
+                        tokio::spawn(async move {
+                            while let Ok(Some(_)) = diagnostics.next_line().await {}
+                        });
+                        if matches!(
+                            tokio::time::timeout(Duration::from_secs(12), &mut observer).await,
+                            Ok(Ok(Ok(())))
+                        ) {
+                            return Err(TurnError::CleanedUnknown {
+                                message: problem.to_string(),
+                                metered_tokens: problem.metered_tokens(),
+                            });
+                        }
                         return Err(TurnError::CleanupUnknown {
                             metered_tokens: problem.metered_tokens(),
                         });
@@ -3313,6 +3333,16 @@ impl Engine {
                         metered_tokens: outcome.as_ref().err().and_then(TurnError::metered_tokens),
                     });
                 }
+                outcome = match outcome {
+                    Err(TurnError::Other {
+                        message,
+                        metered_tokens,
+                    }) if verified => Err(TurnError::CleanedUnknown {
+                        message,
+                        metered_tokens,
+                    }),
+                    other => other,
+                };
                 let mut response = outcome?;
                 sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
                 response.assembly = assembly;

@@ -314,6 +314,9 @@ pub struct ChatPendingAttempt {
     pub transcript_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_operation_id: Option<String>,
+    /// Local process cleanup is confirmed, while the provider outcome remains unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_cleanup_verified: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -344,6 +347,8 @@ pub enum ChatAttemptSettlementKind {
     Aborted,
     Completed,
     NotStarted,
+    /// The user continued after verified local cleanup without replaying an unknown outcome.
+    ContinuedUnknown,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
