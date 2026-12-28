@@ -847,10 +847,9 @@ pub(super) async fn command(
     Json(request): Json<Request>,
 ) -> ResultJson {
     origin(&app, &headers)?;
-    let _lane_handoff = if request.command["kind"] == "edit_lane"
-        && ["environment", "projectId"].iter().any(|key| request.command["changes"].get(*key).is_some()) {
-        Some(Arc::clone(&app.decision_update).lock_owned().await)
-    } else { None };
+    let serial_lane_change = request.command["kind"] == "edit_lane"
+        && ["environment", "projectId"].iter().any(|key| request.command["changes"].get(*key).is_some());
+    let mut lane_handoff = None;
     if tiller_channel::private(&request.command.to_string()) {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -1136,6 +1135,7 @@ pub(super) async fn command(
                 tokio::time::timeout(std::time::Duration::from_secs(5), app.engine.handoff_for_supervision(session)).await
                     .map_err(|_| error(StatusCode::CONFLICT, "The lane is still finishing mail. Try again when it finishes."))?
                     .map_err(|_| error(StatusCode::CONFLICT, "The lane session still has a writer. Try again when it finishes."))?;
+                lane_handoff = Some(Arc::clone(&app.decision_update).lock_owned().await);
                 let registry = app.engine.native_registry();
                 let admission = registry.lock_admission(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
                 let path = registry.directory(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.join("writer.lock");
@@ -1151,6 +1151,9 @@ pub(super) async fn command(
             } else { None }
         } else { None }
     } else { None };
+    if serial_lane_change && lane_handoff.is_none() {
+        lane_handoff = Some(Arc::clone(&app.decision_update).lock_owned().await);
+    }
     let target = if request.command["kind"] == "edit_lane"
         && request.command["changes"]["mode"].is_string()
     {
@@ -1196,7 +1199,7 @@ pub(super) async fn command(
     let response = read(&app, &project, move |store| {
         // The blocking transaction can outlive the HTTP request future.
         let _handoff_guards = _handoff_guards;
-        let _lane_handoff = _lane_handoff;
+        let _lane_handoff = lane_handoff;
         if let Some((lane_id, session)) = handoff_session {
             if let Some(receipt) = store.replay(&id, &request)? { return Ok(receipt); }
             let team = store.team(&id, request.team_id.as_deref().ok_or_else(|| Error::Invalid("Choose a team".into()))?)?;
