@@ -351,7 +351,7 @@ impl Drop for SessionLease<'_> {
 }
 
 impl Engine {
-    pub(super) async fn handoff_for_supervision(&self, transcript: &str) -> Result<(), TurnError> {
+    pub async fn handoff_for_supervision(&self, transcript: &str) -> Result<(), TurnError> {
         {
             let mut pool = self.pi_workers.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(entry) = pool.parked.remove(transcript) {

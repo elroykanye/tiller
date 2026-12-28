@@ -1107,6 +1107,46 @@ pub(super) async fn command(
     } else {
         None
     };
+    // Keep the old transcript reserved until the team transaction has moved
+    // the lane. A parked worker must drain and acknowledge retirement first.
+    let mut handoff_session = None;
+    let _handoff_guards = if request.command["kind"] == "edit_lane"
+        && ["environment", "projectId"].iter().any(|key| request.command["changes"].get(*key).is_some())
+    {
+        let retry = request.clone();
+        let pid = project.clone();
+        let Json(replayed) = read(&app, &project, move |store| store.replay(&pid, &retry).map(|receipt| json!({"receipt":receipt}))).await?;
+        if !replayed["receipt"].is_null() { return Ok(Json(replayed["receipt"].clone())); }
+        let team_id = request.team_id.clone().ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a team."))?;
+        let lane_id = request.command["laneId"].as_str().ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a lane."))?.to_owned();
+        let pid = project.clone();
+        let Json(team) = read(&app, &project, move |store| store.team(&pid, &team_id)).await?;
+        if request.revision.is_none() || request.revision != team["revision"].as_u64() {
+            return Err(error(StatusCode::CONFLICT, "Team changed; reload and retry."));
+        }
+        let lane = team["lanes"].as_array().into_iter().flatten().find(|lane| lane["id"] == lane_id)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Lane not found."))?;
+        let changes = &request.command["changes"];
+        if ["environment", "projectId"].iter().any(|key| changes.get(*key).is_some_and(|value| value != &lane[*key])) {
+            if let Some(session) = lane["session"]["id"].as_str() {
+                tokio::time::timeout(std::time::Duration::from_secs(5), app.engine.handoff_for_supervision(session)).await
+                    .map_err(|_| error(StatusCode::CONFLICT, "The lane is still finishing mail. Try again when it finishes."))?
+                    .map_err(|_| error(StatusCode::CONFLICT, "The lane session still has a writer. Try again when it finishes."))?;
+                let registry = app.engine.native_registry();
+                let admission = registry.lock_admission(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                let path = registry.directory(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.join("writer.lock");
+                use std::os::unix::fs::OpenOptionsExt;
+                let writer = fs::File::options().read(true).write(true).create(true).truncate(false).custom_flags(libc::O_NOFOLLOW)
+                    .open(path).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                if !writer.metadata().map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.is_file() {
+                    return Err(error(StatusCode::CONFLICT, "Invalid lane writer lock."));
+                }
+                writer.try_lock().map_err(|_| error(StatusCode::CONFLICT, "The lane session still has a writer."))?;
+                handoff_session = Some((lane_id, session.to_owned()));
+                Some((admission, writer))
+            } else { None }
+        } else { None }
+    } else { None };
     let target = if request.command["kind"] == "edit_lane"
         && request.command["changes"]["mode"].is_string()
     {
@@ -1150,6 +1190,15 @@ pub(super) async fn command(
         None
     };
     let response = read(&app, &project, move |store| {
+        // The blocking transaction can outlive the HTTP request future.
+        let _handoff_guards = _handoff_guards;
+        if let Some((lane_id, session)) = handoff_session {
+            if let Some(receipt) = store.replay(&id, &request)? { return Ok(receipt); }
+            let team = store.team(&id, request.team_id.as_deref().ok_or_else(|| Error::Invalid("Choose a team".into()))?)?;
+            if !team["lanes"].as_array().into_iter().flatten().any(|lane| lane["id"] == lane_id && lane["session"]["id"] == session) {
+                return Err(Error::Conflict("The lane session changed while preparing the handoff".into()));
+            }
+        }
         if let Some(session) = check_session {
             for (pid, tid) in store.team_keys()? {
                 let team = store.team(&pid, &tid)?;
