@@ -326,7 +326,9 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
                         if value["key"] != key || value["target"] != id { return None; }
                         value["source"].as_str().filter(|source| source.len() <= 180 && !source.chars().any(char::is_control)).map(str::to_owned)
                     });
-                    unknown_deliveries.push(json!({"key":key,"source":source}));
+                    let nonce = admission.as_ref().and_then(|item| item["nonce"].as_str())
+                        .filter(|nonce| Uuid::parse_str(nonce).is_ok_and(|value| value.to_string() == *nonce));
+                    unknown_deliveries.push(json!({"key":key,"source":source,"nonce":nonce}));
                 }
             }
         }
