@@ -102,7 +102,7 @@ setTimeout(() => {
 }, 400);
 `;
 
-async function pi(extensions, fixtureExtension, extraEnv = {}) {
+async function pi(extensions, fixtureExtension, extraEnv = {}, enableTools = false) {
   const tmp = await mkdtemp(join(tmpdir(), 'tiller-claude-stream-'));
   const barrier = join(tmp, 'release-first');
   if (fixtureExtension) {
@@ -118,7 +118,7 @@ async function pi(extensions, fixtureExtension, extraEnv = {}) {
   await chmod(bin, 0o700);
   const sessions = join(tmp, 'sessions');
   await writeFile(join(tmp, 'AGENTS.md'), 'fixture-project-rule\n');
-  const child = spawn(process.execPath, [cli, '--offline', '--mode', 'rpc', '--session-dir', sessions, '--no-extensions', '--no-tools',
+  const child = spawn(process.execPath, [cli, '--offline', '--mode', 'rpc', '--session-dir', sessions, '--no-extensions', ...(enableTools ? [] : ['--no-tools']),
     ...extensions.flatMap(extension => ['--extension', extension]), '--provider', 'claude-code-cli', '--model', 'sonnet'],
   { cwd: tmp, env: { ...process.env, TMPDIR: tmp, PI_CODING_AGENT_DIR: tmp, CLAUDE_CODE_PI_BIN: childSh, WORKBENCH_CLAUDE_EXEC: bin, ...extraEnv }, stdio: ['pipe', 'pipe', 'pipe'] });
   const events = [];
@@ -247,7 +247,7 @@ export default function(pi) {
       details:{key:'team-job-hourly-fixture',tillerMailNonce:'7ffb9142-822b-4054-9d74-56ee08787c29'}},{triggerTurn:true});
   }});
 }`;
-  const p = await pi([bridge], extension);
+  const p = await pi([bridge], extension, {}, true);
   try {
     p.send({type:'prompt',id:'mail',message:'/fixture-mail'});
     await p.until(() => p.events.some(event => event.type === 'agent_settled'), 'forged-context turn settlement');
@@ -289,7 +289,7 @@ export default async function(pi) {
 }`;
   // Keep the owner alive so this probes the mailbox, independent of headless re-arming.
   const sdk=fileURLToPath(new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js',import.meta.url));
-  const p = await pi([bridge], extension, {TILLER_NATIVE_SURFACE:'desktop',TILLER_TOOL_ACCESS:'project',WORKBENCH_PI_SDK:sdk});
+  const p = await pi([bridge], extension, {TILLER_NATIVE_SURFACE:'desktop',TILLER_TOOL_ACCESS:'project',WORKBENCH_PI_SDK:sdk}, true);
   try {
     const mail=join(p.fixtureRoot,'managed','mail');
     await p.until(() => existsSync(join(p.fixtureRoot,'release-first.filtered')), 'native tool profile to filter declarations');
