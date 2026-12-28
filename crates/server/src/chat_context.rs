@@ -364,6 +364,7 @@ mod tests {
                 headers(),
                 Json(ReplyAction::Retry {
                     model: model.into(),
+                    expected_retry_identity: None,
                 }),
             )
         };

@@ -19,7 +19,7 @@ export interface TeamsClient {
   providers?(): Promise<{ providers: ProviderRow[]; problem: string | null }>;
   /** A solo task: a project run outside any team (engine request 6), on a subscription ("GPT", "Claude") or any other Pi provider with its model id. */
   startRun?(projectId: string, task: string, model: string, permission?: Permission, modelId?: string): Promise<{ runId: string; chatId: string; permission?: Permission | null }>;
-  retryInitialRun?(projectId: string, runId: string): Promise<unknown>;
+  retryInitialRun?(projectId: string, runId: string, expectedRetryIdentity?: string): Promise<unknown>;
   /** A solo run's own chat messages and patch, by its run id; an unknown run is an error, never an empty read. */
   soloConversation?(projectId: string, runId: string): Promise<SoloConversation>;
   /** A follow-up to a chat, such as a solo run's own chat. */
@@ -43,7 +43,7 @@ export interface TeamsClient {
   /** A chat's running turn as the engine reports it (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
   liveReply?(chatId: string): Promise<LiveReply>;
   /** Stops a chat's running reply, or retries the last one on a model (POST /api/chats/{id}/reply, lib.rs:2207-2250). */
-  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string }): Promise<unknown>;
+  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string; expected_retry_identity?: string }): Promise<unknown>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
   pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
   /** PA's chat id from the saved PA configuration (GET /api/v1/personal-assistant `configuration.sessionId`, the chat id per
@@ -116,7 +116,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     models: () => call('/api/settings/pi/models'),
     providers: () => call('/api/providers'),
     startRun: (p, task, model, permission, modelId) => call(`/api/projects/${e(p)}/runs`, { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
-    retryInitialRun: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/retry-initial`, {}),
+    retryInitialRun: (p, run, expected) => call(`/api/projects/${e(p)}/runs/${e(run)}/retry-initial`, expected ? { expected_retry_identity: expected } : {}),
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
     cancelRun: (run, guardedSoloStop) => call(`/api/runs/${e(run)}`, { action: 'cancel', ...(guardedSoloStop ? { guarded_solo_stop: true } : {}) }),

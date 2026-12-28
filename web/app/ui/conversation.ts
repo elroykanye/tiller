@@ -37,7 +37,9 @@ export type Policy = { mode: PermissionMode; lane: string; laneId: string; teamI
 export interface Conversation {
   running: boolean;
   initialRetryEligible?: boolean;
+  initialRetryIdentity?: string | null;
   replyRetryEligible?: boolean;
+  replyRetryIdentity?: string | null;
   replyRetryNotStarted?: boolean;
   mailRecovery?: { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; unknownDeliveries?: { key: string; source: string | null }[] } | null;
   initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;

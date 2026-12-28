@@ -528,6 +528,32 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(result.current.error).toBeNull();
   });
 
+  it.each(['initial', 'reply'] as const)('ignores a stale %s retry click after acceptance but permits a new identity', async (kind) => {
+    const c = soloFake();
+    let identity: string | null = `${kind}:first`;
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
+      ...reads[run], status: 'Blocked',
+      initialRetryEligible: kind === 'initial' && identity !== null,
+      initialRetryIdentity: kind === 'initial' ? identity : null,
+      replyRetryEligible: kind === 'reply' && identity !== null,
+      replyRetryIdentity: kind === 'reply' ? identity : null,
+    } : reads[run]);
+    const retryInitialRun = vi.fn(async () => { identity = null; return {}; });
+    const replyAction = vi.fn(async () => { identity = null; return {}; });
+    Object.assign(c, { retryInitialRun, replyAction });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.[kind === 'initial' ? 'initialRetryEligible' : 'replyRetryEligible']).toBe(true));
+    await act(async () => { await result.current.routes.onRetry!('r2', `${kind}:first`); });
+    await act(async () => { await result.current.routes.onRetry!('r2', `${kind}:first`); });
+    expect(kind === 'initial' ? retryInitialRun : replyAction).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBeNull();
+    identity = `${kind}:second`;
+    await act(async () => { result.current.retry(); });
+    await waitFor(() => expect(result.current.conversations.r2?.[kind === 'initial' ? 'initialRetryIdentity' : 'replyRetryIdentity']).toBe(`${kind}:second`));
+    await act(async () => { await result.current.routes.onRetry!('r2', `${kind}:second`); });
+    expect(kind === 'initial' ? retryInitialRun : replyAction).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a real solo retry failure visible after repeated clicks', async () => {
     const c = soloFake();
     c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'

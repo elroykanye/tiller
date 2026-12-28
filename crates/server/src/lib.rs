@@ -1984,16 +1984,19 @@ async fn project_run_conversation(
         .and_then(|message| message.request_id.as_deref())
         .and_then(|request| chat.attempt_settlements.iter().rev().find(|receipt| receipt.request_id == request))
         .is_some_and(|receipt| matches!(receipt.kind, tiller_core::ChatAttemptSettlementKind::NotStarted));
+    let initial_retry_identity = initial_retry_identity(run, chat);
+    let initial_retry_eligible = initial_retry_identity.is_some();
+    let reply_retry_identity = reply_retry_eligible.then(|| reply_retry_identity(chat)).flatten();
     let mut response = json!({
         "recoveryEntry": recovery_entry,
         "recoveryCompleted": recovery_completed,
         "activeRecoveryRunId": chat.pending_attempt.as_ref().and_then(|attempt|
             chat.messages.get(attempt.message_index)).and_then(|message| message.recovery_of_run.as_deref()),
-        "initialRetryEligible": initial_retry_reason(run).is_some()
-            && !run.initial_retry_claim.as_ref().is_some_and(|claim|
-                chat.messages.iter().any(|message| message.request_id.as_ref() == Some(claim))),
+        "initialRetryEligible": initial_retry_eligible,
+        "initialRetryIdentity": initial_retry_identity,
         "initialRetryReason": initial_retry_reason(run),
         "replyRetryEligible": reply_retry_eligible,
+        "replyRetryIdentity": reply_retry_identity,
         "replyRetryNotStarted": reply_retry_not_started,
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
         "permission": run.permission.map(|permission| if run.status == "Queued" || run_queue::working(&run.status) { chat.mode } else { permission }),
@@ -2785,11 +2788,24 @@ fn initial_retry_reason(run: &Run) -> Option<&'static str> {
         && receipt.prompt_digest == run.initial_prompt_digest).then_some("interrupted")
 }
 
+fn initial_retry_identity(run: &Run, chat: &Chat) -> Option<String> {
+    initial_retry_reason(run)?;
+    if run.initial_retry_claim.as_ref().is_some_and(|claim|
+        chat.messages.iter().any(|message| message.request_id.as_ref() == Some(claim))) { return None; }
+    Some(format!("initial:{}:{}:{}", run.id, run.initial_generation.as_deref()?,
+        chat.messages.iter().filter(|message| message.speaker == "You"
+            && message.recovery_of_run.as_deref() == Some(run.id.as_str())).count()))
+}
+
+#[derive(Deserialize, Default)]
+struct RetryInitialInput { #[serde(default)] expected_retry_identity: Option<String> }
+
 /// Claim one explicit replay of an initial run with matching terminal evidence.
 async fn retry_initial_run(
     State(app): State<Arc<App>>,
     Path((project, run_id)): Path<(String, String)>,
     headers: HeaderMap,
+    input: Option<Json<RetryInitialInput>>,
 ) -> ResultJson {
     origin(&app, &headers)?;
     let (chat_id, input) = {
@@ -2807,6 +2823,10 @@ async fn retry_initial_run(
         }
         let chat = data.chats.iter().find(|chat| chat.id == run.chat_id && !chat.archived)
             .ok_or_else(|| error(StatusCode::CONFLICT, "The run's chat is unavailable."))?;
+        if let Some(expected) = input.as_ref().and_then(|Json(input)| input.expected_retry_identity.as_deref())
+            && initial_retry_identity(&run, chat).as_deref() != Some(expected) {
+            return Err(error(StatusCode::CONFLICT, "The retry target changed. Refresh before trying again."));
+        }
         if run.initial_retry_claim.as_ref().is_some_and(|claim| chat.messages.iter().any(|message| message.request_id.as_ref() == Some(claim))) {
             return Ok(Json(json!({"accepted":true, "alreadyRequested":true})));
         }
@@ -3940,7 +3960,7 @@ async fn stop_chat_turn(
 #[serde(tag = "action", rename_all = "lowercase")]
 enum ReplyAction {
     Stop,
-    Retry { model: String },
+    Retry { model: String, #[serde(default)] expected_retry_identity: Option<String> },
 }
 
 fn verified_reply_retry(chat: &Chat, session: &str) -> bool {
@@ -3953,6 +3973,13 @@ fn verified_reply_retry(chat: &Chat, session: &str) -> bool {
         .is_some_and(|receipt| receipt.transcript_id == session && receipt.dispatch_id.is_some()
             && (matches!(receipt.kind, tiller_core::ChatAttemptSettlementKind::NotStarted)
                 || (receipt.local_cleanup_verified && matches!(receipt.kind, tiller_core::ChatAttemptSettlementKind::Aborted))))
+}
+
+fn reply_retry_identity(chat: &Chat) -> Option<String> {
+    if !verified_reply_retry(chat, &chat.id) { return None; }
+    let request = chat.messages.get(chat.retry_message?)?.request_id.as_deref()?;
+    let receipt = chat.attempt_settlements.iter().rev().find(|receipt| receipt.request_id == request)?;
+    Some(format!("reply:{}", receipt.dispatch_id.as_deref()?))
 }
 
 async fn reply_action(
@@ -3997,13 +4024,17 @@ async fn reply_action(
                 job.handle.abort();
             }
         }
-        ReplyAction::Retry { model: provider } => {
+        ReplyAction::Retry { model: provider, expected_retry_identity } => {
             operations::gate(&app)?;
             if native_wake_active(&app, &id) {
                 return Err(error(StatusCode::CONFLICT, "This chat is receiving a message. Try again when it finishes."));
             }
             if chat.pending_attempt.is_some() {
                 return Err(error(StatusCode::CONFLICT, "The previous reply's outcome is still unknown. Check its saved session before retrying."));
+            }
+            if let Some(expected) = expected_retry_identity.as_deref()
+                && reply_retry_identity(chat).as_deref() != Some(expected) {
+                return Err(error(StatusCode::CONFLICT, "The retry target changed. Refresh before trying again."));
             }
             if data.runs.iter().any(|run| run.chat_id == id && run.stop_intent.is_some()) {
                 return Err(error(StatusCode::CONFLICT, "The previous Stop outcome is unknown. Inspect the saved session before retrying this task."));
@@ -11179,6 +11210,7 @@ mod solo_native_event_tests {
         assert!(!verified_reply_retry(&chat, "chat"));
         chat.attempt_settlements[0].local_cleanup_verified = true;
         assert!(verified_reply_retry(&chat, "chat"));
+        assert_eq!(reply_retry_identity(&chat).as_deref(), Some("reply:dispatch"));
         chat.attempt_settlements[0].kind = tiller_core::ChatAttemptSettlementKind::NotStarted;
         chat.attempt_settlements[0].local_cleanup_verified = false;
         assert!(verified_reply_retry(&chat, "chat"));
@@ -11188,9 +11220,28 @@ mod solo_native_event_tests {
             transcript_id: "chat".into(), stop_operation_id: None,
         });
         assert!(!verified_reply_retry(&chat, "chat"));
+        assert!(reply_retry_identity(&chat).is_none());
         chat.pending_attempt = None;
         add_message(&mut chat, "You", "later", None);
         assert!(!verified_reply_retry(&chat, "chat"));
+    }
+
+    #[test]
+    fn initial_retry_identity_changes_after_an_accepted_attempt() {
+        let run = Run {
+            id: "run".into(), chat_id: "chat".into(), status: "Blocked".into(), goal: "work".into(),
+            initial_generation: Some("generation".into()),
+            initial_terminal: Some(tiller_core::InitialRunTerminal {
+                generation: "generation".into(), transcript_id: "chat".into(), original_goal: "work".into(),
+                prompt_digest: None, operation_id: None, entry_id: None,
+                kind: tiller_core::InitialRunTerminalKind::NotStarted, local_cleanup_verified: false, external_state: None,
+            }), ..Run::default()
+        };
+        let mut chat = new_chat("chat".into(), None);
+        let first = initial_retry_identity(&run, &chat).unwrap();
+        add_message(&mut chat, "You", "work", None);
+        chat.messages[0].recovery_of_run = Some("run".into());
+        assert_ne!(initial_retry_identity(&run, &chat).unwrap(), first);
     }
 
     #[tokio::test]
@@ -11209,10 +11260,35 @@ mod solo_native_event_tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
         let response = reply_action(State(Arc::clone(&runner.app)), Path("chat".into()), headers,
-            Json(ReplyAction::Retry { model: "Claude".into() })).await;
+            Json(ReplyAction::Retry { model: "Claude".into(), expected_retry_identity: None })).await;
         let (status, Json(body)) = response.unwrap_err();
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(body["error"].as_str().unwrap().contains("Stop outcome is unknown"));
+        assert!(!runner.app.data.lock().await.chats[0].busy);
+    }
+
+    #[tokio::test]
+    async fn reply_retry_rejects_an_older_visible_identity() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut chat = new_chat("chat".into(), None);
+        add_message(&mut chat, "You", "original", None);
+        chat.messages[0].request_id = Some("request".into());
+        chat.retry_message = Some(0);
+        chat.attempt_settlements.push(tiller_core::ChatAttemptSettlement {
+            operation_id: "new-operation".into(), dispatch_id: Some("new-dispatch".into()),
+            transcript_id: "chat".into(), entry_id: "entry".into(), request_id: "request".into(),
+            input_entry_id: "input".into(), kind: tiller_core::ChatAttemptSettlementKind::Aborted,
+            provider_group_exited: true, local_cleanup_verified: true,
+        });
+        runner.app.data.lock().await.chats.push(chat);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let response = reply_action(State(Arc::clone(&runner.app)), Path("chat".into()), headers,
+            Json(ReplyAction::Retry { model: "Claude".into(), expected_retry_identity: Some("reply:old-dispatch".into()) })).await;
+        let (status, Json(body)) = response.unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body["error"].as_str().unwrap().contains("retry target changed"));
         assert!(!runner.app.data.lock().await.chats[0].busy);
     }
 

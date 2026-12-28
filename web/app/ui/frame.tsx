@@ -160,7 +160,7 @@ export type ChatRoutes = {
   /** A chat's running turn as the engine reports it, or null where the task is no chat (a team lane). */
   live?: (taskId: string) => Promise<LiveReply | null>;
   /** Retries a stalled reply: stops it, then sends the last message again on the chat's own model. */
-  onRetry?: (taskId: string) => Done;
+  onRetry?: (taskId: string, shownIdentity?: string | null) => Done;
   /** review_task: accept or return a task ready for review, with the checkpoint entry the review was shown for. */
   onReview?: (taskId: string, accepted: boolean, entryId: string | null) => Done;
   /** Answers a card (edit prompt or inbox item). Without it, answers stay on this screen only. */
@@ -620,7 +620,10 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   }, [current?.id, turnRunning, liveRoute]); // eslint-disable-line react-hooks/exhaustive-deps
   const chatRoutes = current ? {
     live: live?.task === current.id && turnRunning ? live.reply : null,
-    onRetry: routes.onRetry && (() => quiet(routes.onRetry!(current.id))),
+    onRetry: routes.onRetry && (() => {
+      const identity = chatNow?.replyRetryEligible ? chatNow.replyRetryIdentity : chatNow?.initialRetryIdentity;
+      return quiet(identity ? routes.onRetry!(current.id, identity) : routes.onRetry!(current.id));
+    }),
     // A failed post is reported by the route's owner (the notice); it must not surface as an unhandled rejection.
     onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
     onQueue: routes.onQueue && ((t: string) => routes.onQueue!(current.id, t)),

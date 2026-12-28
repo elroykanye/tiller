@@ -85,6 +85,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const observedStopTurns = useRef<Record<string, string>>({});
   const observedRunStops = useRef<Record<string, { runId: string; generation: string; turnId: string }>>({});
   const retryInFlight = useRef(new Map<string, Promise<void>>());
+  const acceptedRetries = useRef(new Map<string, Set<string>>());
   const state = useRef({ snapshot, natives, solos, loose });
   state.current = { snapshot, natives, solos, loose };
   const [models, setModels] = useState<Model[]>([]);
@@ -367,22 +368,37 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       else delete observedRunStops.current[taskId];
       return reply;
     },
-    onRetry: (taskId) => {
+    onRetry: (taskId, shownIdentity) => {
+      if (shownIdentity && acceptedRetries.current.get(taskId)?.has(shownIdentity)) return Promise.resolve();
       const existing = retryInFlight.current.get(taskId);
       if (existing) return existing;
+      const solo = soloOf(taskId);
+      const read = solo ? state.current.solos[solo.id] : undefined;
+      const currentIdentity = read?.replyRetryEligible ? read.replyRetryIdentity
+        : read?.initialRetryEligible ? read.initialRetryIdentity : null;
       const attempt = post(async () => {
-      const loose = looseOf(taskId); const solo = soloOf(taskId);
+      const loose = looseOf(taskId);
       if (solo) {
+        if (shownIdentity && shownIdentity !== currentIdentity)
+          throw new Error('The retry target changed. Refresh before trying again.');
+        const identity = shownIdentity ?? currentIdentity ?? undefined;
         if (state.current.solos[solo.id]?.replyRetryEligible) {
           await settled(solo.chatId);
           const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
           if (!model || !client.replyAction) throw new Error('This chat cannot retry the saved reply yet.');
-          await client.replyAction(solo.chatId, { action: 'retry', model });
-          return;
+          await client.replyAction(solo.chatId, { action: 'retry', model, ...(identity ? { expected_retry_identity: identity } : {}) });
+        } else {
+          if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
+            throw new Error('This task does not have a confirmed outcome that can be retried.');
+          if (identity) await client.retryInitialRun(project, solo.id, identity);
+          else await client.retryInitialRun(project, solo.id);
         }
-        if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
-          throw new Error('This task does not have a confirmed outcome that can be retried.');
-        await client.retryInitialRun(project, solo.id);
+        if (identity) {
+          const accepted = acceptedRetries.current.get(taskId) ?? new Set<string>();
+          accepted.add(identity);
+          if (accepted.size > 32) accepted.delete(accepted.values().next().value!);
+          acceptedRetries.current.set(taskId, accepted);
+        }
         return;
       }
       const chat = loose?.id;

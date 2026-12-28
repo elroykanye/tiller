@@ -144,7 +144,9 @@ export interface SoloConversation {
   runId: Id; chatId: Id; status: string; reviewPending: boolean; review: { verdict: string; criteria: string } | null;
   recoveryCompleted?: boolean;
   initialRetryEligible?: boolean;
+  initialRetryIdentity?: string | null;
   replyRetryEligible?: boolean;
+  replyRetryIdentity?: string | null;
   replyRetryNotStarted?: boolean;
   mailRecovery?: MailRecovery | null;
   initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
