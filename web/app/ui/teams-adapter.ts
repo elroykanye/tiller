@@ -82,7 +82,7 @@ export function soloConversations(snapshot: Snapshot, reads: Record<string, Solo
     // The exact model Pi reported wins over the subscription the run was started on (Manager on 7f5bbd1: "GPT" alone).
     const shown = read.modelId || read.runModel;
     const model = shown ? (read.fallbackFrom ? `${shown}, handed over from ${read.fallbackFrom}` : shown) : null;
-    out[solo.id] = { running: (read.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id)) || SOLO[read.status] === 'running', initialRetryEligible: read.initialRetryEligible === true, policy: null, contextPercent: read.contextPercent ?? null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
+    out[solo.id] = { running: (read.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id)) || SOLO[read.status] === 'running', initialRetryEligible: read.initialRetryEligible === true, initialRetryReason: read.initialRetryReason, policy: null, contextPercent: read.contextPercent ?? null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
   }
   return out;
 }

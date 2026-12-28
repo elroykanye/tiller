@@ -37,6 +37,7 @@ export type Policy = { mode: PermissionMode; lane: string; laneId: string; teamI
 export interface Conversation {
   running: boolean;
   initialRetryEligible?: boolean;
+  initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
   /** Null or absent when no lane reports one (sample data, a solo run): never assumed. */
   policy?: Policy | null;
   /** Share of the context window in use, or null when the run reported no usage: never estimated. */

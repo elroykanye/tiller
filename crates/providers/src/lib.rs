@@ -1,4 +1,5 @@
 mod harness_settings;
+pub mod attempt_supervisor;
 pub mod live_steps;
 pub use harness_settings::{HarnessSettings, RoutingMode};
 
@@ -165,7 +166,8 @@ pub struct McpSession<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum TurnError {
     NotStarted { message: String },
-    TerminalFailure { message: String, operation_id: String, entry_id: String, metered_tokens: Option<u64> },
+    CleanupUnknown { metered_tokens: Option<u64> },
+    TerminalFailure { message: String, operation_id: String, entry_id: String, metered_tokens: Option<u64>, local_cleanup_verified: Option<bool> },
     StopUnknown { metered_tokens: Option<u64> },
     Aborted {
         metered_tokens: Option<u64>,
@@ -173,6 +175,7 @@ pub enum TurnError {
         operation_id: String,
         entry_id: String,
         provider_group_exited: bool,
+        local_cleanup_verified: Option<bool>,
     },
     Limit {
         connector_started: bool,
@@ -188,6 +191,7 @@ impl std::fmt::Display for TurnError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotStarted { message } => out.write_str(message),
+            Self::CleanupUnknown { .. } => out.write_str("Pi finished but local cleanup is not confirmed. Check the saved session before continuing."),
             Self::TerminalFailure { message, .. } => out.write_str(message),
             Self::StopUnknown { .. } => out.write_str("Pi did not establish the Stop outcome. Inspect the saved session before continuing."),
             Self::Aborted { .. } => out.write_str("Pi reported that the reply was aborted."),
@@ -220,6 +224,7 @@ impl TurnError {
     pub fn metered_tokens(&self) -> Option<u64> {
         match self {
             Self::NotStarted { .. } => None,
+            Self::CleanupUnknown { metered_tokens } => *metered_tokens,
             Self::TerminalFailure { metered_tokens, .. } => *metered_tokens,
             Self::StopUnknown { metered_tokens } => *metered_tokens,
             Self::Aborted { metered_tokens, .. }
@@ -1840,6 +1845,7 @@ impl Engine {
             chat_tools,
             model,
             Some(turn_id),
+            None,
             observe,
             delta,
         )
@@ -1878,6 +1884,7 @@ impl Engine {
             None,
             model,
             None,
+            None,
             |_, _| {},
             |_| {},
         )
@@ -1904,7 +1911,7 @@ impl Engine {
         let model = chat_tools.as_ref().and_then(|tools| tools.model);
         self.call_on_model(
             provider, dir, session, transcript, prompt, access, mcp, images, chat_tools, model,
-            None, observe, delta,
+            None, None, observe, delta,
         )
         .await
     }
@@ -1927,7 +1934,24 @@ impl Engine {
     ) -> Result<Response, TurnError> {
         let model = chat_tools.as_ref().and_then(|tools| tools.model);
         self.call_on_model(provider, dir, session, transcript, prompt, access, mcp, images,
-            chat_tools, model, Some(turn_id), observe, delta).await
+            chat_tools, model, Some(turn_id), None, observe, delta).await
+    }
+
+    /// A solo run whose managed transcript is guarded until local cleanup.
+    pub async fn call_with_transcript_supervised(
+        &self, provider: &str, dir: &Path, session: &str, transcript: &str, prompt: &str,
+        access: ToolAccess, mcp: Option<McpSession<'_>>, images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>, turn_id: &str,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>), delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        let model = chat_tools.as_ref().and_then(|tools| tools.model);
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let result = self.call_on_model(provider, dir, session, transcript, prompt, access, mcp, images,
+            chat_tools, model, Some(turn_id), Some(&started), observe, delta).await;
+        if !started.load(std::sync::atomic::Ordering::Acquire) {
+            return result.map_err(|problem| TurnError::NotStarted { message: problem.to_string() });
+        }
+        result
     }
 
     async fn call_on_model(
@@ -1943,6 +1967,7 @@ impl Engine {
         chat_tools: Option<ChatTools<'_>>,
         model_override: Option<&str>,
         turn_id: Option<&str>,
+        supervised_start: Option<&std::sync::atomic::AtomicBool>,
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
@@ -1975,13 +2000,29 @@ impl Engine {
         if prompt.starts_with("\0tiller:turn:") && (!use_rpc || managed.is_none()) {
             return Err("Could not verify the managed Pi runtime for this tracked instruction.".into());
         }
-        let keep_worker = use_rpc && mcp.is_none() && images.is_empty();
+        #[cfg(target_os = "linux")]
+        let supervised_attempt = turn_id.filter(|id| supervised_start.is_some() && uuid::Uuid::parse_str(id).is_ok()).filter(|_| {
+            use_rpc && managed.is_some() && std::env::current_exe().ok()
+                .and_then(|path| path.file_name().map(|name| name == "tiller")).unwrap_or(false)
+                && matches!(self.native_registry().owner(transcript), Ok(None))
+        });
+        #[cfg(not(target_os = "linux"))]
+        let supervised_attempt: Option<&str> = None;
+        if supervised_start.is_some() && supervised_attempt.is_none() {
+            return Err(TurnError::CleanupUnknown { metered_tokens: None });
+        }
+        let keep_worker = supervised_attempt.is_none() && use_rpc && mcp.is_none() && images.is_empty();
         let activity_root = dir.canonicalize().ok();
         let runtime_options = self.runtime_options();
         let idle_warming = inventory
             && keep_worker
             && runtime_options.cache_warming == Some(pi_runtime_controls::CacheWarming::Idle);
-        let mut command = self.prepare_runtime(inventory || keep_worker, &runtime_options)?;
+        let mut command = self.prepare_runtime_for_attempt(inventory || keep_worker, &runtime_options,
+            supervised_attempt.zip(managed.as_deref()))?;
+        #[cfg(target_os = "linux")]
+        let supervisor_receipt = supervised_attempt.map(|attempt|
+            attempt_supervisor::attach_receipt(&mut command, attempt)).transpose()
+            .map_err(|_| "Could not prepare the attempt supervisor channel.")?;
         if let Some(directory) = managed.as_ref() {
             self.bind_managed(&mut command, directory, "desktop");
         }
@@ -2348,9 +2389,9 @@ impl Engine {
         let initial_sources = worker_key
             .as_ref()
             .and_then(|_| pi_worker::WorkerSources::capture(dir, None));
-        let parked = self
-            .take_parked_pi(&lease, transcript, worker_key.as_ref())
-            .await;
+        let parked = if supervised_attempt.is_some() { None } else {
+            self.take_parked_pi(&lease, transcript, worker_key.as_ref()).await
+        };
         let reused = parked.is_some();
         let (mut child, stdout, stderr, stdin, binding, initial_inventory, loaded_sources) =
             if let Some(mut worker) = parked {
@@ -2382,6 +2423,7 @@ impl Engine {
                 let mut child = command
                     .spawn()
                     .map_err(|e| TurnError::NotStarted { message: format!("Provider process could not start ({:?}).", e.kind()) })?;
+                if let Some(started) = supervised_start { started.store(true, std::sync::atomic::Ordering::Release); }
                 let stdout =
                     BufReader::new(child.stdout.take().ok_or("Could not read Pi output.")?).lines();
                 let stderr = BufReader::new(
@@ -2394,6 +2436,17 @@ impl Engine {
                 let stdin = child.stdin.take();
                 (child, stdout, stderr, stdin, binding, None, None)
             };
+        drop(command);
+        let mut child = Some(child);
+        #[cfg(target_os = "linux")]
+        let mut supervisor_observer = supervisor_receipt.map(|receipt| {
+            let mut helper = child.take().expect("supervised helper exists");
+            tokio::spawn(async move {
+                let status = helper.wait().await?;
+                if !status.success() { return Err(std::io::Error::other("attempt supervisor failed")); }
+                receipt.validate().await
+            })
+        });
         let (live_registration, mut live_inputs) = if use_rpc {
             let (registration, inputs) = self.register_live_pi(session, turn_id);
             (Some(registration), Some(inputs))
@@ -2780,7 +2833,7 @@ impl Engine {
                             return Ok((
                                 result,
                                 value["success"] == true,
-                                can_reuse.then_some(lines),
+                                (can_reuse || supervised_attempt.is_some()).then_some(lines),
                             ));
                         }
                         if let Some(complete) = &completed_prompt {
@@ -2800,6 +2853,7 @@ impl Engine {
                 if let Some(complete) = &completed_prompt {
                     return Ok((result, complete["success"] == true, None));
                 }
+                let Some(child) = child.as_mut() else { return Err("Pi ended before its supervised turn completed.".into()); };
                 let success = tokio::time::timeout(Duration::from_secs(2), child.wait())
                     .await
                     .map_err(|_| "Pi closed its output but did not exit.")?
@@ -3025,7 +3079,16 @@ impl Engine {
                     eprintln!("Could not save Pi resource inventory: {error}");
                 }
             }
-            let (mut turn, success, stdout) = turn?;
+            let (mut turn, success, stdout) = match turn {
+                Ok(turn) => turn,
+                Err(problem) => {
+                    #[cfg(target_os = "linux")]
+                    if supervisor_observer.is_some() {
+                        return Err(TurnError::CleanupUnknown { metered_tokens: problem.metered_tokens() });
+                    }
+                    return Err(problem);
+                }
+            };
             if turn.owned_stop_id.is_some() || turn.success_entry.is_some() || turn.failure_entry.is_some() {
                 let entries = if managed.is_some() {
                     self.native_registry().entries(transcript).ok()
@@ -3039,16 +3102,38 @@ impl Engine {
                 }
             }
             turn.cache_warm_usage = warming_usage;
-            if unavailable_model {
-                return Err("The selected model is no longer available. Choose another model in Pi settings.".into());
-            }
-            if attached != images.len() {
-                return Err("Pi did not confirm the approved images. Choose an image-capable model and retry.".into());
-            }
             if !matches!(access, ToolAccess::Proposal) {
                 turn.output_truncated = false;
             }
-            let mut response = turn.finish(success, context)?;
+            let mut outcome = if unavailable_model {
+                Err("The selected model is no longer available. Choose another model in Pi settings.".into())
+            } else if attached != images.len() {
+                Err("Pi did not confirm the approved images. Choose an image-capable model and retry.".into())
+            } else { turn.finish(success, context) };
+            #[cfg(target_os = "linux")]
+            if let Some(mut observer) = supervisor_observer.take() {
+                // Keep draining the provider output while the independently
+                // owned helper waits for all adopted descendants.
+                if let Some(mut output) = stdout {
+                    tokio::spawn(async move { while let Ok(Some(_)) = output.next_line().await {} });
+                }
+                let mut diagnostics = stderr;
+                tokio::spawn(async move { while let Ok(Some(_)) = diagnostics.next_line().await {} });
+                let verified = matches!(tokio::time::timeout(Duration::from_secs(12), &mut observer).await, Ok(Ok(Ok(()))));
+                match &mut outcome {
+                    Err(TurnError::Aborted { local_cleanup_verified, .. })
+                    | Err(TurnError::TerminalFailure { local_cleanup_verified, .. }) => *local_cleanup_verified = Some(verified),
+                    _ => {}
+                }
+                if !verified && !matches!(&outcome, Err(TurnError::Aborted { .. } | TurnError::TerminalFailure { .. })) {
+                    return Err(TurnError::CleanupUnknown { metered_tokens: outcome.as_ref().err().and_then(TurnError::metered_tokens) });
+                }
+                let mut response = outcome?;
+                sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
+                response.assembly = assembly;
+                return Ok(response);
+            }
+            let mut response = outcome?;
             let stdin = sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
             // An input hook can outlive the primary prompt. Retire this worker if
             // any steering frame was sent and has yet to be consumed or rejected.
@@ -3071,7 +3156,7 @@ impl Engine {
                     transcript,
                     key,
                     PiWorker {
-                        child,
+                        child: child.expect("unsupervised worker exists"),
                         input,
                         output,
                         diagnostics: stderr,
@@ -3452,7 +3537,7 @@ impl PiEvents {
             && let Some(partial) = self.verified_abort_partial
             && let Some(operation_id) = self.owned_stop_id
             && let Some(entry_id) = self.persisted_abort_entry {
-            return Err(TurnError::Aborted { metered_tokens, partial, operation_id, entry_id, provider_group_exited: self.verified_abort_provider_group_exited });
+            return Err(TurnError::Aborted { metered_tokens, partial, operation_id, entry_id, provider_group_exited: self.verified_abort_provider_group_exited, local_cleanup_verified: None });
         }
         if self.retry_cancelled {
             return Err(TurnError::Other {
@@ -3485,7 +3570,7 @@ impl PiEvents {
             if self.verified_failure && let Some((operation_id, entry_id)) = self.failure_entry {
                 return Err(TurnError::TerminalFailure {
                     message: message.into(),
-                    operation_id, entry_id, metered_tokens,
+                    operation_id, entry_id, metered_tokens, local_cleanup_verified: None,
                 });
             }
             return Err(TurnError::Other {

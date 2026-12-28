@@ -377,18 +377,34 @@ pub struct RunStopReceipt {
     pub transcript_id: String,
     pub entry_id: String,
     pub provider_group_exited: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_cleanup_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_digest: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup_unknown: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supervised_inflight: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_generation: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub initial_dispatched: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_prompt_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_terminal: Option<InitialRunTerminal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_retry_claim: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_retry_stop: Option<RunStopIntent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<ChatMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -474,10 +490,16 @@ pub struct InitialRunTerminal {
     pub transcript_id: String,
     pub original_goal: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<String>,
     pub kind: InitialRunTerminalKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_cleanup_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_state: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

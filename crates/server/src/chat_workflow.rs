@@ -999,6 +999,10 @@ async fn spawn_agent(
         .map(|p| std::path::Path::new(&p.root));
     let id = if let Some(ref native) = managed {
         let id = if brief.fork {
+            // A live parent owns its reservation, so nested forks cannot take a
+            // second lock. Until delegation is supported, do not fork a parent
+            // carrying a durable unresolved supervised attempt.
+            registry.ensure_admission_resolved(source).map_err(|e| e.to_string())?;
             let history = registry.entries(source).map_err(|e| e.to_string())?;
             let leaf = history
                 .last()

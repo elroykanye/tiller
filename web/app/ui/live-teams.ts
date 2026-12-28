@@ -370,7 +370,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       const loose = looseOf(taskId); const solo = soloOf(taskId);
       if (solo) {
         if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
-          throw new Error('This task does not have a confirmed unstarted request to retry.');
+          throw new Error('This task does not have a confirmed outcome that can be retried.');
         await client.retryInitialRun(project, solo.id);
         return;
       }

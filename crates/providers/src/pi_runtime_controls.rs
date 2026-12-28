@@ -330,13 +330,29 @@ impl Engine {
         inventory: bool,
         options: &RuntimeOptions,
     ) -> Result<Command, String> {
+        self.prepare_runtime_for_attempt(inventory, options, None)
+    }
+
+    pub(super) fn prepare_runtime_for_attempt(
+        &self, inventory: bool, options: &RuntimeOptions, attempt: Option<(&str, &Path)>,
+    ) -> Result<Command, String> {
         let Some(pi) = self.pi.as_ref().filter(|_| self.has_native_runtime()) else {
+            if attempt.is_some() { return Err("The packaged Pi runtime is unavailable for supervision.".into()); }
             if self.has_provider_keys() {
                 return Err(super::KEYS_NEED_BUNDLED_PI.into());
             }
             return Ok(self.pi_command());
         };
-        let mut command = self.command(&pi.node);
+        let mut command = if let Some((attempt, transcript)) = attempt {
+            let executable = std::env::current_exe().map_err(|_| "Could not locate the Tiller supervisor.")?;
+            if executable.file_name().and_then(|name| name.to_str()) != Some("tiller") {
+                return Err("The packaged Tiller supervisor is unavailable.".into());
+            }
+            let mut command = self.command(executable);
+            command.kill_on_drop(false).arg("--internal-attempt-supervisor")
+                .arg(attempt).arg("200").arg("10000").arg(transcript).arg(&pi.node);
+            command
+        } else { self.command(&pi.node) };
         command
             .arg("--import")
             .arg(self.assets.join("pi-runtime.mjs"))

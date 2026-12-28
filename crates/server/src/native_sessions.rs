@@ -805,7 +805,7 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
         // reserving this set, closing the prepare-to-spawn race.
         let jobs = app.chat_jobs.lock().await;
         let data = app.data.lock().await;
-        if jobs.contains_key(id) || data.runs.iter().any(|run| run.chat_id == id && super::run_queue::working(&run.status))
+        if jobs.contains_key(id) || data.runs.iter().any(|run| run.chat_id == id && (super::run_queue::working(&run.status) || run.cleanup_unknown))
             || !data.chats.iter().any(|chat| chat.id == id && !chat.archived && !chat.busy && chat.pending_attempt.is_none()) {
             return;
         }

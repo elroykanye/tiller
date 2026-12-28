@@ -73,6 +73,7 @@ pub fn dispatchable_if<'a>(
         .iter()
         .filter(|run| run.status == "Queued" && !active.contains(run.id.as_str())
             && eligible(run)
+            && !data.runs.iter().any(|other| other.chat_id == run.chat_id && other.cleanup_unknown)
             && !data.chats.iter().any(|chat| chat.id == run.chat_id && (chat.busy || chat.pending_attempt.is_some())))
         .collect();
     queued.sort_by_key(|run| run.queue_order.unwrap_or(u64::MAX));

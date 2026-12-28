@@ -3126,6 +3126,7 @@ dependencies = [
 name = "tiller-native-sessions"
 version = "0.2.1"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

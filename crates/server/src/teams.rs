@@ -1564,6 +1564,7 @@ async fn bind(
         .ensure_session(id, &root)
         .map_err(|e| e.to_string())?;
     let dir = registry.directory(id).map_err(|e| e.to_string())?;
+    let _admission = registry.lock_admission(id).map_err(|e| e.to_string())?;
     let writer_guard = fs::File::options()
         .read(true)
         .write(true)

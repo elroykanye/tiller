@@ -1,0 +1,211 @@
+//! Isolated Linux process supervisor. This runs in a dedicated helper process,
+//! never in the desktop/server process. A successful return means the direct
+//! child and every child adopted by this subreaper have been reaped. It does
+//! not establish whether remote services or pre-existing processes stopped.
+
+use std::{ffi::OsString, io, process::Command};
+
+/// The channel belongs to one helper launch. A receipt is evidence only after
+/// the same child exits successfully and its complete channel is validated.
+#[cfg(target_os = "linux")]
+pub(super) struct ParentReceipt {
+    attempt: String,
+    stream: tokio::net::UnixStream,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn attach_receipt(command: &mut tokio::process::Command, attempt: &str) -> io::Result<ParentReceipt> {
+    use std::{os::{fd::{AsRawFd, FromRawFd, OwnedFd}, unix::net::UnixStream}, sync::Arc};
+    let attempt = uuid::Uuid::parse_str(attempt).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid attempt identity"))?.to_string();
+    let (parent, child) = UnixStream::pair()?;
+    parent.set_nonblocking(true)?;
+    // Reserve a source descriptor away from Pi's key fd 3 and the target fd.
+    let duplicate = unsafe { libc::fcntl(child.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 201) };
+    if duplicate < 0 { return Err(io::Error::last_os_error()); }
+    let source = Arc::new(unsafe { OwnedFd::from_raw_fd(duplicate) });
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(source.as_raw_fd(), 200) < 0 { return Err(io::Error::last_os_error()); }
+            Ok(())
+        });
+    }
+    Ok(ParentReceipt { attempt, stream: tokio::net::UnixStream::from_std(parent)? })
+}
+
+#[cfg(target_os = "linux")]
+impl ParentReceipt {
+    pub(super) async fn validate(mut self) -> io::Result<()> {
+        use tokio::io::AsyncReadExt;
+        let mut bytes = Vec::new();
+        self.stream.take(4097).read_to_end(&mut bytes).await?;
+        if bytes.len() > 4096 { return Err(io::Error::other("supervisor receipt too large")); }
+        if bytes.last() != Some(&b'\n') { return Err(io::Error::other("incomplete supervisor receipt")); }
+        let mut settled = false;
+        let mut pending = false;
+        for line in bytes[..bytes.len() - 1].split(|byte| *byte == b'\n') {
+            let value: serde_json::Value = serde_json::from_slice(line)?;
+            if value["version"] != 1 || value["attempt"] != self.attempt { return Err(io::Error::other("supervisor receipt identity mismatch")); }
+            match value["type"].as_str() {
+                Some("cleanup_pending") if !pending && !settled && value.as_object().is_some_and(|object| object.len() == 3) => pending = true,
+                Some("settled") if !settled && value["local_descendants_reaped"] == true
+                    && value.as_object().is_some_and(|object| object.len() == 6 && ["version", "attempt", "type", "leader_exit_code", "leader_signal", "local_descendants_reaped"].iter().all(|key| object.contains_key(*key)))
+                    && ((value["leader_exit_code"].as_i64().is_some_and(|code| (0..=255).contains(&code)) && value["leader_signal"].is_null())
+                        || (value["leader_signal"].as_i64().is_some_and(|signal| (1..=127).contains(&signal)) && value["leader_exit_code"].is_null())) => settled = true,
+                _ => return Err(io::Error::other("invalid supervisor receipt sequence")),
+            }
+        }
+        if settled { Ok(()) } else { Err(io::Error::other("supervisor did not confirm cleanup")) }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn run(args: &[OsString]) -> io::Result<i32> {
+    use std::{fs::{self, File}, io::Write, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{MetadataExt, OpenOptionsExt}, process::{CommandExt, ExitStatusExt}}}, path::Path};
+    use std::time::{Duration, Instant};
+
+    let [attempt, fd, timeout_ms, transcript, program, arguments @ ..] = args else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing supervisor arguments"));
+    };
+    let attempt = attempt.to_str().and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid attempt identity"))?;
+    // Descriptor 3 belongs to the existing provider-key handoff.
+    let fd = fd.to_str().and_then(|s| s.parse::<i32>().ok()).filter(|fd| *fd > 3)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid receipt descriptor"))?;
+    let timeout = timeout_ms.to_str().and_then(|s| s.parse::<u64>().ok())
+        .filter(|value| (1..=300_000).contains(value))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid cleanup timeout"))?;
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let status_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if status_flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, status_flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // CLOEXEC prevents ordinary inheritance. It is not authentication against
+    // another process running as the same user. A receiver must also wait for
+    // successful helper exit and reject missing, malformed or extra records.
+    let mut receipt = unsafe { File::from_raw_fd(fd) };
+    // This helper is a separate, single-purpose process; do not set this flag
+    // in the Tiller server, which must not adopt unrelated process trees.
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) } == libc::SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    let transcript = fs::canonicalize(Path::new(transcript))?;
+    let id = transcript.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid transcript"))?;
+    let native = transcript.parent().filter(|path| path.file_name().is_some_and(|name| name == "native-v1"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid transcript root"))?;
+    let profile = native.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing profile"))?;
+    let registry = tiller_native_sessions::Registry::at(profile);
+    let session = registry.get(id)?;
+    if registry.directory(id)?.canonicalize()? != transcript || session.cwd != std::env::current_dir()?.canonicalize()? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "transcript does not match the project"));
+    }
+    let admission = registry.lock_admission(id)?;
+    let marker = transcript.join("admission-unresolved.json");
+    let mut intent = File::options().write(true).create_new(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW).open(&marker)?;
+    serde_json::to_writer(&mut intent, &serde_json::json!({"version":1,"session":id,"attempt":attempt.to_string()}))?;
+    intent.sync_all()?;
+    let intent_identity = intent.metadata()?;
+    File::open(&transcript)?.sync_all()?;
+    // Provider group signals must not kill the independent reaper.
+    let admission_fd = admission.as_raw_fd();
+    let mut command = Command::new(program);
+    command.args(arguments).process_group(0).env("TILLER_ADMISSION_FD", "199")
+        .env("TILLER_ADMISSION_ATTEMPT", attempt.to_string());
+    unsafe {
+        command.pre_exec(move || {
+            if admission_fd == 199 {
+                if libc::fcntl(199, libc::F_SETFD, 0) < 0 { return Err(io::Error::last_os_error()); }
+            } else if libc::dup2(admission_fd, 199) < 0 { return Err(io::Error::last_os_error()); }
+            Ok(())
+        });
+    }
+    let mut leader = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            // No provider was started. Remove only the marker created by this
+            // attempt; if identity or durable cleanup fails, leave recovery to
+            // the next owner rather than touching another attempt's marker.
+            if let Ok(current) = fs::symlink_metadata(&marker)
+                && current.is_file() && current.dev() == intent_identity.dev() && current.ino() == intent_identity.ino()
+                && fs::remove_file(&marker).is_ok() {
+                let _ = File::open(&transcript).and_then(|directory| directory.sync_all());
+            }
+            return Err(error);
+        }
+    };
+    // The supervised program keeps its original SIGPIPE disposition. If the
+    // reader disappears, this helper must still wait for its local children.
+    let can_report = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } != libc::SIG_ERR;
+    let mut deadline = None;
+    let mut notice_sent = false;
+    let mut write_failed = !can_report;
+    let mut evidence_lost = false;
+    let mut leader_status = None;
+    loop {
+        if leader_status.is_none() {
+            match leader.try_wait() {
+                Ok(status) => leader_status = status,
+                Err(_) => {
+                    evidence_lost = true;
+                    deadline.get_or_insert_with(Instant::now);
+                }
+            }
+            if leader_status.is_some() {
+                deadline = Some(Instant::now() + Duration::from_millis(timeout));
+            }
+        } else {
+            let mut child_status = 0;
+            let result = unsafe { libc::waitpid(-1, &mut child_status, libc::WNOHANG) };
+            if result > 0 { continue; }
+            if result < 0 {
+                let error = io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::EINTR) => continue,
+                    Some(libc::ECHILD) => break,
+                    _ => {
+                        evidence_lost = true;
+                        deadline.get_or_insert_with(Instant::now);
+                    }
+                }
+            }
+        }
+        if !notice_sent && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            let notice = serde_json::json!({"version":1,"attempt":attempt.to_string(),"type":if evidence_lost {"cleanup_unknown"} else {"cleanup_pending"}});
+            if !write_failed {
+                write_failed = serde_json::to_writer(&mut receipt, &notice).is_err()
+                    || receipt.write_all(b"\n").is_err() || receipt.flush().is_err();
+            }
+            notice_sent = true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let status = leader_status.expect("leader has exited before descendant wait");
+    let outcome = serde_json::json!({
+        "version": 1, "attempt": attempt.to_string(), "type": "settled",
+        "leader_exit_code": status.code(), "leader_signal": status.signal(),
+        "local_descendants_reaped": true,
+    });
+    if write_failed || evidence_lost { return Err(io::Error::other("supervisor cleanup could not be verified")); }
+    serde_json::to_writer(&mut receipt, &outcome)?;
+    receipt.write_all(b"\n")?;
+    receipt.flush()?;
+    let current_marker = fs::symlink_metadata(&marker)?;
+    if !current_marker.is_file() || current_marker.dev() != intent_identity.dev() || current_marker.ino() != intent_identity.ino() {
+        return Err(io::Error::other("attempt reservation changed during cleanup"));
+    }
+    fs::remove_file(&marker)?;
+    File::open(&transcript)?.sync_all()?;
+    Ok(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn run(_args: &[OsString]) -> io::Result<i32> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "attempt supervision requires Linux"))
+}

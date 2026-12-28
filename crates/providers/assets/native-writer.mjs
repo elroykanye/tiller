@@ -1,7 +1,7 @@
 // The managed CLI and desktop run this preload before opening any Pi transcript.
 import {
   closeSync, constants, existsSync, fsyncSync, ftruncateSync, linkSync, mkdirSync, openSync,
-  readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
+  fstatSync, lstatSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import {basename, dirname, join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -59,6 +59,45 @@ export function installNativeWriter(Manager, dir, surface) {
   const {id, cwd, version} = JSON.parse(readFileSync(join(dir, 'session.json'), 'utf8'));
   if (version !== 1 || basename(dir) !== id || realpathSync(process.cwd()) !== cwd)
     throw Error('The managed session belongs to another project.');
+  // The outer reservation is distinct from Pi's writer.lock. A supervised
+  // launch inherits the helper's open file description; every other managed
+  // writer obtains its own exclusive reservation before opening Pi history.
+  const admissionPath = join(dir, 'admission.lock');
+  const unresolvedPath = join(dir, 'admission-unresolved.json');
+  const inherited = process.env.TILLER_ADMISSION_FD;
+  const expectedAttempt = process.env.TILLER_ADMISSION_ATTEMPT;
+  delete process.env.TILLER_ADMISSION_FD;
+  delete process.env.TILLER_ADMISSION_ATTEMPT;
+  let admission;
+  if (inherited !== undefined) {
+    if (!/^[0-9]+$/.test(inherited) || !expectedAttempt) throw Error('Invalid session reservation.');
+    admission = Number(inherited);
+    if (!Number.isSafeInteger(admission) || admission < 4) throw Error('Invalid session reservation.');
+    const held = fstatSync(admission);
+    const path = lstatSync(admissionPath);
+    const intentFd = openSync(unresolvedPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    let intent;
+    try {
+      if (!fstatSync(intentFd).isFile()) throw Error('Invalid session reservation.');
+      intent = JSON.parse(readFileSync(intentFd, 'utf8'));
+    } finally { closeSync(intentFd); }
+    if (!held.isFile() || !path.isFile() || held.dev !== path.dev || held.ino !== path.ino
+        || intent.version !== 1 || intent.session !== id || intent.attempt !== expectedAttempt)
+      throw Error('The session reservation no longer matches this attempt.');
+  } else {
+    admission = openSync(admissionPath, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  }
+  const admitted = spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',admission]});
+  if (admitted.status !== 0) { closeSync(admission); throw Error('This session is still completing earlier work.'); }
+  if (inherited === undefined) {
+    let unresolved = false;
+    try { lstatSync(unresolvedPath); unresolved = true; }
+    catch (error) { if (error?.code !== 'ENOENT') { closeSync(admission); throw error; } }
+    if (unresolved) {
+      closeSync(admission);
+      throw Error('Earlier session work needs recovery before another writer can start.');
+    }
+  }
   const fd = openSync(join(dir, 'writer.lock'), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   // flock on an inherited descriptor locks the same open file description. Node retains it until exit.
   const lease = spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',fd]});

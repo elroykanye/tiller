@@ -48,6 +48,14 @@ impl Registry {
         Ok(self.0.join(id))
     }
 
+    pub fn ensure_admission_resolved(&self, id: &str) -> io::Result<()> {
+        match fs::symlink_metadata(self.directory(id)?.join("admission-unresolved.json")) {
+            Ok(_) => Err(io::Error::new(io::ErrorKind::WouldBlock, "Transcript has unresolved earlier work")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn create(&self, cwd: &Path) -> io::Result<Session> {
         self.ensure_session(&Uuid::new_v4().to_string(), cwd)
     }
@@ -408,6 +416,23 @@ impl Registry {
         }
     }
 
+    /// Hold the outer reservation through a direct managed-history mutation.
+    pub fn lock_admission(&self, id: &str) -> io::Result<File> {
+        let dir = self.directory(id)?;
+        let lock = File::options().read(true).write(true).create(true).truncate(false)
+            .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(dir.join("admission.lock"))?;
+        if !lock.metadata()?.is_file() { return Err(io::Error::other("Invalid transcript admission lock")); }
+        lock.try_lock().map_err(|problem| match problem {
+            std::fs::TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "Transcript is completing other work"),
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        match fs::symlink_metadata(dir.join("admission-unresolved.json")) {
+            Ok(_) => Err(io::Error::new(io::ErrorKind::WouldBlock, "Transcript has unresolved earlier work")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(lock),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn owner(&self, id: &str) -> io::Result<Option<Value>> {
         let dir = self.directory(id)?;
         let lock = File::options()
@@ -418,7 +443,12 @@ impl Registry {
             .mode(0o600)
             .open(dir.join("writer.lock"))?;
         match lock.try_lock() {
-            Ok(()) => Ok(None),
+            Ok(()) => match self.lock_admission(id) {
+                Ok(_) => Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock =>
+                    Ok(Some(serde_json::json!({"surface":"cleanup", "busy":true}))),
+                Err(error) => Err(error),
+            },
             Err(std::fs::TryLockError::WouldBlock) => Ok(Some(
                 fs::read(dir.join("owner.json"))
                     .ok()

@@ -208,8 +208,9 @@ struct RunJob {
 enum RunExecutionError {
     Other(String),
     InitialNotStarted { generation: String, transcript_id: String, message: String },
-    InitialProviderFailure { generation: String, transcript_id: String, operation_id: String, entry_id: String, message: String },
-    Aborted { generation: String, operation_id: String, transcript_id: String, entry_id: String, provider_group_exited: bool, partial: String, workspace: String },
+    InitialProviderFailure { generation: String, transcript_id: String, operation_id: String, entry_id: String, message: String, local_cleanup_verified: Option<bool> },
+    Aborted { generation: String, operation_id: String, transcript_id: String, entry_id: String, provider_group_exited: bool, local_cleanup_verified: Option<bool>, partial: String, workspace: String },
+    CleanupUnknown,
     StopUnknown { generation: String },
 }
 impl From<String> for RunExecutionError {
@@ -1382,6 +1383,8 @@ async fn attach_chat_project(
     let directory = registry
         .directory(&id)
         .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+    let _admission = registry.lock_admission(&id)
+        .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
     let writer = fs::File::options()
         .read(true)
         .write(true)
@@ -1979,14 +1982,10 @@ async fn project_run_conversation(
         "recoveryCompleted": recovery_completed,
         "activeRecoveryRunId": chat.pending_attempt.as_ref().and_then(|attempt|
             chat.messages.get(attempt.message_index)).and_then(|message| message.recovery_of_run.as_deref()),
-        "initialRetryEligible": run.status == "Blocked" && run.stop_intent.is_none()
-            && run.references.is_empty()
-            && run.initial_terminal.as_ref().is_some_and(|receipt|
-                matches!(&receipt.kind, tiller_core::InitialRunTerminalKind::NotStarted)
-                    && run.initial_generation.as_deref() == Some(receipt.generation.as_str())
-                    && receipt.original_goal == run.goal)
+        "initialRetryEligible": initial_retry_reason(run).is_some()
             && !run.initial_retry_claim.as_ref().is_some_and(|claim|
                 chat.messages.iter().any(|message| message.request_id.as_ref() == Some(claim))),
+        "initialRetryReason": initial_retry_reason(run),
         "runId": run.id, "chatId": run.chat_id, "status": run.status, "reviewPending": run.review_pending,
         "permission": run.permission.map(|permission| if run.status == "Queued" || run_queue::working(&run.status) { chat.mode } else { permission }),
         "review": review, "patch": run.patch, "model": chat.model, "runModel": run.model, "runMode": run.mode, "baseBranch": run.base_branch, "baseRevision": run.base_revision, "fallbackFrom": run.fallback_from, "messages": messages, "nativeSession": native_session,
@@ -2254,6 +2253,8 @@ async fn message_action(
         MessageAction::Branch => {
             let registry = app.engine.native_registry();
             if let Ok(native) = registry.get(&id) {
+                let _admission = registry.lock_admission(&id)
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
                 let selected = message.native_entry.as_ref().ok_or_else(|| {
                     error(
                         StatusCode::CONFLICT,
@@ -2755,7 +2756,26 @@ async fn send(
     deliver_message(app, id, input, false).await
 }
 
-/// Retry only an initial run for which Pi was definitively never spawned.
+fn initial_retry_reason(run: &Run) -> Option<&'static str> {
+    if run.status != "Blocked" || run.cleanup_unknown || run.supervised_inflight || !run.references.is_empty() { return None; }
+    if let Some(receipt) = run.initial_terminal.as_ref().filter(|receipt|
+        run.initial_generation.as_deref() == Some(receipt.generation.as_str()) && receipt.original_goal == run.goal)
+        && run.stop_intent.is_none() && run.initial_retry_stop.is_none() {
+        return match &receipt.kind {
+            tiller_core::InitialRunTerminalKind::NotStarted => Some("not_started"),
+            tiller_core::InitialRunTerminalKind::ProviderFailure if receipt.local_cleanup_verified => Some("failed"),
+            _ => None,
+        };
+    }
+    let intent = run.stop_intent.as_ref().or(run.initial_retry_stop.as_ref())?;
+    if run.initial_generation.as_deref() != Some(intent.generation.as_str()) || run.initial_prompt_digest.is_none() { return None; }
+    run.stop_receipts.iter().any(|receipt| receipt.generation == intent.generation
+        && receipt.operation_id == intent.operation_id && receipt.transcript_id == intent.transcript_id
+        && receipt.local_cleanup_verified && receipt.original_goal.as_deref() == Some(run.goal.as_str())
+        && receipt.prompt_digest == run.initial_prompt_digest).then_some("interrupted")
+}
+
+/// Claim one explicit replay of an initial run with matching terminal evidence.
 async fn retry_initial_run(
     State(app): State<Arc<App>>,
     Path((project, run_id)): Path<(String, String)>,
@@ -2769,14 +2789,10 @@ async fn retry_initial_run(
         let index = data.runs.iter().position(|run| run.id == run_id && run.project_id.as_deref() == Some(project.as_str()))
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
         let run = data.runs[index].clone();
-        let receipt = run.initial_terminal.as_ref().filter(|receipt|
-            matches!(&receipt.kind, tiller_core::InitialRunTerminalKind::NotStarted)
-                && run.initial_generation.as_deref() == Some(receipt.generation.as_str())
-                && receipt.original_goal == run.goal && run.status == "Blocked" && run.stop_intent.is_none()
-                && run.references.is_empty())
-            .ok_or_else(|| error(StatusCode::CONFLICT, "This run does not have a confirmed unstarted initial request."))?;
+        let reason = initial_retry_reason(&run)
+            .ok_or_else(|| error(StatusCode::CONFLICT, "This run does not have a confirmed outcome that can be retried."))?;
         if jobs.contains_key(&run_id) || data.runs.iter().any(|other| other.chat_id == run.chat_id
-            && (other.stop_intent.is_some() || (other.id != run_id && active(&other.status)))) {
+            && other.id != run_id && (other.stop_intent.is_some() || active(&other.status))) {
             return Err(error(StatusCode::CONFLICT, "This chat has other work that must finish before retrying."));
         }
         let chat = data.chats.iter().find(|chat| chat.id == run.chat_id && !chat.archived)
@@ -2792,7 +2808,11 @@ async fn retry_initial_run(
             return Err(error(StatusCode::CONFLICT, "Choose this run's model in its chat before retrying."));
         }
         let registry = app.engine.native_registry();
-        for session in [&receipt.transcript_id, chat.reply_session.as_ref().unwrap_or(&chat.id)] {
+        let original_transcript = (if reason == "interrupted" {
+            run.stop_intent.as_ref().or(run.initial_retry_stop.as_ref()).map(|intent| &intent.transcript_id)
+        } else { run.initial_terminal.as_ref().map(|receipt| &receipt.transcript_id) })
+            .ok_or_else(|| error(StatusCode::CONFLICT, "The saved transcript identity is unavailable."))?;
+        for session in [original_transcript, chat.reply_session.as_ref().unwrap_or(&chat.id)] {
             let session_dir = registry.directory(session)
                 .map_err(|_| error(StatusCode::CONFLICT, "Could not check the saved Pi session."))?;
             match session_dir.try_exists() {
@@ -2805,8 +2825,14 @@ async fn retry_initial_run(
         let request_id = run.initial_retry_claim.clone().unwrap_or_else(|| Uuid::new_v4().simple().to_string());
         if run.initial_retry_claim.is_none() {
             data.runs[index].initial_retry_claim = Some(request_id.clone());
+            if reason == "interrupted" {
+                let saved = &mut data.runs[index];
+                if let Some(intent) = saved.stop_intent.take() {
+                    saved.initial_retry_stop = Some(intent);
+                }
+            }
             if let Err(problem) = save(&app, &mut data) {
-                data.runs[index].initial_retry_claim = None;
+                data.runs[index] = run.clone();
                 return Err(problem);
             }
         }
@@ -2815,7 +2841,7 @@ async fn retry_initial_run(
             return Err(error(StatusCode::CONFLICT, format!("Could not confirm retry storage ({:?}); no reply was sent.", problem.kind())));
         }
         (run.chat_id, Input {
-            text: receipt.original_goal.clone(), chat_model: run.model.clone(), run_model: run.model,
+            text: run.goal.clone(), chat_model: run.model.clone(), run_model: run.model,
             auto: false, manual: false, mode: Some(run.mode), review_model: None,
             references: run.references, request_id: Some(request_id), resume_live_input: false,
             delivery: None, context_version: None, recovery_run_id: Some(run_id),
@@ -2903,6 +2929,9 @@ async fn deliver_message_inner(
     if data.runs.iter().any(|run| run.chat_id == id && run.stop_intent.is_some()) {
         return Err(error(StatusCode::CONFLICT, "The previous Stop outcome is unknown. Inspect the saved session before continuing this task."));
     }
+    if data.runs.iter().any(|run| run.chat_id == id && run.cleanup_unknown) {
+        return Err(error(StatusCode::CONFLICT, "The previous attempt's local cleanup is unknown. Inspect its saved session before continuing."));
+    }
     if [&input.chat_model, &input.run_model]
         .iter()
         .any(|provider| !runs_on(&data.chats[chat], provider))
@@ -2937,12 +2966,9 @@ async fn deliver_message_inner(
     }
     if force_chat {
         let valid = input.recovery_run_id.as_ref().is_some_and(|run_id| data.runs.iter().any(|run|
-            &run.id == run_id && run.chat_id == id && run.status == "Blocked" && run.stop_intent.is_none()
+            &run.id == run_id && run.chat_id == id && run.stop_intent.is_none()
                 && run.initial_retry_claim == input.request_id
-                && run.initial_terminal.as_ref().is_some_and(|receipt|
-                    matches!(&receipt.kind, tiller_core::InitialRunTerminalKind::NotStarted)
-                        && run.initial_generation.as_deref() == Some(receipt.generation.as_str())
-                        && receipt.original_goal == input.text)));
+                && initial_retry_reason(run).is_some() && run.goal == input.text));
         if !valid || data.runs.iter().any(|run| run.chat_id == id && active(&run.status)) {
             return Err(error(StatusCode::CONFLICT, "This run or chat changed. No retry was sent."));
         }
@@ -4796,7 +4822,7 @@ async fn finish_job(
     let mut jobs = app.jobs.lock().await;
     if !jobs.get(id).is_some_and(|job| job.generation == generation) { return; }
     let mut confirmed_abort = match &result {
-        Ok(Err(RunExecutionError::Aborted { generation: owner, operation_id, transcript_id, entry_id, provider_group_exited, partial, workspace })) if owner == generation => Some((operation_id.clone(), transcript_id.clone(), entry_id.clone(), *provider_group_exited, partial.clone(), workspace.clone())),
+        Ok(Err(RunExecutionError::Aborted { generation: owner, operation_id, transcript_id, entry_id, provider_group_exited, local_cleanup_verified, partial, workspace })) if owner == generation => Some((operation_id.clone(), transcript_id.clone(), entry_id.clone(), *provider_group_exited, partial.clone(), workspace.clone(), *local_cleanup_verified)),
         _ => None,
     };
     let initial_not_started = match &result {
@@ -4805,8 +4831,8 @@ async fn finish_job(
         _ => None,
     };
     let initial_failure = match &result {
-        Ok(Err(RunExecutionError::InitialProviderFailure { generation: owner, transcript_id, operation_id, entry_id, .. }))
-            if owner == generation => Some((transcript_id.clone(), operation_id.clone(), entry_id.clone())),
+        Ok(Err(RunExecutionError::InitialProviderFailure { generation: owner, transcript_id, operation_id, entry_id, local_cleanup_verified, .. }))
+            if owner == generation => Some((transcript_id.clone(), operation_id.clone(), entry_id.clone(), *local_cleanup_verified)),
         _ => None,
     };
     let mut unknown_stop = confirmed_abort.is_none()
@@ -4815,7 +4841,7 @@ async fn finish_job(
         jobs.get_mut(id).unwrap().pending_terminal = true;
     }
     let mut data = app.data.lock().await;
-    if confirmed_abort.as_ref().is_some_and(|(operation, transcript, _, _, _, _)| !data.runs.iter().any(|run| run.id == id && run.stop_intent.as_ref().is_some_and(|intent| intent.generation == generation && intent.operation_id == *operation && intent.transcript_id == *transcript))) {
+    if confirmed_abort.as_ref().is_some_and(|(operation, transcript, _, _, _, _, _)| !data.runs.iter().any(|run| run.id == id && run.stop_intent.as_ref().is_some_and(|intent| intent.generation == generation && intent.operation_id == *operation && intent.transcript_id == *transcript))) {
         confirmed_abort = None;
         unknown_stop = true;
         jobs.get_mut(id).unwrap().pending_terminal = true;
@@ -4826,24 +4852,36 @@ async fn finish_job(
         && jobs.get(id).unwrap().stop_known_unsent
         && data.runs.iter().any(|run| run.id == id && run.stop_intent.is_some());
     if clear_unsent_intent { jobs.get_mut(id).unwrap().pending_terminal = true; }
-    let previous = (confirmed_abort.is_some() || unknown_stop || clear_unsent_intent || initial_not_started.is_some() || initial_failure.is_some()).then(|| data.clone());
+    let was_supervised = data.runs.iter().find(|run| run.id == id).is_some_and(|run| run.supervised_inflight);
+    let verified_cleanup = matches!(&result, Ok(Ok(_)) | Ok(Err(RunExecutionError::InitialNotStarted { .. })))
+        || confirmed_abort.as_ref().is_some_and(|receipt| receipt.6 == Some(true))
+        || initial_failure.as_ref().is_some_and(|receipt| receipt.3 == Some(true));
+    let cleanup_unknown = (was_supervised && !verified_cleanup)
+        || matches!(&result, Ok(Err(RunExecutionError::CleanupUnknown)))
+        || confirmed_abort.as_ref().is_some_and(|receipt| receipt.6 == Some(false))
+        || initial_failure.as_ref().is_some_and(|receipt| receipt.3 == Some(false));
+    let previous = (confirmed_abort.is_some() || unknown_stop || clear_unsent_intent || initial_not_started.is_some() || initial_failure.is_some() || cleanup_unknown || was_supervised).then(|| data.clone());
     if let Some(run) = data
         .runs
         .iter_mut()
         .find(|run| run.id == id && run_queue::working(&run.status))
     {
         if clear_unsent_intent { run.stop_intent = None; }
+        if cleanup_unknown { run.cleanup_unknown = true; }
+        if was_supervised && verified_cleanup { run.supervised_inflight = false; }
         if !unknown_stop && run.stop_intent.is_none() && run.initial_generation.as_deref() == Some(generation) && let Some(transcript_id) = &initial_not_started {
             run.initial_terminal = Some(tiller_core::InitialRunTerminal {
                 generation: generation.into(), transcript_id: transcript_id.clone(),
-                original_goal: run.goal.clone(), operation_id: None, entry_id: None, kind: tiller_core::InitialRunTerminalKind::NotStarted,
+                original_goal: run.goal.clone(), prompt_digest: run.initial_prompt_digest.clone(), operation_id: None, entry_id: None, kind: tiller_core::InitialRunTerminalKind::NotStarted, local_cleanup_verified: false, external_state: None,
             });
         }
-        if !unknown_stop && run.stop_intent.is_none() && run.initial_generation.as_deref() == Some(generation) && let Some((transcript_id, operation_id, entry_id)) = &initial_failure {
+        if !unknown_stop && run.stop_intent.is_none() && run.initial_generation.as_deref() == Some(generation) && let Some((transcript_id, operation_id, entry_id, local_cleanup_verified)) = &initial_failure {
             run.initial_terminal = Some(tiller_core::InitialRunTerminal {
                 generation: generation.into(), transcript_id: transcript_id.clone(), original_goal: run.goal.clone(),
+                prompt_digest: run.initial_prompt_digest.clone(),
                 operation_id: Some(operation_id.clone()), entry_id: Some(entry_id.clone()),
                 kind: tiller_core::InitialRunTerminalKind::ProviderFailure,
+                local_cleanup_verified: *local_cleanup_verified == Some(true), external_state: Some("unknown".into()),
             });
         }
         let text = match result.clone() {
@@ -4862,11 +4900,18 @@ async fn finish_job(
                 // Pi's saved aborted reply does not prove that all provider
                 // descendants have stopped. Keep the intent until that is known.
                 run.status = "Blocked".into();
-                let (operation_id, transcript_id, entry_id, provider_group_exited, _, _) = confirmed_abort.as_ref().unwrap();
-                run.stop_receipts.push(RunStopReceipt { generation: generation.into(), operation_id: operation_id.clone(), transcript_id: transcript_id.clone(), entry_id: entry_id.clone(), provider_group_exited: *provider_group_exited });
+                let (operation_id, transcript_id, entry_id, provider_group_exited, _, _, local_cleanup_verified) = confirmed_abort.as_ref().unwrap();
+                run.stop_receipts.push(RunStopReceipt { generation: generation.into(), operation_id: operation_id.clone(), transcript_id: transcript_id.clone(), entry_id: entry_id.clone(), provider_group_exited: *provider_group_exited, local_cleanup_verified: *local_cleanup_verified == Some(true), external_state: Some("unknown".into()),
+                    original_goal: (run.initial_generation.as_deref() == Some(generation)).then(|| run.goal.clone()),
+                    prompt_digest: (run.initial_generation.as_deref() == Some(generation)).then(|| run.initial_prompt_digest.clone()).flatten(),
+                });
                 run.evidence.interrupt();
                 run.checks = "Verification did not complete after Stop; inspect retained work.".into();
-                format!("Pi saved an interrupted reply, but Tiller cannot confirm that all provider processes stopped. Retry is unavailable until this is resolved. {}", confirmed_abort.as_ref().unwrap().5)
+                if *local_cleanup_verified == Some(true) {
+                    format!("Pi saved an interrupted reply and local child work has ended. External effects may still be unknown. {}", confirmed_abort.as_ref().unwrap().5)
+                } else {
+                    format!("Pi saved an interrupted reply, but Tiller cannot confirm that all provider processes stopped. Retry is unavailable until this is resolved. {}", confirmed_abort.as_ref().unwrap().5)
+                }
             }
             Ok(Err(problem)) => {
                 run.status = "Blocked".into();
@@ -4882,6 +4927,7 @@ async fn finish_job(
                     RunExecutionError::Other(message) => message,
                     RunExecutionError::InitialNotStarted { message, .. } => message,
                     RunExecutionError::InitialProviderFailure { message, .. } => message,
+                    RunExecutionError::CleanupUnknown => "Pi finished, but local cleanup is not confirmed. Inspect the saved session before continuing.".into(),
                     RunExecutionError::Aborted { .. } => "The stopped result did not match this run generation.".into(),
                     RunExecutionError::StopUnknown { .. } => "The Stop outcome did not match this run generation.".into(),
                 }
@@ -4896,7 +4942,7 @@ async fn finish_job(
         run.events.push(text.clone());
         let chat_id = run.chat_id.clone();
         if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == chat_id) {
-            if let Some((_, _, _, _, partial, _)) = confirmed_abort.filter(|(_, _, _, _, text, _)| !text.trim().is_empty()) {
+            if let Some((_, _, _, _, partial, _, _)) = confirmed_abort.filter(|(_, _, _, _, text, _, _)| !text.trim().is_empty()) {
                 add_message(chat, "Pi", partial, Some(id.to_owned()));
             }
             add_message(chat, "Tiller", text, Some(id.to_owned()));
@@ -5294,7 +5340,7 @@ async fn execute(app: &Arc<App>, id: &str, generation: &str) -> Result<String, R
     };
     let turn = turn_with_instructions(app, id, generation, &dir, &prompt, access, true).await;
     let (answer, answering_model) = match turn {
-        Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, entry_id, provider_group_exited, partial, .. }) => {
+        Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, entry_id, provider_group_exited, local_cleanup_verified, partial, .. }) => {
             let workspace = if native_workspace_edit {
                 let roots = turn_roots(app, &dir, run.project_id.as_deref()).await;
                 let after = (tokio::task::spawn_blocking(move || workspace_change::digest_roots(&roots))
@@ -5313,7 +5359,7 @@ async fn execute(app: &Arc<App>, id: &str, generation: &str) -> Result<String, R
             } else {
                 "Verification did not complete. Inspect any retained work before continuing.".into()
             };
-            return Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, entry_id, provider_group_exited, partial, workspace });
+            return Err(RunExecutionError::Aborted { generation, operation_id, transcript_id, entry_id, provider_group_exited, local_cleanup_verified, partial, workspace });
         }
         other => other?,
     };
@@ -5693,13 +5739,14 @@ fn run_turn_error(problem: TurnError, generation: &str, transcript: &str, initia
         TurnError::NotStarted { message } if initial => RunExecutionError::InitialNotStarted {
             generation: generation.into(), transcript_id: transcript.into(), message,
         },
-        TurnError::TerminalFailure { message, operation_id, entry_id, .. } if initial => RunExecutionError::InitialProviderFailure {
-            generation: generation.into(), transcript_id: transcript.into(), operation_id, entry_id, message,
+        TurnError::TerminalFailure { message, operation_id, entry_id, local_cleanup_verified, .. } if initial => RunExecutionError::InitialProviderFailure {
+            generation: generation.into(), transcript_id: transcript.into(), operation_id, entry_id, message, local_cleanup_verified,
         },
-        TurnError::Aborted { partial, operation_id, entry_id, provider_group_exited, .. } => RunExecutionError::Aborted {
-            generation: generation.into(), operation_id, transcript_id: transcript.into(), entry_id, provider_group_exited, partial, workspace: String::new(),
+        TurnError::Aborted { partial, operation_id, entry_id, provider_group_exited, local_cleanup_verified, .. } => RunExecutionError::Aborted {
+            generation: generation.into(), operation_id, transcript_id: transcript.into(), entry_id, provider_group_exited, local_cleanup_verified, partial, workspace: String::new(),
         },
         TurnError::StopUnknown { .. } => RunExecutionError::StopUnknown { generation: generation.into() },
+        TurnError::CleanupUnknown { .. } => RunExecutionError::CleanupUnknown,
         other => RunExecutionError::Other(other.to_string()),
     }
 }
@@ -5738,7 +5785,7 @@ async fn observed_turn(
     let (send, mut events) = mpsc::unbounded_channel();
     let generation = app.jobs.lock().await.get(id)
         .map(|job| job.generation.clone()).ok_or("Run is no longer active.")?;
-    let (project, stage, source) = {
+    let (project, stage, source, supervise_candidate) = {
         let data = app.data.lock().await;
         let run = data
             .runs
@@ -5760,10 +5807,26 @@ async fn observed_turn(
                 run.mode.clone()
             },
             run.chat_id.clone(),
+            app.private_connector_host && stop_allowed && run.permission.is_some() && run.assigned_by.is_none()
+                && data.chats.iter().any(|chat| chat.id == run.chat_id && chat.role == tiller_core::SessionRole::Independent),
         )
     };
+    let supervise = supervise_candidate && cfg!(target_os = "linux")
+        && std::env::current_exe().ok().and_then(|path| path.file_name().map(|name| name == "tiller")).unwrap_or(false)
+        && matches!(app.engine.native_registry().owner(transcript), Ok(None));
     run_inputs::record(&app.runtime, id, model, &stage, dir, prompt)
         .map_err(|_| "Could not save the prepared run input.")?;
+    if stop_allowed {
+        let digest = run_inputs::digest(prompt);
+        update_run(app, id, |run| {
+            if run.initial_generation.as_deref() == Some(generation) && run.initial_prompt_digest.is_none() {
+                run.initial_prompt_digest = Some(digest);
+            }
+        }).await?;
+        app.file.parent().ok_or_else(|| io::Error::other("No state directory"))
+            .and_then(fs::File::open).and_then(|directory| directory.sync_all())
+            .map_err(|_| "Could not confirm the prepared input was saved; no provider was started.")?;
+    }
     let operation = connectors::operation(app, project.as_deref(), id, "run").await?;
     let harness = app.engine.harness_settings();
     let workflow = if (transcript == id || app.engine.native_registry().get(transcript).is_ok())
@@ -5777,10 +5840,24 @@ async fn observed_turn(
     } else {
         None
     };
+    if supervise {
+        update_run(app, id, |run| run.supervised_inflight = true).await
+            .map_err(|message| TurnError::NotStarted { message })?;
+        app.file.parent().ok_or_else(|| io::Error::other("No state directory"))
+            .and_then(fs::File::open).and_then(|directory| directory.sync_all())
+            .map_err(|_| TurnError::NotStarted { message: "Could not confirm the supervised attempt was saved; no provider was started.".into() })?;
+    }
     if let Some(job) = app.jobs.lock().await.get_mut(id).filter(|job| job.generation == generation) {
         job.stop_allowed = stop_allowed;
     }
-    let call = app.engine.call_with_transcript_tagged(
+    let tools = workflow.as_ref().map(|operation| tiller_providers::ChatTools {
+        socket: &operation.path, run_consultation: true, review_edits: false,
+        can_start: false, can_assign: false, can_ask: true,
+        system_prompt: &harness.run_guidance, model: None,
+    });
+    let call = async {
+      if supervise {
+        app.engine.call_with_transcript_supervised(
         model,
         dir,
         id,
@@ -5789,24 +5866,21 @@ async fn observed_turn(
         access,
         connectors::session(app, operation.as_ref()),
         images,
-        workflow
-            .as_ref()
-            .map(|operation| tiller_providers::ChatTools {
-                socket: &operation.path,
-                run_consultation: true,
-                review_edits: false,
-                can_start: false,
-                can_assign: false,
-                can_ask: true,
-                system_prompt: &harness.run_guidance,
-                model: None,
-            }),
+        tools,
         &generation,
         |summary, tool| {
             let _ = send.send((summary.map(str::to_owned), tool));
         },
         |_| {},
-    );
+        ).await
+      } else {
+        app.engine.call_with_transcript_tagged(
+            model, dir, id, transcript, prompt, access, connectors::session(app, operation.as_ref()),
+            images, tools, &generation,
+            |summary, tool| { let _ = send.send((summary.map(str::to_owned), tool)); }, |_| {},
+        ).await
+      }
+    };
     let call = connectors::telling(app, &source, operation.as_ref(), call);
     let call = async {
         tokio::pin!(call);
@@ -8736,6 +8810,9 @@ async fn control(
         .position(|run| run.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
     let previous = data.runs[index].clone();
+    if previous.cleanup_unknown {
+        return Err(error(StatusCode::CONFLICT, "The earlier attempt's local cleanup is unknown. Inspect its saved session before continuing."));
+    }
     if previous.initial_retry_claim.is_some() && matches!(body.action.as_str(), "resume" | "resume_direct") {
         return Err(error(StatusCode::CONFLICT, "The initial retry has already been requested in this chat."));
     }
@@ -8810,6 +8887,7 @@ async fn control(
             let run = &mut data.runs[index];
             run.initial_terminal = None;
             run.initial_retry_claim = None;
+            run.initial_retry_stop = None;
             if body.action == "resume_direct" {
                 run.delivery = Some(DeliveryMode::Direct);
                 run.base_revision = None;
@@ -9219,6 +9297,14 @@ impl Runner {
             }
         }
         for run in &mut data.runs {
+            if run.supervised_inflight {
+                run.cleanup_unknown = true;
+                run.status = "Blocked".into();
+                run.accepting_input = false;
+                run.checks = "Local cleanup was not confirmed before restart; inspect the saved session.".into();
+                run.events.push("Tiller restarted before the supervised attempt's cleanup was saved.".into());
+                continue;
+            }
             if run.stop_intent.is_some() {
                 run.status = "Blocked".into();
                 run.accepting_input = false;
@@ -10818,7 +10904,7 @@ mod solo_native_event_tests {
         assert_eq!(runner.app.data.lock().await.runs[0].status, "Running");
         assert!(runner.app.jobs.lock().await.contains_key("run"));
         finish_job(&runner.app, "run", "new", Ok(Err(RunExecutionError::Aborted {
-            generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: true, partial: "saved partial".into(), workspace: "Verification did not complete.".into(),
+            generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: true, local_cleanup_verified: None, partial: "saved partial".into(), workspace: "Verification did not complete.".into(),
         }))).await;
         let data = runner.app.data.lock().await;
         assert_eq!(data.runs[0].status, "Blocked");
@@ -10853,7 +10939,7 @@ mod solo_native_event_tests {
             abort: active.abort_handle(), project: None, generation: "new".into(), stop_allowed: false, stop_in_flight: false, stop_response_seen: false, stop_known_unsent: false, pending_terminal: false,
         });
         finish_job(&runner.app, "run", "new", Ok(Err(RunExecutionError::Aborted {
-            generation: "old".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: false, partial: "wrong partial".into(), workspace: String::new(),
+            generation: "old".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: false, local_cleanup_verified: None, partial: "wrong partial".into(), workspace: String::new(),
         }))).await;
         let data = runner.app.data.lock().await;
         assert_eq!(data.runs[0].status, "Blocked");
@@ -10876,7 +10962,7 @@ mod solo_native_event_tests {
             abort: active.abort_handle(), project: None, generation: "gen".into(), stop_allowed: false, stop_in_flight: false, stop_response_seen: true, stop_known_unsent: true, pending_terminal: false,
         });
         finish_job(&runner.app, "run", "gen", Ok(Err(RunExecutionError::Aborted {
-            generation: "gen".into(), operation_id: "op".into(), transcript_id: "other".into(), entry_id: "entry".into(), provider_group_exited: false, partial: "wrong transcript".into(), workspace: String::new(),
+            generation: "gen".into(), operation_id: "op".into(), transcript_id: "other".into(), entry_id: "entry".into(), provider_group_exited: false, local_cleanup_verified: None, partial: "wrong transcript".into(), workspace: String::new(),
         }))).await;
         let data = runner.app.data.lock().await;
         assert_eq!(data.runs[0].status, "Blocked");
@@ -10929,7 +11015,7 @@ mod solo_native_event_tests {
         let app = Arc::clone(&runner.app);
         let saving = tokio::spawn(async move {
             finish_job(&app, "run", "new", Ok(Err(RunExecutionError::Aborted {
-                generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: true, partial: "durable partial".into(), workspace: "Verification did not complete.".into(),
+                generation: "new".into(), operation_id: "op".into(), transcript_id: "chat".into(), entry_id: "entry".into(), provider_group_exited: true, local_cleanup_verified: None, partial: "durable partial".into(), workspace: "Verification did not complete.".into(),
             }))).await;
         });
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -10982,7 +11068,7 @@ mod solo_native_event_tests {
         let app = Arc::clone(&runner.app);
         let saving = tokio::spawn(async move {
             finish_job(&app, "run", "gen", Ok(Err(RunExecutionError::Aborted {
-                generation: "gen".into(), operation_id: "op".into(), transcript_id: session.id.clone(), entry_id: "entry-a".into(), provider_group_exited: true, partial: "partial retained".into(), workspace: "Verification did not complete.".into(),
+                generation: "gen".into(), operation_id: "op".into(), transcript_id: session.id.clone(), entry_id: "entry-a".into(), provider_group_exited: true, local_cleanup_verified: None, partial: "partial retained".into(), workspace: "Verification did not complete.".into(),
             }))).await;
         });
         tokio::time::timeout(Duration::from_secs(5), async {
