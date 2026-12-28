@@ -1,6 +1,6 @@
 use super::{
     App, Chat, ChatJob, DeliveryMode, Message, ProjectReference, ResultJson, Run, Workbench,
-    active, add_message, chat_context, error, evidence_now, launch_chat, model, origin, persist,
+    active, add_message, chat_context, error, evidence_now, launch_chat, model, native_wake_active, origin, persist,
     queue_order, queued_evidence, runs_on, schedule, transcript_context, verification_settings,
 };
 use axum::{
@@ -83,6 +83,7 @@ pub(super) fn enqueue(
     let run_id = uuid::Uuid::new_v4().to_string();
     let build = options.mode == "Build";
     data.runs.push(Run {
+        initial_generation: Some(uuid::Uuid::new_v4().to_string()),
         id: run_id.clone(),
         chat_id: id,
         goal: goal.into(),
@@ -1665,8 +1666,10 @@ async fn begin_exchange(
                 })
                 .map(|r| r.id.clone())
         });
-    let busy = data.chats[to].busy || jobs.contains_key(target) || live_session.is_some();
-    if !busy && data.chats[to].retry_message.is_some() {
+    let waking = native_wake_active(app, target);
+    let unresolved_attempt = data.chats[to].pending_attempt.is_some();
+    let busy = data.chats[to].busy || jobs.contains_key(target) || live_session.is_some() || waking;
+    if !busy && (data.chats[to].retry_message.is_some() || data.chats[to].pending_attempt.is_some()) {
         return Err("That chat has an unanswered turn. Resolve its retry before asking it another question.".into());
     }
     let sender = data.chats[from].clone();
@@ -1777,7 +1780,7 @@ async fn begin_exchange(
         if !busy {
             dispatch_queued(app, &mut jobs, &mut data, target);
         }
-        if !held && let Some(session) = live_session {
+        if !held && !unresolved_attempt && let Some(session) = live_session {
             drop(data);
             drop(jobs);
             let notice = format!(
@@ -1848,6 +1851,7 @@ fn launch_exchange(
             exchange_id: id.into(),
             reply_limit,
         }),
+        None,
     );
     answer
 }
@@ -1859,13 +1863,13 @@ pub(super) fn dispatch_queued(
     target: &str,
 ) {
     let settings = app.engine.harness_settings();
-    if jobs.contains_key(target) {
+    if jobs.contains_key(target) || native_wake_active(app, target) {
         return;
     }
     let Some(to) = data
         .chats
         .iter()
-        .position(|chat| chat.id == target && !chat.busy && chat.retry_message.is_none())
+        .position(|chat| chat.id == target && !chat.busy && chat.retry_message.is_none() && chat.pending_attempt.is_none())
     else {
         return;
     };

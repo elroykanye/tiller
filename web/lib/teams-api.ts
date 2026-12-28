@@ -142,6 +142,9 @@ export interface ChatMessage { text: string; chat_model: string; run_model: stri
 /** One solo run read by its id: its own chat's messages and its own patch (GET /api/projects/{id}/runs/{run}/conversation). */
 export interface SoloConversation {
   runId: Id; chatId: Id; status: string; reviewPending: boolean; review: { verdict: string; criteria: string } | null;
+  recoveryCompleted?: boolean;
+  initialRetryEligible?: boolean;
+  activeRecoveryRunId?: string | null;
   patch: string; model: string;
   /** Paths of successful direct edits that have no proposal patch. */
   directEditPaths?: string[];

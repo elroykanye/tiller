@@ -19,6 +19,7 @@ export interface TeamsClient {
   providers?(): Promise<{ providers: ProviderRow[]; problem: string | null }>;
   /** A solo task: a project run outside any team (engine request 6), on a subscription ("GPT", "Claude") or any other Pi provider with its model id. */
   startRun?(projectId: string, task: string, model: string, permission?: Permission, modelId?: string): Promise<{ runId: string; chatId: string; permission?: Permission | null }>;
+  retryInitialRun?(projectId: string, runId: string): Promise<unknown>;
   /** A solo run's own chat messages and patch, by its run id; an unknown run is an error, never an empty read. */
   soloConversation?(projectId: string, runId: string): Promise<SoloConversation>;
   /** A follow-up to a chat, such as a solo run's own chat. */
@@ -115,6 +116,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     models: () => call('/api/settings/pi/models'),
     providers: () => call('/api/providers'),
     startRun: (p, task, model, permission, modelId) => call(`/api/projects/${e(p)}/runs`, { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
+    retryInitialRun: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/retry-initial`, {}),
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
     cancelRun: (run, guardedSoloStop) => call(`/api/runs/${e(run)}`, { action: 'cancel', ...(guardedSoloStop ? { guarded_solo_stop: true } : {}) }),

@@ -117,6 +117,8 @@ pub struct TurnPermissions {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_text_bytes: Option<usize>,
@@ -289,12 +291,56 @@ pub struct Chat {
     pub branch: Option<ChatBranch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_message: Option<usize>,
+    /// Saved before dispatch; retained when the provider outcome is uncertain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_attempt: Option<ChatPendingAttempt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempt_settlements: Vec<ChatAttemptSettlement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_attempts: Vec<ChatCompletedAttempt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_start: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub context_seed: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ChatPendingAttempt {
+    pub dispatch_id: String,
+    pub request_id: String,
+    pub message_index: usize,
+    pub transcript_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_operation_id: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ChatCompletedAttempt {
+    pub dispatch_id: String,
+    pub request_id: String,
+}
+
+/// A provider-correlated terminal receipt; absent for older or uncertain attempts.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ChatAttemptSettlement {
+    pub operation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    pub transcript_id: String,
+    pub entry_id: String,
+    pub request_id: String,
+    pub input_entry_id: String,
+    pub kind: ChatAttemptSettlementKind,
+    pub provider_group_exited: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatAttemptSettlementKind {
+    Aborted,
+    Completed,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -335,6 +381,14 @@ pub struct RunStopReceipt {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub initial_dispatched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_terminal: Option<InitialRunTerminal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_retry_claim: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<ChatMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -413,6 +467,22 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verified_files: Vec<String>,
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct InitialRunTerminal {
+    pub generation: String,
+    pub transcript_id: String,
+    pub original_goal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
+    pub kind: InitialRunTerminalKind,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InitialRunTerminalKind { NotStarted, ProviderFailure }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -543,6 +613,7 @@ pub fn add_message(
     run_id: Option<String>,
 ) {
     chat.messages.push(Message {
+        attempt_id: None,
         native_entry: None,
         native_text_bytes: None,
         recovery_of_run: None,

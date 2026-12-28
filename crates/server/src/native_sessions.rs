@@ -593,7 +593,7 @@ pub(super) fn bind_turn(chat: &mut Chat, entries: &[Value], request_index: usize
     let Some(reply) = chat.messages.last_mut() else {
         return;
     };
-    if matches!(reply.speaker.as_str(), "You" | "Tiller") {
+    if reply.native_entry.is_some() || matches!(reply.speaker.as_str(), "You" | "Tiller") {
         return;
     }
     if let Some(entry) = native
@@ -607,9 +607,39 @@ pub(super) fn bind_turn(chat: &mut Chat, entries: &[Value], request_index: usize
         reply.native_entry = entry["id"].as_str().map(str::to_owned);
     }
 }
+/// Resolve an exact provider terminal through tool entries to one tagged input.
+pub(super) fn tagged_input_for_terminal(
+    entries: &[Value], pending: &tiller_core::ChatPendingAttempt, terminal_id: &str, stop_reason: &str,
+) -> Option<String> {
+    let mut lookup = HashMap::new();
+    for entry in entries {
+        if let Some(id) = entry["id"].as_str() && lookup.insert(id, entry).is_some() { return None; }
+    }
+    let terminal = lookup.get(terminal_id)?;
+    if terminal["message"]["role"] != "assistant" || terminal["message"]["stopReason"] != stop_reason { return None; }
+    let inputs: Vec<_> = entries.iter().filter(|entry| entry["message"]["role"] == "user"
+        && entry["message"]["tillerRequestId"] == pending.request_id
+        && entry["message"]["tillerAttemptId"] == pending.dispatch_id).collect();
+    let [input] = inputs.as_slice() else { return None };
+    let input_id = input["id"].as_str()?;
+    let mut parent = terminal["parentId"].as_str();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = parent {
+        if id == input_id { return Some(input_id.to_owned()); }
+        if !seen.insert(id) { return None; }
+        let previous = lookup.get(id)?;
+        if previous["message"]["role"] == "user" { return None; }
+        parent = previous["parentId"].as_str();
+    }
+    None
+}
+
 pub(super) fn hydrate(registry: &Registry, data: &mut Workbench) -> io::Result<()> {
     for chat in &mut data.chats {
-        if !chat.messages.iter().any(|m| m.native_entry.is_some()) {
+        let has_native = chat.messages.iter().any(|m| m.native_entry.is_some());
+        let pending_native = chat.pending_attempt.as_ref().is_some_and(|attempt|
+            attempt.transcript_id == chat.id && registry.get(&chat.id).is_ok());
+        if !has_native && !pending_native {
             continue;
         }
         let entries = registry.entries(&chat.id)?;
@@ -627,6 +657,60 @@ pub(super) fn hydrate(registry: &Registry, data: &mut Workbench) -> io::Result<(
                     Some(max) => text.get(..max).unwrap_or(&text).into(),
                     None => text,
                 };
+            }
+        }
+        // Recover visible text only when the saved request and attempt identify
+        // one user entry and one non-empty assistant entry on its current branch.
+        // This does not establish provider settlement or authorize Retry.
+        if let Some(pending) = &chat.pending_attempt
+            && pending.transcript_id == chat.id
+            && chat.messages.get(pending.message_index).is_some_and(|message|
+                message.speaker == "You" && message.request_id.as_deref() == Some(pending.request_id.as_str()))
+        {
+            let inputs: Vec<_> = entries.iter().filter(|entry| entry["message"]["role"] == "user"
+                && entry["message"]["tillerRequestId"] == pending.request_id
+                && entry["message"]["tillerAttemptId"] == pending.dispatch_id).collect();
+            if let [input] = inputs.as_slice() && let Some(input_id) = input["id"].as_str() {
+                let mut branch = std::collections::HashSet::new();
+                let mut cursor = entries.iter().rev().find_map(|entry| entry["id"].as_str());
+                while let Some(id) = cursor {
+                    if !branch.insert(id) { break; }
+                    cursor = lookup.get(id).and_then(|entry| entry["parentId"].as_str());
+                }
+                let replies: Vec<_> = entries.iter().filter(|entry| {
+                    let Some(id) = entry["id"].as_str() else { return false };
+                    if !branch.contains(id) || entry["message"]["role"] != "assistant" || entry_text(entry).is_empty() { return false; }
+                    let mut parent = entry["parentId"].as_str();
+                    let mut visited = std::collections::HashSet::new();
+                    while let Some(id) = parent {
+                        if !visited.insert(id) { return false; }
+                        if id == input_id { return true; }
+                        let Some(ancestor) = lookup.get(id) else { return false };
+                        if ancestor["message"]["role"] == "user" { return false; }
+                        parent = ancestor["parentId"].as_str();
+                    }
+                    false
+                }).collect();
+                if let [reply] = replies.as_slice() && let Some(entry_id) = reply["id"].as_str()
+                    && !chat.messages.iter().any(|message| message.native_entry.as_deref() == Some(entry_id))
+                {
+                    let text = entry_text(reply);
+                    let prior: Vec<_> = chat.messages.iter().enumerate().filter(|(_, message)|
+                        message.attempt_id.as_deref() == Some(pending.dispatch_id.as_str())).map(|(i, _)| i).collect();
+                    if let [index] = prior.as_slice() {
+                        if chat.messages[*index].text == text {
+                            chat.messages[*index].native_entry = Some(entry_id.to_owned());
+                        }
+                    } else if prior.is_empty() {
+                        let attempt_id = pending.dispatch_id.clone();
+                        let speaker = chat.model.clone();
+                        add_message(chat, &speaker, text, None);
+                        if let Some(message) = chat.messages.last_mut() {
+                            message.native_entry = Some(entry_id.to_owned());
+                            message.attempt_id = Some(attempt_id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -666,24 +750,95 @@ pub(super) async fn wake_visible(app: &Arc<App>, id: &str) {
 }
 
 /// Explicit cross-session work can wake an unattended lane in its own project.
+pub(super) enum WakeSignal { Wake(String), Schedule }
+
+struct WakeReservation {
+    app: Arc<App>,
+    id: String,
+    armed: bool,
+    child_may_live: bool,
+}
+
+impl WakeReservation {
+    fn release(&mut self) {
+        if !self.armed || self.child_may_live { return; }
+        let dirty = self.app.native_wakes.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id).unwrap_or(false);
+        self.armed = false;
+        if dirty {
+            request_wake(&self.app, &self.id);
+        }
+        if self.app.native_wake_tx.send(WakeSignal::Schedule).is_err() {
+            eprintln!("Could not schedule queued runs after native wake.");
+        }
+    }
+}
+
+impl Drop for WakeReservation {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+pub(super) fn request_wake(app: &App, id: &str) {
+    if app.native_wake_tx.send(WakeSignal::Wake(id.to_owned())).is_err() {
+        eprintln!("Native mail wake scheduler is unavailable; mail remains on disk.");
+    }
+}
+
+pub(super) fn start_wake_scheduler(app: &Arc<App>) {
+    let Some(mut rx) = app.native_wake_rx.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let app = Arc::downgrade(app);
+    tokio::spawn(async move {
+        while let Some(signal) = rx.recv().await {
+            let Some(app) = app.upgrade() else { break };
+            match signal {
+                WakeSignal::Wake(id) => wake_addressed(&app, &id).await,
+                WakeSignal::Schedule => super::schedule(app).await,
+            }
+        }
+    });
+}
+
 pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
+    {
+        // All server-owned chat starts hold chat_jobs while checking or
+        // reserving this set, closing the prepare-to-spawn race.
+        let jobs = app.chat_jobs.lock().await;
+        let data = app.data.lock().await;
+        if jobs.contains_key(id) || data.runs.iter().any(|run| run.chat_id == id && super::run_queue::working(&run.status))
+            || !data.chats.iter().any(|chat| chat.id == id && !chat.archived && !chat.busy && chat.pending_attempt.is_none()) {
+            return;
+        }
+        let mut wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dirty) = wakes.get_mut(id) {
+            *dirty = true;
+            return;
+        }
+        wakes.insert(id.into(), false);
+    }
+    let reservation = WakeReservation { app: Arc::clone(app), id: id.to_owned(), armed: true, child_may_live: false };
     let Some(prepared) = addressed_command(app, id).await else {
         return;
     };
-    if !app.native_wakes.lock().await.insert(id.into()) {
-        return;
-    }
     let app = app.clone();
     let id = id.to_owned();
     tokio::spawn(async move {
+        let mut reservation = reservation;
         let mut next = Some(prepared);
+        let mut drained = false;
         while let Some((mut command, addressed, mail, _connectors)) = next {
             app.native_wake_processes.lock().await.insert(id.clone());
             let clean_exit = if let Ok(mut child) = command.spawn() {
+                reservation.child_may_live = true;
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
                 let pid = child.id();
                 let status = child.wait().await;
+                if status.is_err() {
+                    // No confirmed exit: retain the reservation if this task ends.
+                    return;
+                }
+                reservation.child_may_live = false;
                 app.native_wake_processes.lock().await.remove(&id);
                 if status.as_ref().is_ok_and(|s| !s.success())
                     && let Some(code) = status.as_ref().ok().and_then(|s| s.code())
@@ -718,18 +873,28 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 );
                 false
             };
-            let mut wakes = app.native_wakes.lock().await;
             // A notify during shutdown shares this reservation. Recheck under the
             // same lock that new notifications use to claim a writer.
-            let pending = pending_addressed(&mail);
-            if !clean_exit || pending.is_empty() || pending == addressed {
-                wakes.remove(&id);
-                return;
+            let finished = {
+                let _wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
+                let pending = pending_addressed(&mail);
+                let finished = !clean_exit || pending.is_empty() || pending == addressed;
+                if finished {
+                    drained = clean_exit && pending.is_empty();
+                }
+                finished
+            };
+            if finished {
+                break;
             }
-            drop(wakes);
             next = addressed_command(&app, &id).await;
         }
-        app.native_wakes.lock().await.remove(&id);
+        drop(reservation);
+        if drained {
+            let mut jobs = app.chat_jobs.lock().await;
+            let mut data = app.data.lock().await;
+            super::chat_workflow::dispatch_queued(&app, &mut jobs, &mut data, &id);
+        }
     });
 }
 

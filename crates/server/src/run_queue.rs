@@ -41,12 +41,23 @@ pub fn dispatchable<'a>(
     data: &Workbench,
     running: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
 ) -> Vec<String> {
+    dispatchable_if(data, running, |_| true)
+}
+
+pub fn dispatchable_if<'a>(
+    data: &Workbench,
+    running: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    eligible: impl Fn(&tiller_core::Run) -> bool,
+) -> Vec<String> {
     let mut occupied = HashMap::new();
     let mut active = HashSet::new();
     for (id, project) in running {
         active.insert(id);
         *occupied.entry(project).or_insert(0usize) += 1;
     }
+    let mut occupied_chats: HashSet<&str> = data.runs.iter()
+        .filter(|run| working(&run.status) || active.contains(run.id.as_str()))
+        .map(|run| run.chat_id.as_str()).collect();
     let available = MAX_WORKERS.saturating_sub(active.len());
     if available == 0 {
         return Vec::new();
@@ -60,11 +71,14 @@ pub fn dispatchable<'a>(
     let mut queued: Vec<_> = data
         .runs
         .iter()
-        .filter(|run| run.status == "Queued" && !active.contains(run.id.as_str()))
+        .filter(|run| run.status == "Queued" && !active.contains(run.id.as_str())
+            && eligible(run)
+            && !data.chats.iter().any(|chat| chat.id == run.chat_id && (chat.busy || chat.pending_attempt.is_some())))
         .collect();
     queued.sort_by_key(|run| run.queue_order.unwrap_or(u64::MAX));
     let mut result = Vec::new();
     for run in queued {
+        if occupied_chats.contains(run.chat_id.as_str()) { continue; }
         let project = run.project_id.as_deref();
         let limit = match project {
             None => 1,
@@ -78,6 +92,7 @@ pub fn dispatchable<'a>(
         let count = occupied.entry(project).or_default();
         if *count < limit {
             result.push(run.id.clone());
+            occupied_chats.insert(run.chat_id.as_str());
             *count += 1;
             if result.len() == available {
                 break;

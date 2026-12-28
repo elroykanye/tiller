@@ -164,6 +164,8 @@ pub struct McpSession<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TurnError {
+    NotStarted { message: String },
+    TerminalFailure { message: String, operation_id: String, entry_id: String, metered_tokens: Option<u64> },
     StopUnknown { metered_tokens: Option<u64> },
     Aborted {
         metered_tokens: Option<u64>,
@@ -185,6 +187,8 @@ pub enum TurnError {
 impl std::fmt::Display for TurnError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NotStarted { message } => out.write_str(message),
+            Self::TerminalFailure { message, .. } => out.write_str(message),
             Self::StopUnknown { .. } => out.write_str("Pi did not establish the Stop outcome. Inspect the saved session before continuing."),
             Self::Aborted { .. } => out.write_str("Pi reported that the reply was aborted."),
             Self::Limit { .. } => {
@@ -215,6 +219,8 @@ impl From<String> for TurnError {
 impl TurnError {
     pub fn metered_tokens(&self) -> Option<u64> {
         match self {
+            Self::NotStarted { .. } => None,
+            Self::TerminalFailure { metered_tokens, .. } => *metered_tokens,
             Self::StopUnknown { metered_tokens } => *metered_tokens,
             Self::Aborted { metered_tokens, .. }
             | Self::Limit { metered_tokens, .. }
@@ -232,10 +238,17 @@ pub struct ImageAttachment {
 
 pub struct Response {
     pub text: String,
+    /// Present only for a provider-owned, persisted and settled Pi operation.
+    pub terminal: Option<ProviderTerminal>,
     pub events: Vec<String>,
     pub context: Option<ContextUsage>,
     pub metered_tokens: Option<u64>,
     pub assembly: Vec<PiRequest>,
+}
+
+pub struct ProviderTerminal {
+    pub operation_id: String,
+    pub entry_id: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1959,6 +1972,9 @@ impl Engine {
         let managed = self.managed_directory(transcript, dir)?;
         let use_rpc = self.has_native_runtime()
             && !matches!(access, ToolAccess::Fixture | ToolAccess::Routing);
+        if prompt.starts_with("\0tiller:turn:") && (!use_rpc || managed.is_none()) {
+            return Err("Could not verify the managed Pi runtime for this tracked instruction.".into());
+        }
         let keep_worker = use_rpc && mcp.is_none() && images.is_empty();
         let activity_root = dir.canonicalize().ok();
         let runtime_options = self.runtime_options();
@@ -2365,7 +2381,7 @@ impl Engine {
                 }
                 let mut child = command
                     .spawn()
-                    .map_err(|e| format!("Provider process could not start ({:?}).", e.kind()))?;
+                    .map_err(|e| TurnError::NotStarted { message: format!("Provider process could not start ({:?}).", e.kind()) })?;
                 let stdout =
                     BufReader::new(child.stdout.take().ok_or("Could not read Pi output.")?).lines();
                 let stderr = BufReader::new(
@@ -2541,13 +2557,40 @@ impl Engine {
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
                         if let Some(registration) = _live_registration.as_ref() {
                             match value["type"].as_str() {
-                                Some("operation_started") => registration.operation_event(&value, &prompt_id),
+                                Some("operation_started") => {
+                                    result.success_entry = None;
+                                    result.failure_entry = None;
+                                    registration.operation_event(&value, &prompt_id);
+                                }
+                                Some("operation_message_persisted") => {
+                                    result.success_entry = None;
+                                    result.failure_entry = None;
+                                    if let (Some(operation), Some(entry)) = (value["operationId"].as_str(), value["entryId"].as_str())
+                                        && !entry.is_empty() && registration.owns_current_operation(operation) {
+                                        if value["stopReason"] == "stop" {
+                                            result.success_entry = Some((operation.to_owned(), entry.to_owned()));
+                                        } else if value["stopReason"] == "error" {
+                                            result.failure_entry = Some((operation.to_owned(), entry.to_owned()));
+                                        }
+                                    }
+                                }
                                 Some("operation_stop_requested") => {
                                     if let Some(id) = value["operationId"].as_str().filter(|id| registration.owns_operation(id)) {
                                         result.owned_stop_id = Some(id.to_owned());
                                     }
                                 }
-                                Some("operation_queued" | "operation_scope_unavailable" | "operation_failed" | "agent_settled") => registration.clear_operation(),
+                                Some("operation_queued" | "operation_scope_unavailable" | "operation_failed") => {
+                                    result.success_entry = None;
+                                    result.failure_entry = None;
+                                    registration.clear_operation();
+                                }
+                                Some("agent_settled") => {
+                                    if value["aborted"] == true || !value["operationId"].as_str().is_some_and(|op| registration.owns_current_operation(op)) {
+                                        result.success_entry = None;
+                                        result.failure_entry = None;
+                                    }
+                                    registration.clear_operation();
+                                }
                                 _ => {}
                             }
                         }
@@ -2983,7 +3026,7 @@ impl Engine {
                 }
             }
             let (mut turn, success, stdout) = turn?;
-            if turn.owned_stop_id.is_some() {
+            if turn.owned_stop_id.is_some() || turn.success_entry.is_some() || turn.failure_entry.is_some() {
                 let entries = if managed.is_some() {
                     self.native_registry().entries(transcript).ok()
                 } else {
@@ -2991,6 +3034,8 @@ impl Engine {
                 };
                 if let Some(entries) = entries {
                     turn.verify_owned_abort(&entries);
+                    turn.verify_owned_success(&entries);
+                    turn.verify_owned_failure(&entries);
                 }
             }
             turn.cache_warm_usage = warming_usage;
@@ -3228,6 +3273,10 @@ struct PiEvents {
     verified_abort_partial: Option<String>,
     verified_abort_provider_group_exited: bool,
     settled_operation_id: Option<String>,
+    success_entry: Option<(String, String)>,
+    verified_success: bool,
+    failure_entry: Option<(String, String)>,
+    verified_failure: bool,
     network_failure: bool,
     key_refusal: Option<&'static str>,
     claude_safety_rejection: bool,
@@ -3362,6 +3411,26 @@ impl PiEvents {
         }));
     }
 
+    fn verify_owned_success(&mut self, entries: &[Value]) {
+        let Some((operation, entry_id)) = self.success_entry.as_ref() else { return };
+        if !self.settled || self.settlement_aborted || self.settled_operation_id.as_ref() != Some(operation) { return; }
+        let mut matching = entries.iter().filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some(entry) = matching.next() else { return };
+        let saved_text = entry["message"]["content"].as_array().map(|items| items.iter()
+            .filter_map(|item| item["text"].as_str()).collect::<Vec<_>>().join("\n"));
+        self.verified_success = matching.next().is_none() && entry["message"]["role"] == "assistant"
+            && entry["message"]["stopReason"] == "stop" && saved_text == self.final_text;
+    }
+
+    fn verify_owned_failure(&mut self, entries: &[Value]) {
+        let Some((operation, entry_id)) = self.failure_entry.as_ref() else { return };
+        if !self.settled || !self.provider_failure || self.provider_aborted || self.settled_operation_id.as_ref() != Some(operation) { return; }
+        let mut matching = entries.iter().filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some(entry) = matching.next() else { return };
+        self.verified_failure = matching.next().is_none() && entry["message"]["role"] == "assistant"
+            && entry["message"]["stopReason"] == "error";
+    }
+
     fn finish(
         self,
         success: bool,
@@ -3404,16 +3473,23 @@ impl PiEvents {
             });
         }
         if !success || !self.settled || self.provider_failure {
+            let message = if self.network_failure {
+                "Tiller could not reach the provider. Check your network connection and retry from this chat."
+            } else if let Some(refusal) = self.key_refusal {
+                refusal
+            } else if self.claude_safety_rejection {
+                "Claude stopped the reply after its safety checks flagged it. Review any edits that were already saved before continuing."
+            } else {
+                "Pi did not complete the provider turn. Check the provider's sign-in or key and the chosen model, then send again."
+            };
+            if self.verified_failure && let Some((operation_id, entry_id)) = self.failure_entry {
+                return Err(TurnError::TerminalFailure {
+                    message: message.into(),
+                    operation_id, entry_id, metered_tokens,
+                });
+            }
             return Err(TurnError::Other {
-                message: if self.network_failure {
-                    "Tiller could not reach the provider. Check your network connection and retry from this chat."
-                } else if let Some(refusal) = self.key_refusal {
-                    refusal
-                } else if self.claude_safety_rejection {
-                    "Claude stopped the reply after its safety checks flagged it. Review any edits that were already saved before continuing."
-                } else {
-                    "Pi did not complete the provider turn. Check the provider's sign-in or key and the chosen model, then send again."
-                }.into(),
+                message: message.into(),
                 metered_tokens,
             });
         }
@@ -3430,6 +3506,9 @@ impl PiEvents {
         }
         Ok(Response {
             text,
+            terminal: if self.verified_success {
+                self.success_entry.map(|(operation_id, entry_id)| ProviderTerminal { operation_id, entry_id })
+            } else { None },
             events: self.events,
             context,
             metered_tokens,

@@ -327,6 +327,21 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: steering }).tasks[0].state).toBe('blocked');
   });
 
+  it('uses the receipt for the specific run when two runs share a chat', () => {
+    const snap = snapshot(solo('a', { chatId: 'shared', status: 'Blocked' }), solo('b', { chatId: 'shared', status: 'Blocked' }));
+    const a = { ...read('a', 'recovered', 'a.txt'), chatId: 'shared', status: 'Blocked', chatBusy: false, recoveryCompleted: true };
+    const b = { ...read('b', 'failed', 'b.txt'), chatId: 'shared', status: 'Blocked', chatBusy: false, recoveryCompleted: false };
+    const tasks = workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a, b }).tasks;
+    expect(tasks[0]).toMatchObject({ state: 'idle', note: 'Solo · reply completed · original run blocked' });
+    expect(tasks[1]).toMatchObject({ state: 'blocked', note: 'Solo · Blocked' });
+    const active = workspaceFromSnapshot(snap, { project: 'p', sample: false }, {
+      a: { ...a, chatBusy: true, activeRecoveryRunId: 'a' },
+      b: { ...b, chatBusy: true, activeRecoveryRunId: 'a' },
+    }).tasks;
+    expect(active[0].state).toBe('running');
+    expect(active[1].state).toBe('blocked');
+  });
+
   it('shows each solo run only its own messages', () => {
     const conv = soloConversations(snapshot(solo('a'), solo('b')), { a: read('a', 'did a', 'a.txt'), b: read('b', 'did b', 'b.txt') });
     expect(conv.a.entries.map((e) => [e.kind, (e as { text: string }).text])).toEqual([['you', 'Do a'], ['say', 'did a']]);

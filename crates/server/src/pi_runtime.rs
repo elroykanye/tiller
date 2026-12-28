@@ -830,6 +830,9 @@ pub(super) async fn history(
         context_start: None,
         messages,
         retry_message: None,
+        pending_attempt: None,
+        attempt_settlements: Vec::new(),
+        completed_attempts: Vec::new(),
         reply_session: Some(session_id),
         context_seed: false,
     };

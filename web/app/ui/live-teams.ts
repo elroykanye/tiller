@@ -368,7 +368,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     },
     onRetry: (taskId) => post(async () => {
       const loose = looseOf(taskId); const solo = soloOf(taskId);
-      if (solo) throw new Error('No work was stopped or retried. Tiller cannot safely identify this solo turn yet.');
+      if (solo) {
+        if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
+          throw new Error('This task does not have a confirmed unstarted request to retry.');
+        await client.retryInitialRun(project, solo.id);
+        return;
+      }
       const chat = loose?.id;
       if (chat) await settled(chat);
       const model = (chat ? modelOf(chat)?.model : undefined) ?? loose?.model;

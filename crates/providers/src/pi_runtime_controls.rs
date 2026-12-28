@@ -1337,6 +1337,12 @@ impl LivePiRegistration<'_> {
             .is_some_and(|slot| slot.owned_operations.contains(operation_id))
     }
 
+    pub(super) fn owns_current_operation(&self, operation_id: &str) -> bool {
+        let live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
+        live.get(self.session).filter(|slot| slot.sender.same_channel(&self.sender))
+            .is_some_and(|slot| slot.stop_scope_valid && slot.operation_id.as_deref() == Some(operation_id))
+    }
+
     pub(super) fn abort_rejected(&self) {
         let mut live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(slot) = live.get_mut(self.session).filter(|slot| slot.sender.same_channel(&self.sender)) {

@@ -310,6 +310,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
             : wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
             : (wait.waiting || liveSteps) ? <Working model={conversation.model} live={live} seconds={wait.seconds} project={project} />
             : held && <div className="c-working" role="status" aria-label="Agent finishing"><div className="c-msg-body"><ReplyText text={held} project={project} /></div></div>}
+          {!conversation.running && conversation.initialRetryEligible && onRetry && <div className="c-working" role="status"><p>The original request did not start.</p><Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry in this chat</Button></div>}
         </div>
       </div>
       <div className="c-composer">

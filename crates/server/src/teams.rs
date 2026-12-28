@@ -374,7 +374,7 @@ pub(super) async fn snapshot(
     }
     let registry = app.engine.native_registry();
     let mut pending = Vec::new();
-    let wakes = app.native_wakes.lock().await.clone();
+    let wakes: std::collections::HashSet<_> = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
     let wake_processes = app.native_wake_processes.lock().await.clone();
     for team in board["teams"].as_array_mut().unwrap() {
         if team["planningStopped"] != true
@@ -2516,7 +2516,7 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             if !mail.with_extension("received").exists() {
                 native_sessions::wake_addressed(app, team).await;
             } else if registry.owner(team).map_err(|e| e.to_string())?.is_none()
-                && !app.native_wakes.lock().await.contains(team)
+                && !super::native_wake_active(app, team)
             {
                 record(
                     app,
@@ -4360,7 +4360,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         let received = receipt.try_exists().map_err(|e| e.to_string())?;
         let stopping = l["stopRequested"].is_string();
         if writer.is_none()
-            && !app.native_wakes.lock().await.contains(session)
+            && !super::native_wake_active(app, session)
             && (received || stopping || l["state"] == "pausing")
         {
             let entry = if received {

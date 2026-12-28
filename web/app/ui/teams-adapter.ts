@@ -50,7 +50,7 @@ const SOLO: Record<string, TaskState> = {
 // The status is the run's, which stays Completed while its chat works on a follow-up; the chat's own report wins then.
 function soloView(solo: SoloTask, project: string, read?: SoloConversation): CalmTask {
   if (read && (read.runId !== solo.id || read.chatId !== solo.chatId)) read = undefined;
-  const chatBusy = read?.chatBusy === true;
+  const chatBusy = read?.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id);
   if (chatBusy && SOLO[solo.status] !== 'running') {
     return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'running', note: 'Solo · working', project, lane: null, branch: null };
   }
@@ -59,7 +59,7 @@ function soloView(solo: SoloTask, project: string, read?: SoloConversation): Cal
   const latestUser = events ? events.length - 1 - [...events].reverse().findIndex((entry) => entry.role === 'user') : -1;
   const recoveryWasLatest = latestUser >= 0 && !!read?.recoveryEntry && events?.[latestUser]?.entry === read.recoveryEntry;
   const latestAssistant = events?.slice(latestUser + 1).reverse().find((entry) => entry.role === 'assistant');
-  if (!chatBusy && solo.status === 'Blocked' && recoveryWasLatest && latestAssistant?.stopReason === 'stop') {
+  if (!chatBusy && solo.status === 'Blocked' && (read?.recoveryCompleted || (recoveryWasLatest && latestAssistant?.stopReason === 'stop'))) {
     return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'idle', note: 'Solo · reply completed · original run blocked', project, lane: null, branch: null };
   }
   const state = SOLO[solo.status] ?? 'blocked';
@@ -82,7 +82,7 @@ export function soloConversations(snapshot: Snapshot, reads: Record<string, Solo
     // The exact model Pi reported wins over the subscription the run was started on (Manager on 7f5bbd1: "GPT" alone).
     const shown = read.modelId || read.runModel;
     const model = shown ? (read.fallbackFrom ? `${shown}, handed over from ${read.fallbackFrom}` : shown) : null;
-    out[solo.id] = { running: read.chatBusy === true || SOLO[read.status] === 'running', policy: null, contextPercent: read.contextPercent ?? null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
+    out[solo.id] = { running: (read.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id)) || SOLO[read.status] === 'running', initialRetryEligible: read.initialRetryEligible === true, policy: null, contextPercent: read.contextPercent ?? null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
   }
   return out;
 }
