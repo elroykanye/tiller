@@ -4167,8 +4167,13 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
     spec["lanes"][0]["environment"] = json!("project");
     let created=request(router,&commands,Some(json!({"requestId":"crash-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team_id = created["teamId"].as_str().unwrap();
-    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
-        tokio::time::timeout(Duration::from_secs(90), async {
+    async fn wait_team(
+        router: &Router,
+        url: &str,
+        phase: &str,
+        predicate: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let result = tokio::time::timeout(Duration::from_secs(90), async {
             loop {
                 let team = request(router, url, None).await["teams"][0].clone();
                 if predicate(&team) {
@@ -4177,10 +4182,23 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
-        .await
-        .unwrap()
+        .await;
+        match result {
+            Ok(team) => team,
+            Err(_) => {
+                let board = tokio::time::timeout(Duration::from_secs(5), request(router, url, None))
+                    .await
+                    .unwrap_or_default();
+                let team = &board["teams"][0];
+                panic!(
+                    "Lane recovery timed out at {phase}; team_state={} task_state={} claim_present={} lane_state={}",
+                    team["state"], team["tasks"][0]["state"],
+                    team["tasks"][0]["claim"].is_string(), team["lanes"][0]["state"]
+                );
+            }
+        }
     }
-    let team = wait_team(router, &url, |t| {
+    let team = wait_team(router, &url, "team created", |t| {
         t["state"] == "active" && t["manager"]["id"].is_string()
     })
     .await;
@@ -4203,7 +4221,7 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(attempt < 19);
     }
-    let planned = wait_team(router, &url, |t| {
+    let planned = wait_team(router, &url, "task and lane created", |t| {
         t["tasks"].as_array().is_some_and(|v| !v.is_empty())
             && t["lanes"][0]["session"]["id"].is_string()
     })
@@ -4220,7 +4238,7 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
     })
     .await
     .unwrap();
-    let running = wait_team(router, &url, |t| {
+    let running = wait_team(router, &url, "claim running", |t| {
         t["tasks"][0]["state"] == "running" && t["tasks"][0]["claim"].is_string()
     })
     .await;
@@ -4284,7 +4302,7 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
     let restarted = Runner::open_with_pi(&snapshot, ORIGIN.into(), Some(pi)).unwrap();
     restarted.start_queued().await;
     let routes = restarted.router();
-    let recovered = wait_team(&routes, &url, |t| {
+    let recovered = wait_team(&routes, &url, "after restart", |t| {
         t["tasks"][0]["state"] == "ready_for_review"
     })
     .await;
@@ -6617,7 +6635,7 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         let wait_for_approval = |previous: Option<String>, timeout| {
             let route = route.clone();
             async move {
-                tokio::time::timeout(timeout, async {
+                let result = tokio::time::timeout(timeout, async {
                     loop {
                         let history = request(router, &route, None).await;
                         if let Some(item) =
@@ -6635,8 +6653,22 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
                 })
-                .await
-                .expect("Lane did not request approval for the expected path")
+                .await;
+                match result {
+                    Ok(approval) => approval,
+                    Err(_) => {
+                        let history = tokio::time::timeout(Duration::from_secs(5), request(router, &route, None))
+                            .await
+                            .unwrap_or_default();
+                        let approvals = history["approvals"].as_array();
+                        panic!(
+                            "Lane approval timed out; renewed={} owner_present={} state={} approvals={} matching_path={}",
+                            previous.is_some(), history["owner"].is_object(), history["state"],
+                            approvals.map_or(0, Vec::len),
+                            approvals.is_some_and(|items| items.iter().any(|item| item["path"] == approval_path))
+                        );
+                    }
+                }
             }
         };
         let original = wait_for_approval(None, Duration::from_secs(40)).await;
