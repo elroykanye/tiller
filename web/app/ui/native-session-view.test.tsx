@@ -60,7 +60,7 @@ it('requires confirmation before continuing an unknown attempt without replay', 
   render(<NativeSessionView project="p" session="s" title="A session" onBack={() => {}} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Continue without replay' }));
   expect(screen.getByRole('dialog', { name: 'Continue without replay' })).toHaveTextContent('will not be sent again');
-  fireEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: /^Continue$/ }));
   await waitFor(() => expect(request).toHaveBeenCalledWith('chats/c/reply', { action: 'continue_without_replay', expected_dispatch_id: 'attempt-a' }));
 });
 
