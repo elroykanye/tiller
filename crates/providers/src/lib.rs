@@ -1,5 +1,5 @@
-mod harness_settings;
 pub mod attempt_supervisor;
+mod harness_settings;
 pub mod live_steps;
 pub use harness_settings::{HarnessSettings, RoutingMode};
 
@@ -165,10 +165,22 @@ pub struct McpSession<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TurnError {
-    NotStarted { message: String },
-    CleanupUnknown { metered_tokens: Option<u64> },
-    TerminalFailure { message: String, operation_id: String, entry_id: String, metered_tokens: Option<u64>, local_cleanup_verified: Option<bool> },
-    StopUnknown { metered_tokens: Option<u64> },
+    NotStarted {
+        message: String,
+    },
+    CleanupUnknown {
+        metered_tokens: Option<u64>,
+    },
+    TerminalFailure {
+        message: String,
+        operation_id: String,
+        entry_id: String,
+        metered_tokens: Option<u64>,
+        local_cleanup_verified: Option<bool>,
+    },
+    StopUnknown {
+        metered_tokens: Option<u64>,
+    },
     Aborted {
         metered_tokens: Option<u64>,
         partial: String,
@@ -1855,23 +1867,50 @@ impl Engine {
     /// Use the per-attempt supervisor for an eligible solo chat, retaining the
     /// existing tagged path for sessions whose writer cannot be handed over.
     pub async fn call_with_chat_tools_tagged_owned(
-        &self, provider: &str, dir: &Path, session: &str, prompt: &str,
-        access: ToolAccess, mcp: Option<McpSession<'_>>, images: &[ImageAttachment],
-        chat_tools: Option<ChatTools<'_>>, turn_id: &str, supervise: bool,
-        observe: impl FnMut(Option<&str>, Option<ToolEvent>), delta: impl FnMut(Option<&str>),
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        turn_id: &str,
+        supervise: bool,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
         if supervise {
-            if !cfg!(target_os = "linux") || !std::env::current_exe().ok()
-                .and_then(|path| path.file_name().map(|name| name == "tiller")).unwrap_or(false) {
+            if !cfg!(target_os = "linux")
+                || !std::env::current_exe()
+                    .ok()
+                    .and_then(|path| path.file_name().map(|name| name == "tiller"))
+                    .unwrap_or(false)
+            {
                 return Err(TurnError::NotStarted { message: "This session cannot verify local cleanup on this installation. No reply was started.".into() });
             }
-            tokio::time::timeout(Duration::from_secs(5), self.handoff_for_supervision(session)).await
-                .map_err(|_| TurnError::NotStarted { message: "This session is still completing background work. Try again when it finishes.".into() })??;
-            self.call_with_transcript_supervised(provider, dir, session, session, prompt, access,
-                mcp, images, chat_tools, turn_id, observe, delta).await
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.handoff_for_supervision(session),
+            )
+            .await
+            .map_err(|_| TurnError::NotStarted {
+                message:
+                    "This session is still completing background work. Try again when it finishes."
+                        .into(),
+            })??;
+            self.call_with_transcript_supervised(
+                provider, dir, session, session, prompt, access, mcp, images, chat_tools, turn_id,
+                observe, delta,
+            )
+            .await
         } else {
-            self.call_with_chat_tools_tagged(provider, dir, session, prompt, access,
-                mcp, images, chat_tools, turn_id, observe, delta).await
+            self.call_with_chat_tools_tagged(
+                provider, dir, session, prompt, access, mcp, images, chat_tools, turn_id, observe,
+                delta,
+            )
+            .await
         }
     }
 
@@ -1956,23 +1995,65 @@ impl Engine {
         delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
         let model = chat_tools.as_ref().and_then(|tools| tools.model);
-        self.call_on_model(provider, dir, session, transcript, prompt, access, mcp, images,
-            chat_tools, model, Some(turn_id), None, observe, delta).await
+        self.call_on_model(
+            provider,
+            dir,
+            session,
+            transcript,
+            prompt,
+            access,
+            mcp,
+            images,
+            chat_tools,
+            model,
+            Some(turn_id),
+            None,
+            observe,
+            delta,
+        )
+        .await
     }
 
     /// A solo run whose managed transcript is guarded until local cleanup.
     pub async fn call_with_transcript_supervised(
-        &self, provider: &str, dir: &Path, session: &str, transcript: &str, prompt: &str,
-        access: ToolAccess, mcp: Option<McpSession<'_>>, images: &[ImageAttachment],
-        chat_tools: Option<ChatTools<'_>>, turn_id: &str,
-        observe: impl FnMut(Option<&str>, Option<ToolEvent>), delta: impl FnMut(Option<&str>),
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        transcript: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        turn_id: &str,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
         let model = chat_tools.as_ref().and_then(|tools| tools.model);
         let started = std::sync::atomic::AtomicBool::new(false);
-        let result = self.call_on_model(provider, dir, session, transcript, prompt, access, mcp, images,
-            chat_tools, model, Some(turn_id), Some(&started), observe, delta).await;
+        let result = self
+            .call_on_model(
+                provider,
+                dir,
+                session,
+                transcript,
+                prompt,
+                access,
+                mcp,
+                images,
+                chat_tools,
+                model,
+                Some(turn_id),
+                Some(&started),
+                observe,
+                delta,
+            )
+            .await;
         if !started.load(std::sync::atomic::Ordering::Acquire) {
-            return result.map_err(|problem| TurnError::NotStarted { message: problem.to_string() });
+            return result.map_err(|problem| TurnError::NotStarted {
+                message: problem.to_string(),
+            });
         }
         result
     }
@@ -2021,30 +2102,45 @@ impl Engine {
         let use_rpc = self.has_native_runtime()
             && !matches!(access, ToolAccess::Fixture | ToolAccess::Routing);
         if prompt.starts_with("\0tiller:turn:") && (!use_rpc || managed.is_none()) {
-            return Err("Could not verify the managed Pi runtime for this tracked instruction.".into());
+            return Err(
+                "Could not verify the managed Pi runtime for this tracked instruction.".into(),
+            );
         }
         #[cfg(target_os = "linux")]
-        let supervised_attempt = turn_id.filter(|id| supervised_start.is_some() && uuid::Uuid::parse_str(id).is_ok()).filter(|_| {
-            use_rpc && managed.is_some() && std::env::current_exe().ok()
-                .and_then(|path| path.file_name().map(|name| name == "tiller")).unwrap_or(false)
-                && matches!(self.native_registry().owner(transcript), Ok(None))
-        });
+        let supervised_attempt = turn_id
+            .filter(|id| supervised_start.is_some() && uuid::Uuid::parse_str(id).is_ok())
+            .filter(|_| {
+                use_rpc
+                    && managed.is_some()
+                    && std::env::current_exe()
+                        .ok()
+                        .and_then(|path| path.file_name().map(|name| name == "tiller"))
+                        .unwrap_or(false)
+                    && matches!(self.native_registry().owner(transcript), Ok(None))
+            });
         #[cfg(not(target_os = "linux"))]
         let supervised_attempt: Option<&str> = None;
         if supervised_start.is_some() && supervised_attempt.is_none() {
-            return Err(TurnError::CleanupUnknown { metered_tokens: None });
+            return Err(TurnError::CleanupUnknown {
+                metered_tokens: None,
+            });
         }
-        let keep_worker = supervised_attempt.is_none() && use_rpc && mcp.is_none() && images.is_empty();
+        let keep_worker =
+            supervised_attempt.is_none() && use_rpc && mcp.is_none() && images.is_empty();
         let activity_root = dir.canonicalize().ok();
         let runtime_options = self.runtime_options();
         let idle_warming = inventory
             && keep_worker
             && runtime_options.cache_warming == Some(pi_runtime_controls::CacheWarming::Idle);
-        let mut command = self.prepare_runtime_for_attempt(inventory || keep_worker, &runtime_options,
-            supervised_attempt.zip(managed.as_deref()))?;
+        let mut command = self.prepare_runtime_for_attempt(
+            inventory || keep_worker,
+            &runtime_options,
+            supervised_attempt.zip(managed.as_deref()),
+        )?;
         #[cfg(target_os = "linux")]
-        let supervisor_receipt = supervised_attempt.map(|attempt|
-            attempt_supervisor::attach_receipt(&mut command, attempt)).transpose()
+        let supervisor_receipt = supervised_attempt
+            .map(|attempt| attempt_supervisor::attach_receipt(&mut command, attempt))
+            .transpose()
             .map_err(|_| "Could not prepare the attempt supervisor channel.")?;
         if let Some(directory) = managed.as_ref() {
             self.bind_managed(&mut command, directory, "desktop");
@@ -2412,7 +2508,9 @@ impl Engine {
         let initial_sources = worker_key
             .as_ref()
             .and_then(|_| pi_worker::WorkerSources::capture(dir, None));
-        let parked = if supervised_attempt.is_some() { None } else {
+        let parked = if supervised_attempt.is_some() {
+            None
+        } else {
             tokio::time::timeout(
                 Duration::from_secs(5),
                 self.take_parked_pi(&lease, transcript, worker_key.as_ref()),
@@ -2421,50 +2519,60 @@ impl Engine {
             })?
         };
         let reused = parked.is_some();
-        let (mut child, stdout, stderr, stdin, binding, initial_inventory, loaded_sources, mail_fence) =
-            if let Some(mut worker) = parked {
-                if let (Some(snapshot), Some(path)) = (&mut worker.inventory, &activity_root) {
-                    snapshot.cache_owner = Some(lease.epoch.number);
-                    self.store_pi_inventory(path.clone(), snapshot.clone());
-                }
-                worker
-                    .set_workflow(workflow_socket)
-                    .map_err(|_| "Could not renew the Pi chat workflow.")?;
-                (
-                    worker.child,
-                    worker.output,
-                    worker.diagnostics,
-                    Some(worker.input),
-                    worker.binding,
-                    worker.inventory,
-                    Some(worker.loaded_sources),
-                    worker.mail_fence,
-                )
-            } else {
-                let binding = workflow_socket
-                    .filter(|_| keep_worker)
-                    .map(|socket| self.new_turn_binding(socket))
-                    .transpose()
-                    .map_err(|_| "Could not bind the Pi chat workflow.")?;
-                if let Some(file) = &binding {
-                    command.env(WORKFLOW_FILE, file.path());
-                }
-                let mut child = command
-                    .spawn()
-                    .map_err(|e| TurnError::NotStarted { message: format!("Provider process could not start ({:?}).", e.kind()) })?;
-                if let Some(started) = supervised_start { started.store(true, std::sync::atomic::Ordering::Release); }
-                let stdout =
-                    BufReader::new(child.stdout.take().ok_or("Could not read Pi output.")?).lines();
-                let stderr = BufReader::new(
-                    child
-                        .stderr
-                        .take()
-                        .ok_or("Could not read Pi diagnostics.")?,
-                )
-                .lines();
-                let stdin = child.stdin.take();
-                (child, stdout, stderr, stdin, binding, None, None, None)
-            };
+        let (
+            mut child,
+            stdout,
+            stderr,
+            stdin,
+            binding,
+            initial_inventory,
+            loaded_sources,
+            mail_fence,
+        ) = if let Some(mut worker) = parked {
+            if let (Some(snapshot), Some(path)) = (&mut worker.inventory, &activity_root) {
+                snapshot.cache_owner = Some(lease.epoch.number);
+                self.store_pi_inventory(path.clone(), snapshot.clone());
+            }
+            worker
+                .set_workflow(workflow_socket)
+                .map_err(|_| "Could not renew the Pi chat workflow.")?;
+            (
+                worker.child,
+                worker.output,
+                worker.diagnostics,
+                Some(worker.input),
+                worker.binding,
+                worker.inventory,
+                Some(worker.loaded_sources),
+                worker.mail_fence,
+            )
+        } else {
+            let binding = workflow_socket
+                .filter(|_| keep_worker)
+                .map(|socket| self.new_turn_binding(socket))
+                .transpose()
+                .map_err(|_| "Could not bind the Pi chat workflow.")?;
+            if let Some(file) = &binding {
+                command.env(WORKFLOW_FILE, file.path());
+            }
+            let mut child = command.spawn().map_err(|e| TurnError::NotStarted {
+                message: format!("Provider process could not start ({:?}).", e.kind()),
+            })?;
+            if let Some(started) = supervised_start {
+                started.store(true, std::sync::atomic::Ordering::Release);
+            }
+            let stdout =
+                BufReader::new(child.stdout.take().ok_or("Could not read Pi output.")?).lines();
+            let stderr = BufReader::new(
+                child
+                    .stderr
+                    .take()
+                    .ok_or("Could not read Pi diagnostics.")?,
+            )
+            .lines();
+            let stdin = child.stdin.take();
+            (child, stdout, stderr, stdin, binding, None, None, None)
+        };
         drop(command);
         let mut child = Some(child);
         #[cfg(target_os = "linux")]
@@ -2472,7 +2580,9 @@ impl Engine {
             let mut helper = child.take().expect("supervised helper exists");
             tokio::spawn(async move {
                 let status = helper.wait().await?;
-                if !status.success() { return Err(std::io::Error::other("attempt supervisor failed")); }
+                if !status.success() {
+                    return Err(std::io::Error::other("attempt supervisor failed"));
+                }
                 receipt.validate().await
             })
         });
@@ -2647,27 +2757,43 @@ impl Engine {
                                 Some("operation_message_persisted") => {
                                     result.success_entry = None;
                                     result.failure_entry = None;
-                                    if let (Some(operation), Some(entry)) = (value["operationId"].as_str(), value["entryId"].as_str())
-                                        && !entry.is_empty() && registration.owns_current_operation(operation) {
+                                    if let (Some(operation), Some(entry)) =
+                                        (value["operationId"].as_str(), value["entryId"].as_str())
+                                        && !entry.is_empty()
+                                        && registration.owns_current_operation(operation)
+                                    {
                                         if value["stopReason"] == "stop" {
-                                            result.success_entry = Some((operation.to_owned(), entry.to_owned()));
+                                            result.success_entry =
+                                                Some((operation.to_owned(), entry.to_owned()));
                                         } else if value["stopReason"] == "error" {
-                                            result.failure_entry = Some((operation.to_owned(), entry.to_owned()));
+                                            result.failure_entry =
+                                                Some((operation.to_owned(), entry.to_owned()));
                                         }
                                     }
                                 }
                                 Some("operation_stop_requested") => {
-                                    if let Some(id) = value["operationId"].as_str().filter(|id| registration.owns_operation(id)) {
+                                    if let Some(id) = value["operationId"]
+                                        .as_str()
+                                        .filter(|id| registration.owns_operation(id))
+                                    {
                                         result.owned_stop_id = Some(id.to_owned());
                                     }
                                 }
-                                Some("operation_queued" | "operation_scope_unavailable" | "operation_failed") => {
+                                Some(
+                                    "operation_queued"
+                                    | "operation_scope_unavailable"
+                                    | "operation_failed",
+                                ) => {
                                     result.success_entry = None;
                                     result.failure_entry = None;
                                     registration.clear_operation();
                                 }
                                 Some("agent_settled") => {
-                                    if value["aborted"] == true || !value["operationId"].as_str().is_some_and(|op| registration.owns_current_operation(op)) {
+                                    if value["aborted"] == true
+                                        || !value["operationId"].as_str().is_some_and(|op| {
+                                            registration.owns_current_operation(op)
+                                        })
+                                    {
                                         result.success_entry = None;
                                         result.failure_entry = None;
                                     }
@@ -2790,7 +2916,8 @@ impl Engine {
                             let success = value["success"] == true
                                 && (kind != PendingInputKind::Queued
                                     || value["data"]["disposition"] == "queued");
-                            if kind == PendingInputKind::AbortTurn && value["success"] == false
+                            if kind == PendingInputKind::AbortTurn
+                                && value["success"] == false
                                 && let Some(registration) = _live_registration.as_ref()
                             {
                                 registration.abort_rejected();
@@ -2882,7 +3009,9 @@ impl Engine {
                 if let Some(complete) = &completed_prompt {
                     return Ok((result, complete["success"] == true, None));
                 }
-                let Some(child) = child.as_mut() else { return Err("Pi ended before its supervised turn completed.".into()); };
+                let Some(child) = child.as_mut() else {
+                    return Err("Pi ended before its supervised turn completed.".into());
+                };
                 let success = tokio::time::timeout(Duration::from_secs(2), child.wait())
                     .await
                     .map_err(|_| "Pi closed its output but did not exit.")?
@@ -3113,12 +3242,17 @@ impl Engine {
                 Err(problem) => {
                     #[cfg(target_os = "linux")]
                     if supervisor_observer.is_some() {
-                        return Err(TurnError::CleanupUnknown { metered_tokens: problem.metered_tokens() });
+                        return Err(TurnError::CleanupUnknown {
+                            metered_tokens: problem.metered_tokens(),
+                        });
                     }
                     return Err(problem);
                 }
             };
-            if turn.owned_stop_id.is_some() || turn.success_entry.is_some() || turn.failure_entry.is_some() {
+            if turn.owned_stop_id.is_some()
+                || turn.success_entry.is_some()
+                || turn.failure_entry.is_some()
+            {
                 let entries = if managed.is_some() {
                     self.native_registry().entries(transcript).ok()
                 } else {
@@ -3138,24 +3272,46 @@ impl Engine {
                 Err("The selected model is no longer available. Choose another model in Pi settings.".into())
             } else if attached != images.len() {
                 Err("Pi did not confirm the approved images. Choose an image-capable model and retry.".into())
-            } else { turn.finish(success, context) };
+            } else {
+                turn.finish(success, context)
+            };
             #[cfg(target_os = "linux")]
             if let Some(mut observer) = supervisor_observer.take() {
                 // Keep draining the provider output while the independently
                 // owned helper waits for all adopted descendants.
                 if let Some(mut output) = stdout {
-                    tokio::spawn(async move { while let Ok(Some(_)) = output.next_line().await {} });
+                    tokio::spawn(
+                        async move { while let Ok(Some(_)) = output.next_line().await {} },
+                    );
                 }
                 let mut diagnostics = stderr;
-                tokio::spawn(async move { while let Ok(Some(_)) = diagnostics.next_line().await {} });
-                let verified = matches!(tokio::time::timeout(Duration::from_secs(12), &mut observer).await, Ok(Ok(Ok(()))));
+                tokio::spawn(
+                    async move { while let Ok(Some(_)) = diagnostics.next_line().await {} },
+                );
+                let verified = matches!(
+                    tokio::time::timeout(Duration::from_secs(12), &mut observer).await,
+                    Ok(Ok(Ok(())))
+                );
                 match &mut outcome {
-                    Err(TurnError::Aborted { local_cleanup_verified, .. })
-                    | Err(TurnError::TerminalFailure { local_cleanup_verified, .. }) => *local_cleanup_verified = Some(verified),
+                    Err(TurnError::Aborted {
+                        local_cleanup_verified,
+                        ..
+                    })
+                    | Err(TurnError::TerminalFailure {
+                        local_cleanup_verified,
+                        ..
+                    }) => *local_cleanup_verified = Some(verified),
                     _ => {}
                 }
-                if !verified && !matches!(&outcome, Err(TurnError::Aborted { .. } | TurnError::TerminalFailure { .. })) {
-                    return Err(TurnError::CleanupUnknown { metered_tokens: outcome.as_ref().err().and_then(TurnError::metered_tokens) });
+                if !verified
+                    && !matches!(
+                        &outcome,
+                        Err(TurnError::Aborted { .. } | TurnError::TerminalFailure { .. })
+                    )
+                {
+                    return Err(TurnError::CleanupUnknown {
+                        metered_tokens: outcome.as_ref().err().and_then(TurnError::metered_tokens),
+                    });
                 }
                 let mut response = outcome?;
                 sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
@@ -3214,30 +3370,54 @@ impl Engine {
 // ambiguous, oversized or malformed history cannot establish a cancellation receipt.
 fn private_transcript_entries(sessions: &Path, dir: &Path, session: &str) -> Option<Vec<Value>> {
     const LIMIT: u64 = 64 * 1024 * 1024;
-    if session.is_empty() || session.len() > 200
-        || !session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if session.is_empty()
+        || session.len() > 200
+        || !session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         return None;
     }
     let suffix = format!("_{session}.jsonl");
-    let mut matches = fs::read_dir(sessions).ok()?.filter_map(Result::ok).filter(|entry| {
-        entry.file_name().to_str().is_some_and(|name| name.ends_with(&suffix))
-    });
+    let mut matches = fs::read_dir(sessions)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(&suffix))
+        });
     let path = matches.next()?.path();
-    if matches.next().is_some() { return None; }
-    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > LIMIT { return None; }
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > LIMIT { return None; }
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
     let mut entries = Vec::new();
     for line in bytes.split_inclusive(|b| *b == b'\n') {
-        if !line.ends_with(b"\n") { break; }
+        if !line.ends_with(b"\n") {
+            break;
+        }
         entries.push(serde_json::from_slice::<Value>(line).ok()?);
     }
     let header = entries.first()?;
-    if header["type"] != "session" || header["id"] != session
-        || fs::canonicalize(header["cwd"].as_str()?).ok()? != dir.canonicalize().ok()? {
+    if header["type"] != "session"
+        || header["id"] != session
+        || fs::canonicalize(header["cwd"].as_str()?).ok()? != dir.canonicalize().ok()?
+    {
         return None;
     }
     Some(entries)
@@ -3489,8 +3669,10 @@ impl PiEvents {
                 self.events.push(format!("Pi retry {outcome}."));
                 return self.events.last().map(String::as_str);
             }
-            Some("operation_message_persisted") if value["stopReason"] == "aborted"
-                && value["entryId"].as_str().is_some_and(|id| !id.is_empty()) => {
+            Some("operation_message_persisted")
+                if value["stopReason"] == "aborted"
+                    && value["entryId"].as_str().is_some_and(|id| !id.is_empty()) =>
+            {
                 self.persisted_abort_id = value["operationId"].as_str().map(str::to_owned);
                 self.persisted_abort_entry = value["entryId"].as_str().map(str::to_owned);
             }
@@ -3512,37 +3694,81 @@ impl PiEvents {
         None
     }
     fn verify_owned_abort(&mut self, entries: &[Value]) {
-        let Some(entry_id) = self.persisted_abort_entry.as_deref() else { return };
-        let mut matching = entries.iter().filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some(entry_id) = self.persisted_abort_entry.as_deref() else {
+            return;
+        };
+        let mut matching = entries
+            .iter()
+            .filter(|entry| entry["id"].as_str() == Some(entry_id));
         let Some(entry) = matching.next() else { return };
-        if matching.next().is_some() || entry["message"]["role"] != "assistant"
-            || entry["message"]["stopReason"] != "aborted" { return; }
-        self.verified_abort_provider_group_exited = entry["message"]["provider"] == "claude-code-cli"
-            && entry["message"]["errorMessage"] == "claude-code-pi: Request aborted after provider process group exited.";
+        if matching.next().is_some()
+            || entry["message"]["role"] != "assistant"
+            || entry["message"]["stopReason"] != "aborted"
+        {
+            return;
+        }
+        self.verified_abort_provider_group_exited = entry["message"]["provider"]
+            == "claude-code-cli"
+            && entry["message"]["errorMessage"]
+                == "claude-code-pi: Request aborted after provider process group exited.";
         let content = &entry["message"]["content"];
-        self.verified_abort_partial = Some(content.as_str().map(str::to_owned).unwrap_or_else(|| {
-            content.as_array().into_iter().flatten().filter(|block| block["type"] == "text")
-                .filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n")
-        }));
+        self.verified_abort_partial =
+            Some(content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "text")
+                    .filter_map(|block| block["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }));
     }
 
     fn verify_owned_success(&mut self, entries: &[Value]) {
-        let Some((operation, entry_id)) = self.success_entry.as_ref() else { return };
-        if !self.settled || self.settlement_aborted || self.settled_operation_id.as_ref() != Some(operation) { return; }
-        let mut matching = entries.iter().filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some((operation, entry_id)) = self.success_entry.as_ref() else {
+            return;
+        };
+        if !self.settled
+            || self.settlement_aborted
+            || self.settled_operation_id.as_ref() != Some(operation)
+        {
+            return;
+        }
+        let mut matching = entries
+            .iter()
+            .filter(|entry| entry["id"].as_str() == Some(entry_id));
         let Some(entry) = matching.next() else { return };
-        let saved_text = entry["message"]["content"].as_array().map(|items| items.iter()
-            .filter_map(|item| item["text"].as_str()).collect::<Vec<_>>().join("\n"));
-        self.verified_success = matching.next().is_none() && entry["message"]["role"] == "assistant"
-            && entry["message"]["stopReason"] == "stop" && saved_text == self.final_text;
+        let saved_text = entry["message"]["content"].as_array().map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        self.verified_success = matching.next().is_none()
+            && entry["message"]["role"] == "assistant"
+            && entry["message"]["stopReason"] == "stop"
+            && saved_text == self.final_text;
     }
 
     fn verify_owned_failure(&mut self, entries: &[Value]) {
-        let Some((operation, entry_id)) = self.failure_entry.as_ref() else { return };
-        if !self.settled || !self.provider_failure || self.provider_aborted || self.settled_operation_id.as_ref() != Some(operation) { return; }
-        let mut matching = entries.iter().filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some((operation, entry_id)) = self.failure_entry.as_ref() else {
+            return;
+        };
+        if !self.settled
+            || !self.provider_failure
+            || self.provider_aborted
+            || self.settled_operation_id.as_ref() != Some(operation)
+        {
+            return;
+        }
+        let mut matching = entries
+            .iter()
+            .filter(|entry| entry["id"].as_str() == Some(entry_id));
         let Some(entry) = matching.next() else { return };
-        self.verified_failure = matching.next().is_none() && entry["message"]["role"] == "assistant"
+        self.verified_failure = matching.next().is_none()
+            && entry["message"]["role"] == "assistant"
             && entry["message"]["stopReason"] == "error";
     }
 
@@ -3561,13 +3787,23 @@ impl PiEvents {
                 .add(usage);
         }
         let metered_tokens = token_use.as_ref().map(ResponseUsage::total);
-        if self.provider_aborted && self.settlement_aborted && self.owned_stop_id.is_some()
+        if self.provider_aborted
+            && self.settlement_aborted
+            && self.owned_stop_id.is_some()
             && self.owned_stop_id == self.persisted_abort_id
             && self.owned_stop_id == self.settled_operation_id
             && let Some(partial) = self.verified_abort_partial
             && let Some(operation_id) = self.owned_stop_id
-            && let Some(entry_id) = self.persisted_abort_entry {
-            return Err(TurnError::Aborted { metered_tokens, partial, operation_id, entry_id, provider_group_exited: self.verified_abort_provider_group_exited, local_cleanup_verified: None });
+            && let Some(entry_id) = self.persisted_abort_entry
+        {
+            return Err(TurnError::Aborted {
+                metered_tokens,
+                partial,
+                operation_id,
+                entry_id,
+                provider_group_exited: self.verified_abort_provider_group_exited,
+                local_cleanup_verified: None,
+            });
         }
         if self.retry_cancelled {
             return Err(TurnError::Other {
@@ -3597,10 +3833,15 @@ impl PiEvents {
             } else {
                 "Pi did not complete the provider turn. Check the provider's sign-in or key and the chosen model, then send again."
             };
-            if self.verified_failure && let Some((operation_id, entry_id)) = self.failure_entry {
+            if self.verified_failure
+                && let Some((operation_id, entry_id)) = self.failure_entry
+            {
                 return Err(TurnError::TerminalFailure {
                     message: message.into(),
-                    operation_id, entry_id, metered_tokens, local_cleanup_verified: None,
+                    operation_id,
+                    entry_id,
+                    metered_tokens,
+                    local_cleanup_verified: None,
                 });
             }
             return Err(TurnError::Other {
@@ -3622,8 +3863,14 @@ impl PiEvents {
         Ok(Response {
             text,
             terminal: if self.verified_success {
-                self.success_entry.map(|(operation_id, entry_id)| ProviderTerminal { operation_id, entry_id })
-            } else { None },
+                self.success_entry
+                    .map(|(operation_id, entry_id)| ProviderTerminal {
+                        operation_id,
+                        entry_id,
+                    })
+            } else {
+                None
+            },
             events: self.events,
             context,
             metered_tokens,
@@ -3648,7 +3895,8 @@ fn parse_pi_response(output: &[u8], success: bool) -> Result<Response, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextUsage, PiEvents, ToolEvent, TurnError, assistant_delta, parse_pi_response, saved_tool_activity,
+        ContextUsage, PiEvents, ToolEvent, TurnError, assistant_delta, parse_pi_response,
+        saved_tool_activity,
     };
     use std::path::Path;
 
@@ -4409,15 +4657,24 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         let entry = serde_json::json!({"type":"message","id":"partial","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"saved"}]}});
         let path = sessions.path().join("first_one.jsonl");
         std::fs::write(&path, format!("{header}\n{entry}\n")).unwrap();
-        let entries = super::private_transcript_entries(sessions.path(), project.path(), "one").unwrap();
+        let entries =
+            super::private_transcript_entries(sessions.path(), project.path(), "one").unwrap();
         assert_eq!(entries[1]["id"], "partial");
         assert!(super::private_transcript_entries(sessions.path(), other.path(), "one").is_none());
-        std::fs::write(sessions.path().join("second_one.jsonl"), format!("{header}\n")).unwrap();
-        assert!(super::private_transcript_entries(sessions.path(), project.path(), "one").is_none());
+        std::fs::write(
+            sessions.path().join("second_one.jsonl"),
+            format!("{header}\n"),
+        )
+        .unwrap();
+        assert!(
+            super::private_transcript_entries(sessions.path(), project.path(), "one").is_none()
+        );
         std::fs::remove_file(sessions.path().join("second_one.jsonl")).unwrap();
         std::fs::remove_file(&path).unwrap();
         symlink(other.path(), &path).unwrap();
-        assert!(super::private_transcript_entries(sessions.path(), project.path(), "one").is_none());
+        assert!(
+            super::private_transcript_entries(sessions.path(), project.path(), "one").is_none()
+        );
     }
 
     #[test]
@@ -4504,17 +4761,33 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
     #[test]
     fn group_exit_evidence_requires_the_verified_claude_marker() {
         for (provider, message, safe) in [
-            ("claude-code-cli", "claude-code-pi: Request aborted after provider process group exited.", true),
-            ("claude-code-cli", "claude-code-pi: Request was aborted", false),
-            ("other", "claude-code-pi: Request aborted after provider process group exited.", false),
+            (
+                "claude-code-cli",
+                "claude-code-pi: Request aborted after provider process group exited.",
+                true,
+            ),
+            (
+                "claude-code-cli",
+                "claude-code-pi: Request was aborted",
+                false,
+            ),
+            (
+                "other",
+                "claude-code-pi: Request aborted after provider process group exited.",
+                false,
+            ),
         ] {
             let mut events = PiEvents::default();
             events.owned_stop_id = Some("op".into());
             events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted"}]}));
             events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"op","entryId":"entry","stopReason":"aborted"}));
-            events.record(&serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"op"}));
+            events.record(
+                &serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"op"}),
+            );
             events.verify_owned_abort(&[serde_json::json!({"id":"entry","message":{"role":"assistant","provider":provider,"stopReason":"aborted","errorMessage":message,"content":[]}})]);
-            assert!(matches!(events.finish(false, None), Err(TurnError::Aborted { provider_group_exited, .. }) if provider_group_exited == safe));
+            assert!(
+                matches!(events.finish(false, None), Err(TurnError::Aborted { provider_group_exited, .. }) if provider_group_exited == safe)
+            );
         }
     }
 
@@ -4524,7 +4797,9 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         events.owned_stop_id = Some("request-a".into());
         events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}]}));
         events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"request-a","entryId":"entry-a","stopReason":"aborted"}));
-        events.record(&serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"request-a"}));
+        events.record(
+            &serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"request-a"}),
+        );
         events.verify_owned_abort(&[serde_json::json!({"id":"entry-a","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}})]);
         assert!(matches!(
             events.finish(false, None),
@@ -4545,8 +4820,13 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         events.owned_stop_id = Some("request-a".into());
         events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted"}]}));
         events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"request-b","entryId":"entry-b","stopReason":"aborted"}));
-        events.record(&serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"request-b"}));
-        assert!(!matches!(events.finish(false, None), Err(TurnError::Aborted { .. })));
+        events.record(
+            &serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"request-b"}),
+        );
+        assert!(!matches!(
+            events.finish(false, None),
+            Err(TurnError::Aborted { .. })
+        ));
     }
 
     #[test]

@@ -334,25 +334,39 @@ impl Engine {
     }
 
     pub(super) fn prepare_runtime_for_attempt(
-        &self, inventory: bool, options: &RuntimeOptions, attempt: Option<(&str, &Path)>,
+        &self,
+        inventory: bool,
+        options: &RuntimeOptions,
+        attempt: Option<(&str, &Path)>,
     ) -> Result<Command, String> {
         let Some(pi) = self.pi.as_ref().filter(|_| self.has_native_runtime()) else {
-            if attempt.is_some() { return Err("The packaged Pi runtime is unavailable for supervision.".into()); }
+            if attempt.is_some() {
+                return Err("The packaged Pi runtime is unavailable for supervision.".into());
+            }
             if self.has_provider_keys() {
                 return Err(super::KEYS_NEED_BUNDLED_PI.into());
             }
             return Ok(self.pi_command());
         };
         let mut command = if let Some((attempt, transcript)) = attempt {
-            let executable = std::env::current_exe().map_err(|_| "Could not locate the Tiller supervisor.")?;
+            let executable =
+                std::env::current_exe().map_err(|_| "Could not locate the Tiller supervisor.")?;
             if executable.file_name().and_then(|name| name.to_str()) != Some("tiller") {
                 return Err("The packaged Tiller supervisor is unavailable.".into());
             }
             let mut command = self.command(executable);
-            command.kill_on_drop(false).arg("--internal-attempt-supervisor")
-                .arg(attempt).arg("200").arg("10000").arg(transcript).arg(&pi.node);
             command
-        } else { self.command(&pi.node) };
+                .kill_on_drop(false)
+                .arg("--internal-attempt-supervisor")
+                .arg(attempt)
+                .arg("200")
+                .arg("10000")
+                .arg(transcript)
+                .arg(&pi.node);
+            command
+        } else {
+            self.command(&pi.node)
+        };
         command
             .arg("--import")
             .arg(self.assets.join("pi-runtime.mjs"))
@@ -1146,7 +1160,9 @@ pub enum LivePiInput {
         follow_up: bool,
     },
     AbortRetry,
-    AbortTurn { operation_id: String },
+    AbortTurn {
+        operation_id: String,
+    },
 }
 
 impl LivePiInput {
@@ -1163,7 +1179,9 @@ impl LivePiInput {
                 "type":if *follow_up {"follow_up"} else {"steer"},
                 "message":format!("\0tiller:live:{request_id}:{text}"),
             }),
-            Self::AbortTurn { operation_id } => json!({"id":id,"type":"abort_if_current","expectedOperationId":operation_id}),
+            Self::AbortTurn { operation_id } => {
+                json!({"id":id,"type":"abort_if_current","expectedOperationId":operation_id})
+            }
             Self::AbortRetry => {
                 let retry_id = retry_id.expect("a native retry operation has a scoped ID");
                 let message = format!("\0tiller:cancel-retry:{retry_id}");
@@ -1273,7 +1291,11 @@ pub(super) struct LivePiSlot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PiStopFailure { NotSent, Rejected, Unknown }
+pub enum PiStopFailure {
+    NotSent,
+    Rejected,
+    Unknown,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct PiStopError {
@@ -1325,43 +1347,83 @@ impl Drop for LivePiRegistration<'_> {
 impl LivePiRegistration<'_> {
     /// Update only the registration that received this provider event.
     pub(super) fn operation_event(&self, event: &Value, prompt_id: &str) {
-        let mut live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(slot) = live.get_mut(self.session).filter(|slot| slot.sender.same_channel(&self.sender)) {
+        let mut live = self
+            .engine
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(slot) = live
+            .get_mut(self.session)
+            .filter(|slot| slot.sender.same_channel(&self.sender))
+        {
             let id = event["operationId"].as_str();
             let startup = event["requestId"].as_str() == Some(prompt_id);
-            if startup { slot.input_id = id.map(str::to_owned); }
-            let owned = startup || event["inputIds"].as_array().is_some_and(|ids| {
-                ids.len() == 1 && ids[0].as_str() == slot.input_id.as_deref() && slot.input_id.is_some()
-            });
+            if startup {
+                slot.input_id = id.map(str::to_owned);
+            }
+            let owned = startup
+                || event["inputIds"].as_array().is_some_and(|ids| {
+                    ids.len() == 1
+                        && ids[0].as_str() == slot.input_id.as_deref()
+                        && slot.input_id.is_some()
+                });
             slot.operation_id = if owned { id.map(str::to_owned) } else { None };
             slot.stop_scope_valid = slot.operation_id.is_some();
-            if let Some(id) = &slot.operation_id { slot.owned_operations.insert(id.clone()); }
+            if let Some(id) = &slot.operation_id {
+                slot.owned_operations.insert(id.clone());
+            }
         }
     }
 
     pub(super) fn clear_operation(&self) {
-        let mut live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(slot) = live.get_mut(self.session).filter(|slot| slot.sender.same_channel(&self.sender)) {
+        let mut live = self
+            .engine
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(slot) = live
+            .get_mut(self.session)
+            .filter(|slot| slot.sender.same_channel(&self.sender))
+        {
             slot.operation_id = None;
             slot.stop_scope_valid = false;
         }
     }
 
     pub(super) fn owns_operation(&self, operation_id: &str) -> bool {
-        let live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
-        live.get(self.session).filter(|slot| slot.sender.same_channel(&self.sender))
+        let live = self
+            .engine
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        live.get(self.session)
+            .filter(|slot| slot.sender.same_channel(&self.sender))
             .is_some_and(|slot| slot.owned_operations.contains(operation_id))
     }
 
     pub(super) fn owns_current_operation(&self, operation_id: &str) -> bool {
-        let live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
-        live.get(self.session).filter(|slot| slot.sender.same_channel(&self.sender))
-            .is_some_and(|slot| slot.stop_scope_valid && slot.operation_id.as_deref() == Some(operation_id))
+        let live = self
+            .engine
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        live.get(self.session)
+            .filter(|slot| slot.sender.same_channel(&self.sender))
+            .is_some_and(|slot| {
+                slot.stop_scope_valid && slot.operation_id.as_deref() == Some(operation_id)
+            })
     }
 
     pub(super) fn abort_rejected(&self) {
-        let mut live = self.engine.live_pi.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(slot) = live.get_mut(self.session).filter(|slot| slot.sender.same_channel(&self.sender)) {
+        let mut live = self
+            .engine
+            .live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(slot) = live
+            .get_mut(self.session)
+            .filter(|slot| slot.sender.same_channel(&self.sender))
+        {
             slot.abort_enqueued = false;
         }
     }
@@ -1446,7 +1508,8 @@ impl Engine {
         session: &str,
         input: LivePiInput,
     ) -> Result<(), &'static str> {
-        self.submit_live_pi_input(session, input, None, None, None).await
+        self.submit_live_pi_input(session, input, None, None, None)
+            .await
     }
 
     /// The provider-owned operation token for this live registration.
@@ -1455,15 +1518,17 @@ impl Engine {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(session)
-            .filter(|slot| {
-                slot.stop_scope_valid && !slot.abort_enqueued
-            })
+            .filter(|slot| slot.stop_scope_valid && !slot.abort_enqueued)
             .and_then(|slot| slot.operation_id.clone())
     }
 
     /// Distinguish a server job from a replacement registration on the same session.
     pub fn pi_live_registration_id(&self, session: &str) -> Option<String> {
-        self.live_pi.lock().unwrap_or_else(|error| error.into_inner()).get(session).map(|slot| slot.turn_id.clone())
+        self.live_pi
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session)
+            .map(|slot| slot.turn_id.clone())
     }
 
     /// A successful return acknowledges the abort RPC only; the provider result remains authoritative.
@@ -1473,15 +1538,28 @@ impl Engine {
         expected_registration: &str,
         expected_turn: &str,
     ) -> Result<(), &'static str> {
-        self.submit_live_pi_input(session, LivePiInput::AbortTurn { operation_id: expected_turn.to_owned() }, None, Some(expected_turn), Some(expected_registration))
-            .await
+        self.submit_live_pi_input(
+            session,
+            LivePiInput::AbortTurn {
+                operation_id: expected_turn.to_owned(),
+            },
+            None,
+            Some(expected_turn),
+            Some(expected_registration),
+        )
+        .await
     }
 
     /// Classify failures conservatively: an unrecognised response is an unknown outcome.
     pub async fn abort_pi_turn_scoped(
-        &self, session: &str, expected_registration: &str, expected_turn: &str,
+        &self,
+        session: &str,
+        expected_registration: &str,
+        expected_turn: &str,
     ) -> Result<(), PiStopError> {
-        self.abort_pi_turn(session, expected_registration, expected_turn).await.map_err(PiStopError::classify)
+        self.abort_pi_turn(session, expected_registration, expected_turn)
+            .await
+            .map_err(PiStopError::classify)
     }
 
     pub fn pi_retry_status(&self, session: &str) -> Option<PiRetryStatus> {
@@ -1515,8 +1593,14 @@ impl Engine {
         session: &str,
         expected_retry: &str,
     ) -> Result<(), &'static str> {
-        self.submit_live_pi_input(session, LivePiInput::AbortRetry, Some(expected_retry), None, None)
-            .await
+        self.submit_live_pi_input(
+            session,
+            LivePiInput::AbortRetry,
+            Some(expected_retry),
+            None,
+            None,
+        )
+        .await
     }
 
     async fn submit_live_pi_input(
@@ -1549,7 +1633,8 @@ impl Engine {
             if expected_registration.is_some_and(|expected| expected != slot.turn_id.as_str()) {
                 return Err("The Pi registration changed. No stop was sent.");
             }
-            if expected_turn.is_some_and(|expected| slot.operation_id.as_deref() != Some(expected)) {
+            if expected_turn.is_some_and(|expected| slot.operation_id.as_deref() != Some(expected))
+            {
                 return Err("The Pi turn changed. No stop was sent.");
             }
             let abort = is_abort;
@@ -1625,13 +1710,22 @@ mod tests {
         ] {
             assert_eq!(PiStopError::classify(message).kind, PiStopFailure::Unknown);
         }
-        assert_eq!(PiStopError::classify("Pi rejected the stop request.").kind, PiStopFailure::Rejected);
-        assert_eq!(PiStopError::classify("The Pi turn changed. No stop was sent.").kind, PiStopFailure::NotSent);
+        assert_eq!(
+            PiStopError::classify("Pi rejected the stop request.").kind,
+            PiStopFailure::Rejected
+        );
+        assert_eq!(
+            PiStopError::classify("The Pi turn changed. No stop was sent.").kind,
+            PiStopFailure::NotSent
+        );
     }
 
     fn owner(registration: &LivePiRegistration<'_>, input: &str, operation: &str) {
         registration.operation_event(&json!({"requestId":"prompt","operationId":input}), "prompt");
-        registration.operation_event(&json!({"operationId":operation,"inputIds":[input]}), "prompt");
+        registration.operation_event(
+            &json!({"operationId":operation,"inputIds":[input]}),
+            "prompt",
+        );
     }
 
     #[tokio::test]
@@ -1647,20 +1741,28 @@ mod tests {
         let (first, _first_rx) = engine.register_live_pi("chat", Some("turn-a"));
         first.ready.store(true, Ordering::Release);
         owner(&first, "input-a", "op-a");
-        assert_eq!(engine.pi_live_registration_id("chat").as_deref(), Some("turn-a"));
+        assert_eq!(
+            engine.pi_live_registration_id("chat").as_deref(),
+            Some("turn-a")
+        );
         assert_eq!(engine.pi_live_turn_id("chat").as_deref(), Some("op-a"));
         drop(first);
         let (second, mut receiver) = engine.register_live_pi("chat", Some("turn-b"));
         second.ready.store(true, Ordering::Release);
         owner(&second, "input-b", "op-b");
         assert_eq!(
-            engine.abort_pi_turn("chat", "turn-b", "op-a").await.unwrap_err(),
+            engine
+                .abort_pi_turn("chat", "turn-b", "op-a")
+                .await
+                .unwrap_err(),
             "The Pi turn changed. No stop was sent."
         );
         assert!(receiver.try_recv().is_err());
         let (result, ()) = tokio::join!(engine.abort_pi_turn("chat", "turn-b", "op-b"), async {
             let request = receiver.recv().await.unwrap();
-            assert!(matches!(request.input, LivePiInput::AbortTurn { operation_id } if operation_id == "op-b"));
+            assert!(
+                matches!(request.input, LivePiInput::AbortTurn { operation_id } if operation_id == "op-b")
+            );
             let _ = request.result.send(Ok(()));
         });
         assert!(
@@ -1672,15 +1774,26 @@ mod tests {
     #[test]
     fn queued_reply_does_not_become_the_original_jobs_stop_target() {
         let root = tempfile::tempdir().unwrap();
-        let engine = Engine::new(root.path().into(), "/bin/false".into(), root.path().join("absent")).unwrap();
+        let engine = Engine::new(
+            root.path().into(),
+            "/bin/false".into(),
+            root.path().join("absent"),
+        )
+        .unwrap();
         let (registration, _receiver) = engine.register_live_pi("chat", Some("job-a"));
         owner(&registration, "input-a", "request-a");
         assert_eq!(engine.pi_live_turn_id("chat").as_deref(), Some("request-a"));
         registration.clear_operation();
-        registration.operation_event(&json!({"operationId":"request-b","inputIds":["input-b"]}), "prompt");
+        registration.operation_event(
+            &json!({"operationId":"request-b","inputIds":["input-b"]}),
+            "prompt",
+        );
         assert!(engine.pi_live_turn_id("chat").is_none());
         assert!(!registration.owns_operation("request-b"));
-        registration.operation_event(&json!({"operationId":"combined","inputIds":["input-a","input-b"]}), "prompt");
+        registration.operation_event(
+            &json!({"operationId":"combined","inputIds":["input-a","input-b"]}),
+            "prompt",
+        );
         assert!(engine.pi_live_turn_id("chat").is_none());
     }
 
@@ -1704,7 +1817,12 @@ mod tests {
         );
         assert!(queued.is_ok());
         assert!(engine.pi_live_turn_id("chat").is_none());
-        assert!(engine.abort_pi_turn("chat", "turn-a", "op-a").await.is_err());
+        assert!(
+            engine
+                .abort_pi_turn("chat", "turn-a", "op-a")
+                .await
+                .is_err()
+        );
         assert!(receiver.try_recv().is_err());
         drop(first);
         let (second, mut receiver) = engine.register_live_pi("chat", Some("turn-b"));
@@ -1759,7 +1877,10 @@ mod tests {
     #[test]
     fn turn_abort_uses_pi_rpc_abort_command_not_a_steer_message() {
         assert_eq!(
-            LivePiInput::AbortTurn { operation_id: "op-a".into() }.rpc_message("abort-1", None),
+            LivePiInput::AbortTurn {
+                operation_id: "op-a".into()
+            }
+            .rpc_message("abort-1", None),
             json!({"id":"abort-1","type":"abort_if_current","expectedOperationId":"op-a"})
         );
     }

@@ -1421,38 +1421,74 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     if call.operation == "mail_settlement_receipt" {
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
-        let request = call.args["settlementRequest"].as_str().filter(|s| !s.is_empty() && s.len() <= 128)
+        let request = call.args["settlementRequest"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
             .ok_or("Invalid saved settlement identity")?;
-        let dir = registry.directory(source).map_err(|e| e.to_string())?.join("mail/recovery");
+        let dir = registry
+            .directory(source)
+            .map_err(|e| e.to_string())?
+            .join("mail/recovery");
         let read_saved = |path: &FsPath| -> Result<Value, String> {
-            let file = fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| e.to_string())?;
-            if !file.metadata().map_err(|e| e.to_string())?.is_file() { return Err("Invalid saved mail evidence".into()); }
+            let file = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)
+                .map_err(|e| e.to_string())?;
+            if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+                return Err("Invalid saved mail evidence".into());
+            }
             let mut bytes = Vec::new();
-            file.take(1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            if bytes.len() > 1024 * 1024 { return Err("Saved mail evidence is too large".into()); }
+            file.take(1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            if bytes.len() > 1024 * 1024 {
+                return Err("Saved mail evidence is too large".into());
+            }
             serde_json::from_slice(&bytes).map_err(|e| format!("Invalid saved mail evidence: {e}"))
         };
-        let saved = read_saved(&dir.join(format!("settlement-{:x}.json", Sha256::digest(request.as_bytes()))))?;
-        if saved["request"] != request || saved["entry"] != call.entry { return Err("Saved settlement identity changed".into()); }
+        let saved = read_saved(&dir.join(format!(
+            "settlement-{:x}.json",
+            Sha256::digest(request.as_bytes())
+        )))?;
+        if saved["request"] != request || saved["entry"] != call.entry {
+            return Err("Saved settlement identity changed".into());
+        }
         let key = saved["key"].as_str().ok_or("Missing saved delivery")?;
         let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
         let admission = read_saved(&dir.join(format!("admission-{digest}.json")))?;
         let observed = read_saved(&dir.join(format!("observed-{digest}.json")))?;
-        if admission["version"] != 1 || observed["version"] != 1 || admission["session"] != *source
-            || observed["session"] != *source || admission["key"] != key || observed["key"] != key
-            || admission["nonce"] != saved["nonce"] || observed["nonce"] != saved["nonce"]
-            || observed["operationId"].as_str().is_none_or(str::is_empty) {
-            return Err("Saved settlement does not match its admission and provider completion".into());
+        if admission["version"] != 1
+            || observed["version"] != 1
+            || admission["session"] != *source
+            || observed["session"] != *source
+            || admission["key"] != key
+            || observed["key"] != key
+            || admission["nonce"] != saved["nonce"]
+            || observed["nonce"] != saved["nonce"]
+            || observed["operationId"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(
+                "Saved settlement does not match its admission and provider completion".into(),
+            );
         }
-        let delivery_id = saved["deliveryEntry"].as_str().ok_or("Missing saved delivery entry")?;
+        let delivery_id = saved["deliveryEntry"]
+            .as_str()
+            .ok_or("Missing saved delivery entry")?;
         let mut ancestor = Some(call.entry.as_str());
         let mut delivery = None;
         for _ in 0..entries.len() {
-            let Some(entry) = ancestor.and_then(|id| entries.get(id)) else { break };
-            if entry["id"] == delivery_id { delivery = Some(*entry); break; }
+            let Some(entry) = ancestor.and_then(|id| entries.get(id)) else {
+                break;
+            };
+            if entry["id"] == delivery_id {
+                delivery = Some(*entry);
+                break;
+            }
             ancestor = entry["parentId"].as_str();
         }
-        let delivery = delivery.ok_or("The saved settlement has no matching delivery in its history")?;
+        let delivery =
+            delivery.ok_or("The saved settlement has no matching delivery in its history")?;
         let confirmed = super::teams::saved_mail_settlement_receipt(app, source, &saved, delivery)?;
         return Ok(json!({"confirmed":confirmed}));
     }

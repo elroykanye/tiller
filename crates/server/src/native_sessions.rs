@@ -247,9 +247,13 @@ fn conversation_context(
 }
 
 /// Report bounded recovery facts without exposing message contents or nonce values.
-fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) -> io::Result<Option<Value>> {
-    use std::io::Read;
+fn mail_recovery_status(
+    registry: &Registry,
+    id: &str,
+    owner: Option<&Value>,
+) -> io::Result<Option<Value>> {
     use sha2::{Digest, Sha256};
+    use std::io::Read;
     let directory = registry.directory(id)?.join("mail").join("recovery");
     let team_bound = match fs::symlink_metadata(registry.directory(id)?.join("team-binding.json")) {
         Ok(_) => true,
@@ -272,98 +276,207 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.ends_with(".json") { continue; }
-        if name.starts_with("settlement-") {
-            let confirmed = (|| -> Option<bool> {
-                let saved: Value = serde_json::from_reader(fs::File::open(entry.path()).ok()?.take(1024 * 1024)).ok()?;
-                let request = saved["request"].as_str()?;
-                if saved["version"] != 1 || saved["session"] != id
-                    || name != format!("settlement-{:x}.json", Sha256::digest(request.as_bytes())) { return None; }
-                let path = directory.join(format!("completed-{:x}.json", Sha256::digest(request.as_bytes())));
-                let done: Value = serde_json::from_reader(fs::File::open(path).ok()?.take(1024 * 1024)).ok()?;
-                Some(done["version"] == 1 && done["session"] == id && done["request"] == request
-                    && done["key"] == saved["key"] && done["nonce"] == saved["nonce"])
-            })().unwrap_or(false);
-            if !confirmed { settlements += 1; }
+        if !name.ends_with(".json") {
             continue;
         }
-        if !name.starts_with("admission-") { continue; }
+        if name.starts_with("settlement-") {
+            let confirmed = (|| -> Option<bool> {
+                let saved: Value =
+                    serde_json::from_reader(fs::File::open(entry.path()).ok()?.take(1024 * 1024))
+                        .ok()?;
+                let request = saved["request"].as_str()?;
+                if saved["version"] != 1
+                    || saved["session"] != id
+                    || name != format!("settlement-{:x}.json", Sha256::digest(request.as_bytes()))
+                {
+                    return None;
+                }
+                let path = directory.join(format!(
+                    "completed-{:x}.json",
+                    Sha256::digest(request.as_bytes())
+                ));
+                let done: Value =
+                    serde_json::from_reader(fs::File::open(path).ok()?.take(1024 * 1024)).ok()?;
+                Some(
+                    done["version"] == 1
+                        && done["session"] == id
+                        && done["request"] == request
+                        && done["key"] == saved["key"]
+                        && done["nonce"] == saved["nonce"],
+                )
+            })()
+            .unwrap_or(false);
+            if !confirmed {
+                settlements += 1;
+            }
+            continue;
+        }
+        if !name.starts_with("admission-") {
+            continue;
+        }
         admissions += 1;
-        let admission = entry.file_type().ok().filter(|kind| kind.is_file())
+        let admission = entry
+            .file_type()
+            .ok()
+            .filter(|kind| kind.is_file())
             .and_then(|_| fs::File::open(entry.path()).ok())
-            .and_then(|file| { let mut bytes=Vec::new(); file.take(4097).read_to_end(&mut bytes).ok()?; Some(bytes) })
+            .and_then(|file| {
+                let mut bytes = Vec::new();
+                file.take(4097).read_to_end(&mut bytes).ok()?;
+                Some(bytes)
+            })
             .filter(|bytes| bytes.len() <= 4096)
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let valid = admission.as_ref().is_some_and(|item| {
-            item["session"] == id && item["nonce"].as_str().is_some_and(|nonce| !nonce.is_empty())
-                && item["key"].as_str().is_some_and(|key|
-                    name == format!("admission-{:x}.json", Sha256::digest(key.as_bytes())))
+            item["session"] == id
+                && item["nonce"]
+                    .as_str()
+                    .is_some_and(|nonce| !nonce.is_empty())
+                && item["key"].as_str().is_some_and(|key| {
+                    name == format!("admission-{:x}.json", Sha256::digest(key.as_bytes()))
+                })
         });
-        if valid && let Some(key) = admission.as_ref().and_then(|item| item["key"].as_str())
-            && registry.no_redelivery(id, key)? {
+        if valid
+            && let Some(key) = admission.as_ref().and_then(|item| item["key"].as_str())
+            && registry.no_redelivery(id, key)?
+        {
             no_redelivery += 1;
             let received = directory.parent().unwrap().join(format!("{key}.received"));
-            let observed = directory.join(format!("observed-{:x}.json", Sha256::digest(key.as_bytes())));
+            let observed = directory.join(format!(
+                "observed-{:x}.json",
+                Sha256::digest(key.as_bytes())
+            ));
             for path in [received, observed] {
                 match fs::symlink_metadata(path) {
-                    Ok(_) => { later_evidence += 1; break; },
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+                    Ok(_) => {
+                        later_evidence += 1;
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
             }
             continue;
         }
-        let uncertain = admission.as_ref().and_then(|item| item["key"].as_str()).map(|key| {
-            let path = directory.join(format!("uncertain-{:x}.json", Sha256::digest(key.as_bytes())));
-            match fs::File::open(path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                // Any existing or unreadable marker requires inspection.
-                _ => true,
-            }
-        }).unwrap_or(true);
-        let matched = admission.as_ref().and_then(|item| {
-            let key = item["key"].as_str()?;
-            let nonce = item["nonce"].as_str()?;
-            if item["session"] != id || name != format!("admission-{:x}.json", Sha256::digest(key.as_bytes())) { return None; }
-            let observed = directory.join(format!("observed-{:x}.json", Sha256::digest(key.as_bytes())));
-            let mut bytes = Vec::new();
-            fs::File::open(observed).ok()?.take(4097).read_to_end(&mut bytes).ok()?;
-            if bytes.len() > 4096 { return None; }
-            let value: Value = serde_json::from_slice(&bytes).ok()?;
-            Some(value["session"] == id && value["key"] == key && value["nonce"] == nonce
-                && value["operationId"].as_str().is_some_and(|operation| !operation.is_empty()))
-        }).unwrap_or(false);
+        let uncertain = admission
+            .as_ref()
+            .and_then(|item| item["key"].as_str())
+            .map(|key| {
+                let path = directory.join(format!(
+                    "uncertain-{:x}.json",
+                    Sha256::digest(key.as_bytes())
+                ));
+                match fs::File::open(path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    // Any existing or unreadable marker requires inspection.
+                    _ => true,
+                }
+            })
+            .unwrap_or(true);
+        let matched = admission
+            .as_ref()
+            .and_then(|item| {
+                let key = item["key"].as_str()?;
+                let nonce = item["nonce"].as_str()?;
+                if item["session"] != id
+                    || name != format!("admission-{:x}.json", Sha256::digest(key.as_bytes()))
+                {
+                    return None;
+                }
+                let observed = directory.join(format!(
+                    "observed-{:x}.json",
+                    Sha256::digest(key.as_bytes())
+                ));
+                let mut bytes = Vec::new();
+                fs::File::open(observed)
+                    .ok()?
+                    .take(4097)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                if bytes.len() > 4096 {
+                    return None;
+                }
+                let value: Value = serde_json::from_slice(&bytes).ok()?;
+                Some(
+                    value["session"] == id
+                        && value["key"] == key
+                        && value["nonce"] == nonce
+                        && value["operationId"]
+                            .as_str()
+                            .is_some_and(|operation| !operation.is_empty()),
+                )
+            })
+            .unwrap_or(false);
         if !matched {
-            if valid && !uncertain && admission.as_ref().and_then(|item| item["epoch"].as_str()).is_some_and(|epoch|
-                owner.and_then(|writer| writer["epoch"].as_str()) == Some(epoch)
-                    && admission.as_ref().and_then(|item| item["at"].as_u64())
-                        .is_some_and(|at| { let now = evidence_now(); at <= now && now - at < 30_000 })) { active += 1; }
-            else {
+            if valid
+                && !uncertain
+                && admission
+                    .as_ref()
+                    .and_then(|item| item["epoch"].as_str())
+                    .is_some_and(|epoch| {
+                        owner.and_then(|writer| writer["epoch"].as_str()) == Some(epoch)
+                            && admission
+                                .as_ref()
+                                .and_then(|item| item["at"].as_u64())
+                                .is_some_and(|at| {
+                                    let now = evidence_now();
+                                    at <= now && now - at < 30_000
+                                })
+                    })
+            {
+                active += 1;
+            } else {
                 unknown += 1;
-                if valid && unknown_deliveries.len() < 10
+                if valid
+                    && unknown_deliveries.len() < 10
                     && let Some(key) = admission.as_ref().and_then(|item| item["key"].as_str())
-                    && key.len() <= 180 && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_: .".contains(&byte) && byte != b' ')
+                    && key.len() <= 180
+                    && key.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || b"-_: .".contains(&byte) && byte != b' '
+                    })
                 {
                     let path = directory.parent().unwrap().join(format!("{key}.json"));
-                    let source = fs::File::open(path).ok().and_then(|file| {
-                        let mut bytes = Vec::new();
-                        file.take(4097).read_to_end(&mut bytes).ok()?;
-                        if bytes.len() > 4096 { return None; }
-                        serde_json::from_slice::<Value>(&bytes).ok()
-                    }).and_then(|value| {
-                        if value["key"] != key || value["target"] != id { return None; }
-                        value["source"].as_str().filter(|source| source.len() <= 180 && !source.chars().any(char::is_control)).map(str::to_owned)
-                    });
-                    let nonce = admission.as_ref().and_then(|item| item["nonce"].as_str())
-                        .filter(|nonce| Uuid::parse_str(nonce).is_ok_and(|value| value.to_string() == *nonce));
-                    let supported = !team_bound || key.starts_with("team-letter-") || key.starts_with("team-decision-");
+                    let source = fs::File::open(path)
+                        .ok()
+                        .and_then(|file| {
+                            let mut bytes = Vec::new();
+                            file.take(4097).read_to_end(&mut bytes).ok()?;
+                            if bytes.len() > 4096 {
+                                return None;
+                            }
+                            serde_json::from_slice::<Value>(&bytes).ok()
+                        })
+                        .and_then(|value| {
+                            if value["key"] != key || value["target"] != id {
+                                return None;
+                            }
+                            value["source"]
+                                .as_str()
+                                .filter(|source| {
+                                    source.len() <= 180 && !source.chars().any(char::is_control)
+                                })
+                                .map(str::to_owned)
+                        });
+                    let nonce = admission
+                        .as_ref()
+                        .and_then(|item| item["nonce"].as_str())
+                        .filter(|nonce| {
+                            Uuid::parse_str(nonce).is_ok_and(|value| value.to_string() == *nonce)
+                        });
+                    let supported = !team_bound
+                        || key.starts_with("team-letter-")
+                        || key.starts_with("team-decision-");
                     unknown_deliveries.push(json!({"key":key,"source":source,"nonce":nonce,"canDecide":supported && nonce.is_some()}));
                 }
             }
         }
     }
-    if admissions == 0 && settlements == 0 { return Ok(None); }
-    Ok(Some(json!({"pendingAdmissions":admissions,"activeAdmissions":active,"unknownAdmissions":unknown,"noRedeliveryDecisions":no_redelivery,"laterEvidence":later_evidence,"pendingSettlements":settlements,"unknownDeliveries":unknown_deliveries})))
+    if admissions == 0 && settlements == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        json!({"pendingAdmissions":admissions,"activeAdmissions":active,"unknownAdmissions":unknown,"noRedeliveryDecisions":no_redelivery,"laterEvidence":later_evidence,"pendingSettlements":settlements,"unknownDeliveries":unknown_deliveries}),
+    ))
 }
 
 pub(super) async fn inspect(
@@ -730,26 +843,50 @@ pub(super) fn bind_turn(chat: &mut Chat, entries: &[Value], request_index: usize
 }
 /// Resolve an exact provider terminal through tool entries to one tagged input.
 pub(super) fn tagged_input_for_terminal(
-    entries: &[Value], pending: &tiller_core::ChatPendingAttempt, terminal_id: &str, stop_reason: &str,
+    entries: &[Value],
+    pending: &tiller_core::ChatPendingAttempt,
+    terminal_id: &str,
+    stop_reason: &str,
 ) -> Option<String> {
     let mut lookup = HashMap::new();
     for entry in entries {
-        if let Some(id) = entry["id"].as_str() && lookup.insert(id, entry).is_some() { return None; }
+        if let Some(id) = entry["id"].as_str()
+            && lookup.insert(id, entry).is_some()
+        {
+            return None;
+        }
     }
     let terminal = lookup.get(terminal_id)?;
-    if terminal["message"]["role"] != "assistant" || terminal["message"]["stopReason"] != stop_reason { return None; }
-    let inputs: Vec<_> = entries.iter().filter(|entry| entry["message"]["role"] == "user"
-        && entry["message"]["tillerRequestId"] == pending.request_id
-        && entry["message"]["tillerAttemptId"] == pending.dispatch_id).collect();
-    let [input] = inputs.as_slice() else { return None };
+    if terminal["message"]["role"] != "assistant"
+        || terminal["message"]["stopReason"] != stop_reason
+    {
+        return None;
+    }
+    let inputs: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry["message"]["role"] == "user"
+                && entry["message"]["tillerRequestId"] == pending.request_id
+                && entry["message"]["tillerAttemptId"] == pending.dispatch_id
+        })
+        .collect();
+    let [input] = inputs.as_slice() else {
+        return None;
+    };
     let input_id = input["id"].as_str()?;
     let mut parent = terminal["parentId"].as_str();
     let mut seen = std::collections::HashSet::new();
     while let Some(id) = parent {
-        if id == input_id { return Some(input_id.to_owned()); }
-        if !seen.insert(id) { return None; }
+        if id == input_id {
+            return Some(input_id.to_owned());
+        }
+        if !seen.insert(id) {
+            return None;
+        }
         let previous = lookup.get(id)?;
-        if previous["message"]["role"] == "user" { return None; }
+        if previous["message"]["role"] == "user" {
+            return None;
+        }
         parent = previous["parentId"].as_str();
     }
     None
@@ -758,8 +895,9 @@ pub(super) fn tagged_input_for_terminal(
 pub(super) fn hydrate(registry: &Registry, data: &mut Workbench) -> io::Result<()> {
     for chat in &mut data.chats {
         let has_native = chat.messages.iter().any(|m| m.native_entry.is_some());
-        let pending_native = chat.pending_attempt.as_ref().is_some_and(|attempt|
-            attempt.transcript_id == chat.id && registry.get(&chat.id).is_ok());
+        let pending_native = chat.pending_attempt.as_ref().is_some_and(|attempt| {
+            attempt.transcript_id == chat.id && registry.get(&chat.id).is_ok()
+        });
         if !has_native && !pending_native {
             continue;
         }
@@ -785,39 +923,82 @@ pub(super) fn hydrate(registry: &Registry, data: &mut Workbench) -> io::Result<(
         // This does not establish provider settlement or authorize Retry.
         if let Some(pending) = &chat.pending_attempt
             && pending.transcript_id == chat.id
-            && chat.messages.get(pending.message_index).is_some_and(|message|
-                message.speaker == "You" && message.request_id.as_deref() == Some(pending.request_id.as_str()))
+            && chat
+                .messages
+                .get(pending.message_index)
+                .is_some_and(|message| {
+                    message.speaker == "You"
+                        && message.request_id.as_deref() == Some(pending.request_id.as_str())
+                })
         {
-            let inputs: Vec<_> = entries.iter().filter(|entry| entry["message"]["role"] == "user"
-                && entry["message"]["tillerRequestId"] == pending.request_id
-                && entry["message"]["tillerAttemptId"] == pending.dispatch_id).collect();
-            if let [input] = inputs.as_slice() && let Some(input_id) = input["id"].as_str() {
+            let inputs: Vec<_> = entries
+                .iter()
+                .filter(|entry| {
+                    entry["message"]["role"] == "user"
+                        && entry["message"]["tillerRequestId"] == pending.request_id
+                        && entry["message"]["tillerAttemptId"] == pending.dispatch_id
+                })
+                .collect();
+            if let [input] = inputs.as_slice()
+                && let Some(input_id) = input["id"].as_str()
+            {
                 let mut branch = std::collections::HashSet::new();
                 let mut cursor = entries.iter().rev().find_map(|entry| entry["id"].as_str());
                 while let Some(id) = cursor {
-                    if !branch.insert(id) { break; }
+                    if !branch.insert(id) {
+                        break;
+                    }
                     cursor = lookup.get(id).and_then(|entry| entry["parentId"].as_str());
                 }
-                let replies: Vec<_> = entries.iter().filter(|entry| {
-                    let Some(id) = entry["id"].as_str() else { return false };
-                    if !branch.contains(id) || entry["message"]["role"] != "assistant" || entry_text(entry).is_empty() { return false; }
-                    let mut parent = entry["parentId"].as_str();
-                    let mut visited = std::collections::HashSet::new();
-                    while let Some(id) = parent {
-                        if !visited.insert(id) { return false; }
-                        if id == input_id { return true; }
-                        let Some(ancestor) = lookup.get(id) else { return false };
-                        if ancestor["message"]["role"] == "user" { return false; }
-                        parent = ancestor["parentId"].as_str();
-                    }
-                    false
-                }).collect();
-                if let [reply] = replies.as_slice() && let Some(entry_id) = reply["id"].as_str()
-                    && !chat.messages.iter().any(|message| message.native_entry.as_deref() == Some(entry_id))
+                let replies: Vec<_> = entries
+                    .iter()
+                    .filter(|entry| {
+                        let Some(id) = entry["id"].as_str() else {
+                            return false;
+                        };
+                        if !branch.contains(id)
+                            || entry["message"]["role"] != "assistant"
+                            || entry_text(entry).is_empty()
+                        {
+                            return false;
+                        }
+                        let mut parent = entry["parentId"].as_str();
+                        let mut visited = std::collections::HashSet::new();
+                        while let Some(id) = parent {
+                            if !visited.insert(id) {
+                                return false;
+                            }
+                            if id == input_id {
+                                return true;
+                            }
+                            let Some(ancestor) = lookup.get(id) else {
+                                return false;
+                            };
+                            if ancestor["message"]["role"] == "user" {
+                                return false;
+                            }
+                            parent = ancestor["parentId"].as_str();
+                        }
+                        false
+                    })
+                    .collect();
+                if let [reply] = replies.as_slice()
+                    && let Some(entry_id) = reply["id"].as_str()
+                    && !chat
+                        .messages
+                        .iter()
+                        .any(|message| message.native_entry.as_deref() == Some(entry_id))
                 {
                     let text = entry_text(reply);
-                    let prior: Vec<_> = chat.messages.iter().enumerate().filter(|(_, message)|
-                        message.attempt_id.as_deref() == Some(pending.dispatch_id.as_str())).map(|(i, _)| i).collect();
+                    let prior: Vec<_> = chat
+                        .messages
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, message)| {
+                            message.attempt_id.as_deref() == Some(pending.dispatch_id.as_str())
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
                     if let [index] = prior.as_slice() {
                         if chat.messages[*index].text == text {
                             chat.messages[*index].native_entry = Some(entry_id.to_owned());
@@ -871,7 +1052,10 @@ pub(super) async fn wake_visible(app: &Arc<App>, id: &str) {
 }
 
 /// Explicit cross-session work can wake an unattended lane in its own project.
-pub(super) enum WakeSignal { Wake(String), Schedule }
+pub(super) enum WakeSignal {
+    Wake(String),
+    Schedule,
+}
 
 struct WakeReservation {
     app: Arc<App>,
@@ -882,8 +1066,16 @@ struct WakeReservation {
 
 impl WakeReservation {
     fn release(&mut self) {
-        if !self.armed || self.child_may_live { return; }
-        let dirty = self.app.native_wakes.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id).unwrap_or(false);
+        if !self.armed || self.child_may_live {
+            return;
+        }
+        let dirty = self
+            .app
+            .native_wakes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id)
+            .unwrap_or(false);
         self.armed = false;
         if dirty {
             request_wake(&self.app, &self.id);
@@ -911,13 +1103,24 @@ pub(super) fn request_wake(app: &App, id: &str) {
             return;
         }
     }
-    if app.native_wake_tx.send(WakeSignal::Wake(id.to_owned())).is_err() {
+    if app
+        .native_wake_tx
+        .send(WakeSignal::Wake(id.to_owned()))
+        .is_err()
+    {
         eprintln!("Native mail wake scheduler is unavailable; mail remains on disk.");
     }
 }
 
 pub(super) fn start_wake_scheduler(app: &Arc<App>) {
-    let Some(mut rx) = app.native_wake_rx.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let Some(mut rx) = app
+        .native_wake_rx
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
+        return;
+    };
     let app = Arc::downgrade(app);
     tokio::spawn(async move {
         while let Some(signal) = rx.recv().await {
@@ -934,8 +1137,17 @@ pub(super) fn start_wake_scheduler(app: &Arc<App>) {
             if action.await.is_err() {
                 eprintln!("Native mail wake failed; rechecking durable mail.");
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                let chats: Vec<_> = app.data.lock().await.chats.iter().map(|chat| chat.id.clone()).collect();
-                for chat in chats { request_wake(&app, &chat); }
+                let chats: Vec<_> = app
+                    .data
+                    .lock()
+                    .await
+                    .chats
+                    .iter()
+                    .map(|chat| chat.id.clone())
+                    .collect();
+                for chat in chats {
+                    request_wake(&app, &chat);
+                }
                 if app.native_wake_tx.send(WakeSignal::Schedule).is_err() {
                     eprintln!("Could not re-arm queued runs after native wake failure.");
                 }
@@ -950,8 +1162,14 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
         // reserving this set, closing the prepare-to-spawn race.
         let jobs = app.chat_jobs.lock().await;
         let data = app.data.lock().await;
-        if jobs.contains_key(id) || data.runs.iter().any(|run| run.chat_id == id && (super::run_queue::working(&run.status) || run.cleanup_unknown))
-            || !data.chats.iter().any(|chat| chat.id == id && !chat.archived && !chat.busy && chat.pending_attempt.is_none()) {
+        if jobs.contains_key(id)
+            || data.runs.iter().any(|run| {
+                run.chat_id == id && (super::run_queue::working(&run.status) || run.cleanup_unknown)
+            })
+            || !data.chats.iter().any(|chat| {
+                chat.id == id && !chat.archived && !chat.busy && chat.pending_attempt.is_none()
+            })
+        {
             return;
         }
         let mut wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
@@ -961,7 +1179,12 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
         }
         wakes.insert(id.into(), false);
     }
-    let reservation = WakeReservation { app: Arc::clone(app), id: id.to_owned(), armed: true, child_may_live: false };
+    let reservation = WakeReservation {
+        app: Arc::clone(app),
+        id: id.to_owned(),
+        armed: true,
+        child_may_live: false,
+    };
     let Some(prepared) = addressed_command(app, id).await else {
         return;
     };
@@ -1024,7 +1247,10 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 let _wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
                 let pending = match pending_addressed(&app.engine.native_registry(), &id, &mail) {
                     Ok(pending) => pending,
-                    Err(error) => { eprintln!("Could not validate a mail disposition: {}", error.kind()); return; }
+                    Err(error) => {
+                        eprintln!("Could not validate a mail disposition: {}", error.kind());
+                        return;
+                    }
                 };
                 let finished = !clean_exit || pending.is_empty() || pending == addressed;
                 if finished {
@@ -1046,7 +1272,11 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
     });
 }
 
-fn pending_addressed(registry: &Registry, id: &str, mail: &FsPath) -> io::Result<HashSet<OsString>> {
+fn pending_addressed(
+    registry: &Registry,
+    id: &str,
+    mail: &FsPath,
+) -> io::Result<HashSet<OsString>> {
     let mut pending = HashSet::new();
     let mail_entries = match fs::read_dir(mail) {
         Ok(entries) => Some(entries),
@@ -1055,10 +1285,18 @@ fn pending_addressed(registry: &Registry, id: &str, mail: &FsPath) -> io::Result
     };
     for entry in mail_entries.into_iter().flatten() {
         let entry = entry?;
-        if entry.path().extension().is_none_or(|s| s != "json") || entry.path().with_extension("received").exists() { continue; }
+        if entry.path().extension().is_none_or(|s| s != "json")
+            || entry.path().with_extension("received").exists()
+        {
+            continue;
+        }
         let name = entry.file_name();
-        let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
-        if !registry.no_redelivery(id, key)? { pending.insert(name); }
+        let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+            continue;
+        };
+        if !registry.no_redelivery(id, key)? {
+            pending.insert(name);
+        }
     }
     let recovery_entries = match fs::read_dir(mail.join("recovery")) {
         Ok(entries) => Some(entries),
@@ -1069,12 +1307,21 @@ fn pending_addressed(registry: &Registry, id: &str, mail: &FsPath) -> io::Result
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.ends_with(".json") { continue; }
-        if name.starts_with("settlement-") { pending.insert(OsString::from("tiller-mail-recovery")); continue; }
+        if !name.ends_with(".json") {
+            continue;
+        }
+        if name.starts_with("settlement-") {
+            pending.insert(OsString::from("tiller-mail-recovery"));
+            continue;
+        }
         if name.starts_with("admission-") {
             let record: Value = serde_json::from_reader(fs::File::open(entry.path())?)?;
-            let key = record["key"].as_str().ok_or_else(|| io::Error::other("Invalid saved mail admission"))?;
-            if !registry.no_redelivery(id, key)? { pending.insert(OsString::from("tiller-mail-recovery")); }
+            let key = record["key"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("Invalid saved mail admission"))?;
+            if !registry.no_redelivery(id, key)? {
+                pending.insert(OsString::from("tiller-mail-recovery"));
+            }
         }
     }
     Ok(pending)
@@ -1228,10 +1475,17 @@ pub(super) async fn decide_mail_recovery(
     let registry = registry_for(&app, &pid, &id).await?;
     {
         let _serial = app.decision_update.lock().await;
-        match fs::symlink_metadata(registry.directory(&id).map_err(native_error)?.join("team-binding.json")) {
+        match fs::symlink_metadata(
+            registry
+                .directory(&id)
+                .map_err(native_error)?
+                .join("team-binding.json"),
+        ) {
             Ok(_) => super::teams::decide_team_mail(&app, &id, &key, &decision.nonce)
                 .map_err(|message| error(StatusCode::CONFLICT, message))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => registry.record_no_redelivery(&id, &key, &decision.nonce, &decision.nonce).map_err(native_error)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => registry
+                .record_no_redelivery(&id, &key, &decision.nonce, &decision.nonce)
+                .map_err(native_error)?,
             Err(e) => return Err(native_error(e)),
         }
     }
@@ -1770,32 +2024,72 @@ mod mail_expiry_tests {
         let temp = tempfile::tempdir().unwrap();
         let registry = Registry::at(temp.path());
         let session = registry.create(temp.path()).unwrap();
-        let dir = registry.directory(&session.id).unwrap().join("mail/recovery");
+        let dir = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("mail/recovery");
         fs::create_dir_all(&dir).unwrap();
         let key = "peer:example";
         let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
-        fs::write(dir.join(format!("admission-{digest}.json")),
-            json!({"session":session.id,"key":key,"nonce":"private-nonce"}).to_string()).unwrap();
+        fs::write(
+            dir.join(format!("admission-{digest}.json")),
+            json!({"session":session.id,"key":key,"nonce":"private-nonce"}).to_string(),
+        )
+        .unwrap();
         fs::write(dir.join("settlement-one.json"), "private message").unwrap();
-        let unknown = mail_recovery_status(&registry, &session.id, None).unwrap().unwrap();
+        let unknown = mail_recovery_status(&registry, &session.id, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(unknown["unknownAdmissions"], 1);
         assert_eq!(unknown["pendingSettlements"], 1);
         assert!(!unknown.to_string().contains("private"));
-        fs::write(dir.parent().unwrap().join(format!("{key}.json")),
-            json!({"key":key,"target":session.id,"source":"service"}).to_string()).unwrap();
-        assert_eq!(mail_recovery_status(&registry, &session.id, None).unwrap().unwrap()["unknownDeliveries"][0]["source"], "service");
-        fs::write(dir.parent().unwrap().join(format!("{key}.json")),
-            json!({"key":key,"target":"other","source":"wrong"}).to_string()).unwrap();
-        assert!(mail_recovery_status(&registry, &session.id, None).unwrap().unwrap()["unknownDeliveries"][0]["source"].is_null());
+        fs::write(
+            dir.parent().unwrap().join(format!("{key}.json")),
+            json!({"key":key,"target":session.id,"source":"service"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            mail_recovery_status(&registry, &session.id, None)
+                .unwrap()
+                .unwrap()["unknownDeliveries"][0]["source"],
+            "service"
+        );
+        fs::write(
+            dir.parent().unwrap().join(format!("{key}.json")),
+            json!({"key":key,"target":"other","source":"wrong"}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            mail_recovery_status(&registry, &session.id, None)
+                .unwrap()
+                .unwrap()["unknownDeliveries"][0]["source"]
+                .is_null()
+        );
         fs::write(dir.join(format!("admission-{digest}.json")),
             json!({"session":session.id,"key":key,"nonce":"private-nonce","epoch":"owner-a","at":evidence_now()}).to_string()).unwrap();
-        let active = mail_recovery_status(&registry, &session.id, Some(&json!({"epoch":"owner-a","busy":true}))).unwrap().unwrap();
+        let active = mail_recovery_status(
+            &registry,
+            &session.id,
+            Some(&json!({"epoch":"owner-a","busy":true})),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(active["activeAdmissions"], 1);
         assert_eq!(active["unknownAdmissions"], 0);
-        assert_eq!(mail_recovery_status(&registry, &session.id, Some(&json!({"epoch":"owner-b"}))).unwrap().unwrap()["unknownAdmissions"], 1);
+        assert_eq!(
+            mail_recovery_status(&registry, &session.id, Some(&json!({"epoch":"owner-b"})))
+                .unwrap()
+                .unwrap()["unknownAdmissions"],
+            1
+        );
         fs::write(dir.join(format!("observed-{digest}.json")),
             json!({"session":session.id,"key":key,"nonce":"private-nonce","operationId":"operation"}).to_string()).unwrap();
-        assert_eq!(mail_recovery_status(&registry, &session.id, None).unwrap().unwrap()["unknownAdmissions"], 0);
+        assert_eq!(
+            mail_recovery_status(&registry, &session.id, None)
+                .unwrap()
+                .unwrap()["unknownAdmissions"],
+            0
+        );
     }
 
     #[test]

@@ -756,8 +756,14 @@ pub(super) async fn history(
     }
     let registry = app.engine.native_registry();
     let _admission = if command["action"] == "fork" && registry.get(session).is_ok() {
-        Some(registry.lock_admission(session).map_err(|problem| error(StatusCode::CONFLICT, problem.to_string()))?)
-    } else { None };
+        Some(
+            registry
+                .lock_admission(session)
+                .map_err(|problem| error(StatusCode::CONFLICT, problem.to_string()))?,
+        )
+    } else {
+        None
+    };
     let result = app
         .engine
         .session_history(&context.cwd, session, command.clone())

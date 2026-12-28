@@ -374,7 +374,13 @@ pub(super) async fn snapshot(
     }
     let registry = app.engine.native_registry();
     let mut pending = Vec::new();
-    let wakes: std::collections::HashSet<_> = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+    let wakes: std::collections::HashSet<_> = app
+        .native_wakes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .cloned()
+        .collect();
     let wake_processes = app.native_wake_processes.lock().await.clone();
     for team in board["teams"].as_array_mut().unwrap() {
         if team["planningStopped"] != true
@@ -848,7 +854,9 @@ pub(super) async fn command(
 ) -> ResultJson {
     origin(&app, &headers)?;
     let serial_lane_change = request.command["kind"] == "edit_lane"
-        && ["environment", "projectId"].iter().any(|key| request.command["changes"].get(*key).is_some());
+        && ["environment", "projectId"]
+            .iter()
+            .any(|key| request.command["changes"].get(*key).is_some());
     let mut lane_handoff = None;
     if tiller_channel::private(&request.command.to_string()) {
         return Err(error(
@@ -1114,43 +1122,105 @@ pub(super) async fn command(
     // the lane. A parked worker must drain and acknowledge retirement first.
     let mut handoff_session = None;
     let _handoff_guards = if request.command["kind"] == "edit_lane"
-        && ["environment", "projectId"].iter().any(|key| request.command["changes"].get(*key).is_some())
+        && ["environment", "projectId"]
+            .iter()
+            .any(|key| request.command["changes"].get(*key).is_some())
     {
         let retry = request.clone();
         let pid = project.clone();
-        let Json(replayed) = read(&app, &project, move |store| store.replay(&pid, &retry).map(|receipt| json!({"receipt":receipt}))).await?;
-        if !replayed["receipt"].is_null() { return Ok(Json(replayed["receipt"].clone())); }
-        let team_id = request.team_id.clone().ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a team."))?;
-        let lane_id = request.command["laneId"].as_str().ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a lane."))?.to_owned();
+        let Json(replayed) = read(&app, &project, move |store| {
+            store
+                .replay(&pid, &retry)
+                .map(|receipt| json!({"receipt":receipt}))
+        })
+        .await?;
+        if !replayed["receipt"].is_null() {
+            return Ok(Json(replayed["receipt"].clone()));
+        }
+        let team_id = request
+            .team_id
+            .clone()
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a team."))?;
+        let lane_id = request.command["laneId"]
+            .as_str()
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a lane."))?
+            .to_owned();
         let pid = project.clone();
         let Json(team) = read(&app, &project, move |store| store.team(&pid, &team_id)).await?;
         if request.revision.is_none() || request.revision != team["revision"].as_u64() {
-            return Err(error(StatusCode::CONFLICT, "Team changed; reload and retry."));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Team changed; reload and retry.",
+            ));
         }
-        let lane = team["lanes"].as_array().into_iter().flatten().find(|lane| lane["id"] == lane_id)
+        let lane = team["lanes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|lane| lane["id"] == lane_id)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Lane not found."))?;
         let changes = &request.command["changes"];
-        if ["environment", "projectId"].iter().any(|key| changes.get(*key).is_some_and(|value| value != &lane[*key])) {
+        if ["environment", "projectId"]
+            .iter()
+            .any(|key| changes.get(*key).is_some_and(|value| value != &lane[*key]))
+        {
             if let Some(session) = lane["session"]["id"].as_str() {
-                tokio::time::timeout(std::time::Duration::from_secs(5), app.engine.handoff_for_supervision(session)).await
-                    .map_err(|_| error(StatusCode::CONFLICT, "The lane is still finishing mail. Try again when it finishes."))?
-                    .map_err(|_| error(StatusCode::CONFLICT, "The lane session still has a writer. Try again when it finishes."))?;
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    app.engine.handoff_for_supervision(session),
+                )
+                .await
+                .map_err(|_| {
+                    error(
+                        StatusCode::CONFLICT,
+                        "The lane is still finishing mail. Try again when it finishes.",
+                    )
+                })?
+                .map_err(|_| {
+                    error(
+                        StatusCode::CONFLICT,
+                        "The lane session still has a writer. Try again when it finishes.",
+                    )
+                })?;
                 lane_handoff = Some(Arc::clone(&app.decision_update).lock_owned().await);
                 let registry = app.engine.native_registry();
-                let admission = registry.lock_admission(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-                let path = registry.directory(session).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.join("writer.lock");
+                let admission = registry
+                    .lock_admission(session)
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                let path = registry
+                    .directory(session)
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+                    .join("writer.lock");
                 use std::os::unix::fs::OpenOptionsExt;
-                let writer = fs::File::options().read(true).write(true).create(true).truncate(false).custom_flags(libc::O_NOFOLLOW)
-                    .open(path).map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-                if !writer.metadata().map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?.is_file() {
+                let writer = fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(path)
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                if !writer
+                    .metadata()
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+                    .is_file()
+                {
                     return Err(error(StatusCode::CONFLICT, "Invalid lane writer lock."));
                 }
-                writer.try_lock().map_err(|_| error(StatusCode::CONFLICT, "The lane session still has a writer."))?;
+                writer.try_lock().map_err(|_| {
+                    error(StatusCode::CONFLICT, "The lane session still has a writer.")
+                })?;
                 handoff_session = Some((lane_id, session.to_owned()));
                 Some((admission, writer))
-            } else { None }
-        } else { None }
-    } else { None };
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     if serial_lane_change && lane_handoff.is_none() {
         lane_handoff = Some(Arc::clone(&app.decision_update).lock_owned().await);
     }
@@ -1201,10 +1271,25 @@ pub(super) async fn command(
         let _handoff_guards = _handoff_guards;
         let _lane_handoff = lane_handoff;
         if let Some((lane_id, session)) = handoff_session {
-            if let Some(receipt) = store.replay(&id, &request)? { return Ok(receipt); }
-            let team = store.team(&id, request.team_id.as_deref().ok_or_else(|| Error::Invalid("Choose a team".into()))?)?;
-            if !team["lanes"].as_array().into_iter().flatten().any(|lane| lane["id"] == lane_id && lane["session"]["id"] == session) {
-                return Err(Error::Conflict("The lane session changed while preparing the handoff".into()));
+            if let Some(receipt) = store.replay(&id, &request)? {
+                return Ok(receipt);
+            }
+            let team = store.team(
+                &id,
+                request
+                    .team_id
+                    .as_deref()
+                    .ok_or_else(|| Error::Invalid("Choose a team".into()))?,
+            )?;
+            if !team["lanes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|lane| lane["id"] == lane_id && lane["session"]["id"] == session)
+            {
+                return Err(Error::Conflict(
+                    "The lane session changed while preparing the handoff".into(),
+                ));
             }
         }
         if let Some(session) = check_session {
@@ -1989,7 +2074,9 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
     let _mail_decisions = app.decision_update.lock().await;
     let project = team["projectId"].as_str().ok_or("Missing team project")?;
     let team_id = team["id"].as_str().ok_or("Missing team identity")?;
-    let latest = Store::open(&app.runtime.join("teams")).and_then(|store| store.team(project, team_id)).map_err(|e| format!("{e:?}"))?;
+    let latest = Store::open(&app.runtime.join("teams"))
+        .and_then(|store| store.team(project, team_id))
+        .map_err(|e| format!("{e:?}"))?;
     let team = &latest;
     let registry = app.engine.native_registry();
     let mut wakes = HashSet::new();
@@ -2077,15 +2164,22 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                 let mut acknowledged = false;
                 for old in l["previousSessions"].as_array().into_iter().flatten() {
                     let old_id = old["id"].as_str().ok_or("Missing prior session ID")?;
-                    let dir = registry
-                        .directory(old_id)
+                    let dir = registry.directory(old_id).map_err(|e| e.to_string())?;
+                    if registry
+                        .no_redelivery(old_id, &key)
+                        .map_err(|e| e.to_string())?
+                    {
+                        let prior: Value = serde_json::from_slice(
+                            &fs::read(dir.join("mail").join(format!("{key}.json")))
+                                .map_err(|e| e.to_string())?,
+                        )
                         .map_err(|e| e.to_string())?;
-                    if registry.no_redelivery(old_id, &key).map_err(|e| e.to_string())? {
-                        let prior: Value = serde_json::from_slice(&fs::read(dir.join("mail").join(format!("{key}.json"))).map_err(|e| e.to_string())?)
-                            .map_err(|e| e.to_string())?;
-                        if prior["source"] == source && prior["origin_entry"] == item["entryId"]
-                            && prior["delivery"]["teamId"] == team["id"] && prior["delivery"]["boardItem"] == id
-                            && prior["delivery"]["boardKind"] == kind {
+                        if prior["source"] == source
+                            && prior["origin_entry"] == item["entryId"]
+                            && prior["delivery"]["teamId"] == team["id"]
+                            && prior["delivery"]["boardItem"] == id
+                            && prior["delivery"]["boardKind"] == kind
+                        {
                             acknowledged = true;
                             break;
                         }
@@ -2106,10 +2200,13 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue 'item,
                         Err(error) => return Err(error.to_string()),
                     };
-                    let admission = dir.join("mail/recovery").join(format!("admission-{:x}.json", Sha256::digest(key.as_bytes())));
+                    let admission = dir.join("mail/recovery").join(format!(
+                        "admission-{:x}.json",
+                        Sha256::digest(key.as_bytes())
+                    ));
                     match fs::symlink_metadata(admission) {
                         Ok(_) => continue 'item,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                         Err(error) => return Err(error.to_string()),
                     }
                     previous_guards.push(guard);
@@ -2123,12 +2220,21 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                 .map_err(|e| e.to_string())?
                 .join("mail")
                 .join(format!("{key}.json"));
-            if registry.no_redelivery(target, &key).map_err(|e| e.to_string())? {
-                let prior: Value = serde_json::from_slice(&fs::read(&file).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-                if prior["source"] == source && prior["origin_entry"] == item["entryId"]
-                    && prior["delivery"]["teamId"] == team["id"] && prior["delivery"]["boardItem"] == id
-                    && prior["delivery"]["boardKind"] == kind { continue; }
+            if registry
+                .no_redelivery(target, &key)
+                .map_err(|e| e.to_string())?
+            {
+                let prior: Value =
+                    serde_json::from_slice(&fs::read(&file).map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                if prior["source"] == source
+                    && prior["origin_entry"] == item["entryId"]
+                    && prior["delivery"]["teamId"] == team["id"]
+                    && prior["delivery"]["boardItem"] == id
+                    && prior["delivery"]["boardKind"] == kind
+                {
+                    continue;
+                }
                 return Err("A delivery disposition does not match the current board item".into());
             }
             if file.with_extension("received").exists() {
@@ -2162,7 +2268,9 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
         }
     }
     drop(_mail_decisions);
-    for target in wakes { native_sessions::wake_addressed(app, &target).await; }
+    for target in wakes {
+        native_sessions::wake_addressed(app, &target).await;
+    }
     Ok(())
 }
 
@@ -2178,10 +2286,20 @@ fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
         Err(e) => return Err(e.to_string()),
     };
-    let writer = fs::File::options().read(true).write(true).create(true).truncate(false)
-        .custom_flags(libc::O_NOFOLLOW).open(dir.join("writer.lock")).map_err(|e| e.to_string())?;
-    if !writer.metadata().map_err(|e| e.to_string())?.is_file() { return Err("Invalid session writer lock".into()); }
-    if writer.try_lock().is_err() { return Ok(()); }
+    let writer = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join("writer.lock"))
+        .map_err(|e| e.to_string())?;
+    if !writer.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Invalid session writer lock".into());
+    }
+    if writer.try_lock().is_err() {
+        return Ok(());
+    }
     let recovery = dir.join("mail/recovery");
     let files = match fs::read_dir(&recovery) {
         Ok(files) => files,
@@ -2189,57 +2307,114 @@ fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     };
     let read = |path: &FsPath| -> Result<Value, String> {
-        let file = fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| e.to_string())?;
-        if !file.metadata().map_err(|e| e.to_string())?.is_file() { return Err("Invalid saved mail evidence".into()); }
+        let file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("Invalid saved mail evidence".into());
+        }
         let mut bytes = Vec::new();
-        file.take(1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if bytes.len() > 1024 * 1024 { return Err("Saved mail evidence is too large".into()); }
+        file.take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("Saved mail evidence is too large".into());
+        }
         serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     };
     let history = registry.entries(session).map_err(|e| e.to_string())?;
-    let entries: HashMap<&str, &Value> = history.iter().filter_map(|e| Some((e["id"].as_str()?, e))).collect();
+    let entries: HashMap<&str, &Value> = history
+        .iter()
+        .filter_map(|e| Some((e["id"].as_str()?, e)))
+        .collect();
     for file in files {
         let file = file.map_err(|e| e.to_string())?;
         let name = file.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.starts_with("settlement-") || !name.ends_with(".json") { continue; }
+        if !name.starts_with("settlement-") || !name.ends_with(".json") {
+            continue;
+        }
         let result = (|| -> Result<(), String> {
-        let saved = read(&file.path())?;
-        if !matches!(saved["operation"].as_str(), Some("board_settled" | "team_plan_settled")) { return Ok(()); }
-        let request = saved["request"].as_str().filter(|s| !s.is_empty() && s.len() <= 128).ok_or("Invalid settlement identity")?;
-        if name != format!("settlement-{:x}.json", Sha256::digest(request.as_bytes())) { return Err("Settlement filename changed".into()); }
-        let key = saved["key"].as_str().ok_or("Missing delivery identity")?;
-        let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
-        let admission = read(&recovery.join(format!("admission-{hash}.json")))?;
-        let observed = read(&recovery.join(format!("observed-{hash}.json")))?;
-        if admission["version"] != 1 || observed["version"] != 1 || admission["session"] != session || observed["session"] != session
-            || admission["key"] != key || observed["key"] != key || admission["nonce"] != saved["nonce"]
-            || observed["nonce"] != saved["nonce"] || observed["operationId"].as_str().is_none_or(str::is_empty) { return Err("Saved delivery evidence does not match".into()); }
-        let Some(delivery_id) = saved["deliveryEntry"].as_str() else { return Err("Missing saved delivery entry".into()) };
-        let mut cursor = saved["entry"].as_str();
-        let mut delivery = None;
-        for _ in 0..entries.len() {
-            let Some(entry) = cursor.and_then(|id| entries.get(id)) else { break };
-            if entry["id"] == delivery_id { delivery = Some(*entry); break; }
-            cursor = entry["parentId"].as_str();
-        }
-        let Some(delivery) = delivery else { return Err("Saved delivery is not in its history".into()) };
-        if !saved_mail_settlement_receipt(app, session, &saved, delivery)? { return Ok(()); }
-        let completed = json!({"version":1,"session":session,"request":request,"key":key,"nonce":saved["nonce"]});
-        let target = recovery.join(format!("completed-{:x}.json", Sha256::digest(request.as_bytes())));
-        let mut staged = tempfile::NamedTempFile::new_in(&recovery).map_err(|e| e.to_string())?;
-        staged.write_all(completed.to_string().as_bytes()).map_err(|e| e.to_string())?;
-        staged.as_file().sync_all().map_err(|e| e.to_string())?;
-        match staged.persist_noclobber(&target) {
-            Ok(_) => fs::File::open(&recovery).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?,
-            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-                if read(&target)? != completed { return Err("Saved settlement completion changed".into()); }
+            let saved = read(&file.path())?;
+            if !matches!(
+                saved["operation"].as_str(),
+                Some("board_settled" | "team_plan_settled")
+            ) {
+                return Ok(());
             }
-            Err(e) => return Err(e.error.to_string()),
-        }
-        Ok(())
+            let request = saved["request"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .ok_or("Invalid settlement identity")?;
+            if name != format!("settlement-{:x}.json", Sha256::digest(request.as_bytes())) {
+                return Err("Settlement filename changed".into());
+            }
+            let key = saved["key"].as_str().ok_or("Missing delivery identity")?;
+            let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+            let admission = read(&recovery.join(format!("admission-{hash}.json")))?;
+            let observed = read(&recovery.join(format!("observed-{hash}.json")))?;
+            if admission["version"] != 1
+                || observed["version"] != 1
+                || admission["session"] != session
+                || observed["session"] != session
+                || admission["key"] != key
+                || observed["key"] != key
+                || admission["nonce"] != saved["nonce"]
+                || observed["nonce"] != saved["nonce"]
+                || observed["operationId"].as_str().is_none_or(str::is_empty)
+            {
+                return Err("Saved delivery evidence does not match".into());
+            }
+            let Some(delivery_id) = saved["deliveryEntry"].as_str() else {
+                return Err("Missing saved delivery entry".into());
+            };
+            let mut cursor = saved["entry"].as_str();
+            let mut delivery = None;
+            for _ in 0..entries.len() {
+                let Some(entry) = cursor.and_then(|id| entries.get(id)) else {
+                    break;
+                };
+                if entry["id"] == delivery_id {
+                    delivery = Some(*entry);
+                    break;
+                }
+                cursor = entry["parentId"].as_str();
+            }
+            let Some(delivery) = delivery else {
+                return Err("Saved delivery is not in its history".into());
+            };
+            if !saved_mail_settlement_receipt(app, session, &saved, delivery)? {
+                return Ok(());
+            }
+            let completed = json!({"version":1,"session":session,"request":request,"key":key,"nonce":saved["nonce"]});
+            let target = recovery.join(format!(
+                "completed-{:x}.json",
+                Sha256::digest(request.as_bytes())
+            ));
+            let mut staged =
+                tempfile::NamedTempFile::new_in(&recovery).map_err(|e| e.to_string())?;
+            staged
+                .write_all(completed.to_string().as_bytes())
+                .map_err(|e| e.to_string())?;
+            staged.as_file().sync_all().map_err(|e| e.to_string())?;
+            match staged.persist_noclobber(&target) {
+                Ok(_) => fs::File::open(&recovery)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|e| e.to_string())?,
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                    if read(&target)? != completed {
+                        return Err("Saved settlement completion changed".into());
+                    }
+                }
+                Err(e) => return Err(e.error.to_string()),
+            }
+            Ok(())
         })();
-        if let Err(problem) = result { eprintln!("Historical mail record {name} remains pending: {problem}"); }
+        if let Err(problem) = result {
+            eprintln!("Historical mail record {name} remains pending: {problem}");
+        }
     }
     Ok(())
 }
@@ -2782,62 +2957,140 @@ fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
 }
 
 /// Called under decision_update, which also serializes board delivery.
-pub(super) fn decide_team_mail(app: &App, session: &str, key: &str, nonce: &str) -> Result<(), String> {
-    if key.len() > 180 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_: .".contains(&b) && b != b' ') {
+pub(super) fn decide_team_mail(
+    app: &App,
+    session: &str,
+    key: &str,
+    nonce: &str,
+) -> Result<(), String> {
+    if key.len() > 180
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_: .".contains(&b) && b != b' ')
+    {
         return Err("Invalid delivery identity".into());
     }
     let registry = app.engine.native_registry();
     let dir = registry.directory(session).map_err(|e| e.to_string())?;
-    let binding: Binding = serde_json::from_reader(fs::File::open(dir.join("team-binding.json")).map_err(|e| e.to_string())?)
-        .map_err(|_| "Invalid team binding")?;
-    let (kind, item_id) = key.strip_prefix("team-letter-").map(|id| ("letter", id))
-        .or_else(|| key.strip_prefix("team-decision-").map(|id| ("decision", id)))
+    let binding: Binding = serde_json::from_reader(
+        fs::File::open(dir.join("team-binding.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|_| "Invalid team binding")?;
+    let (kind, item_id) = key
+        .strip_prefix("team-letter-")
+        .map(|id| ("letter", id))
+        .or_else(|| {
+            key.strip_prefix("team-decision-")
+                .map(|id| ("decision", id))
+        })
         .ok_or("This team delivery needs separate recovery")?;
-    let team = Store::open(&app.runtime.join("teams")).and_then(|store| store.team(&binding.project, &binding.team)).map_err(|e| format!("{e:?}"))?;
+    let team = Store::open(&app.runtime.join("teams"))
+        .and_then(|store| store.team(&binding.project, &binding.team))
+        .map_err(|e| format!("{e:?}"))?;
     if binding.lane.is_none() {
         if binding.team != session || team["manager"]["id"] != session {
             return Err("Manager delivery needs separate recovery".into());
         }
-        let item = team[if kind == "letter" { "channel" } else { "inbox" }].as_array().into_iter().flatten().find(|item| item["id"] == item_id)
+        let item = team[if kind == "letter" { "channel" } else { "inbox" }]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == item_id)
             .ok_or("Original team message is unavailable")?;
-        let envelope: Value = serde_json::from_reader(fs::File::open(dir.join("mail").join(format!("{key}.json"))).map_err(|e| e.to_string())?)
-            .map_err(|_| "Invalid original delivery")?;
-        let source = if kind == "letter" { item["from"].as_str().unwrap_or("service") } else { "human" };
+        let envelope: Value = serde_json::from_reader(
+            fs::File::open(dir.join("mail").join(format!("{key}.json")))
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|_| "Invalid original delivery")?;
+        let source = if kind == "letter" {
+            item["from"].as_str().unwrap_or("service")
+        } else {
+            "human"
+        };
         let addressed = if kind == "letter" {
-            item["to"] == session || source == "human" && matches!(item["to"].as_str(), Some("team" | "manager"))
-        } else { item["status"] == "answered" && (item["sessionId"] == session || item["sessionId"].is_null() && item["laneId"].is_null()) };
-        if source == "service" || !addressed
-            || envelope["source"] != source || envelope["origin_entry"] != item["entryId"] || envelope["target"] != session
-            || envelope["delivery"]["teamId"] != binding.team || envelope["delivery"]["boardItem"] != item_id
-            || envelope["delivery"]["boardKind"] != kind {
+            item["to"] == session
+                || source == "human" && matches!(item["to"].as_str(), Some("team" | "manager"))
+        } else {
+            item["status"] == "answered"
+                && (item["sessionId"] == session
+                    || item["sessionId"].is_null() && item["laneId"].is_null())
+        };
+        if source == "service"
+            || !addressed
+            || envelope["source"] != source
+            || envelope["origin_entry"] != item["entryId"]
+            || envelope["target"] != session
+            || envelope["delivery"]["teamId"] != binding.team
+            || envelope["delivery"]["boardItem"] != item_id
+            || envelope["delivery"]["boardKind"] != kind
+        {
             return Err("Original delivery no longer matches this team message".into());
         }
-        return registry.record_team_no_redelivery(session, key, nonce, nonce).map_err(|e| e.to_string());
+        return registry
+            .record_team_no_redelivery(session, key, nonce, nonce)
+            .map_err(|e| e.to_string());
     }
     let lane_id = binding.lane.as_ref().ok_or("Missing team lane")?;
-    let lane = team["lanes"].as_array().into_iter().flatten().find(|lane| lane["id"] == *lane_id).ok_or("Lane is unavailable")?;
-    let sessions: Vec<&str> = lane["previousSessions"].as_array().into_iter().flatten().filter_map(|old| old["id"].as_str())
-        .chain(lane["session"]["id"].as_str()).collect();
-    let position = sessions.iter().position(|id| *id == session).ok_or("Session is no longer part of this lane")?;
+    let lane = team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|lane| lane["id"] == *lane_id)
+        .ok_or("Lane is unavailable")?;
+    let sessions: Vec<&str> = lane["previousSessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|old| old["id"].as_str())
+        .chain(lane["session"]["id"].as_str())
+        .collect();
+    let position = sessions
+        .iter()
+        .position(|id| *id == session)
+        .ok_or("Session is no longer part of this lane")?;
     for successor in &sessions[position + 1..] {
-        let path = registry.directory(successor).map_err(|e| e.to_string())?.join("mail").join(format!("{key}.json"));
+        let path = registry
+            .directory(successor)
+            .map_err(|e| e.to_string())?
+            .join("mail")
+            .join(format!("{key}.json"));
         match fs::symlink_metadata(path) {
             Ok(_) => return Err("This message already reached a replacement session. Inspect that session before deciding.".into()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {},
             Err(e) => return Err(e.to_string()),
         }
     }
-    let item = team[if kind == "letter" { "channel" } else { "inbox" }].as_array().into_iter().flatten()
-        .find(|item| item["id"] == item_id).ok_or("Original team message is unavailable")?;
-    let envelope: Value = serde_json::from_reader(fs::File::open(dir.join("mail").join(format!("{key}.json"))).map_err(|e| e.to_string())?)
-        .map_err(|_| "Invalid original delivery")?;
-    let source = if kind == "letter" { item["from"].as_str().unwrap_or("service") } else { "human" };
-    if envelope["source"] != source || envelope["origin_entry"] != item["entryId"] || envelope["target"] != session
-        || envelope["delivery"]["teamId"] != binding.team || envelope["delivery"]["boardItem"] != item_id
-        || envelope["delivery"]["boardKind"] != kind || (item["to"] != *lane_id && item["to"] != session && item["laneId"] != *lane_id && item["sessionId"] != session) {
+    let item = team[if kind == "letter" { "channel" } else { "inbox" }]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == item_id)
+        .ok_or("Original team message is unavailable")?;
+    let envelope: Value = serde_json::from_reader(
+        fs::File::open(dir.join("mail").join(format!("{key}.json"))).map_err(|e| e.to_string())?,
+    )
+    .map_err(|_| "Invalid original delivery")?;
+    let source = if kind == "letter" {
+        item["from"].as_str().unwrap_or("service")
+    } else {
+        "human"
+    };
+    if envelope["source"] != source
+        || envelope["origin_entry"] != item["entryId"]
+        || envelope["target"] != session
+        || envelope["delivery"]["teamId"] != binding.team
+        || envelope["delivery"]["boardItem"] != item_id
+        || envelope["delivery"]["boardKind"] != kind
+        || (item["to"] != *lane_id
+            && item["to"] != session
+            && item["laneId"] != *lane_id
+            && item["sessionId"] != session)
+    {
         return Err("Original delivery no longer matches this team message".into());
     }
-    registry.record_team_no_redelivery(session, key, nonce, nonce).map_err(|e| e.to_string())
+    registry
+        .record_team_no_redelivery(session, key, nonce, nonce)
+        .map_err(|e| e.to_string())
 }
 
 /// Prepare an explicit, task-scoped grant for a phone approval. The live effect
@@ -3574,48 +3827,106 @@ fn release_board_slot(
 }
 
 /// Confirm an earlier writer's settlement only when its exact team event was committed.
-pub(super) fn saved_mail_settlement_receipt(app: &App, session: &str, saved: &Value, delivery: &Value) -> Result<bool, String> {
+pub(super) fn saved_mail_settlement_receipt(
+    app: &App,
+    session: &str,
+    saved: &Value,
+    delivery: &Value,
+) -> Result<bool, String> {
     let registry = app.engine.native_registry();
-    let binding: Binding = serde_json::from_reader(fs::File::open(registry.directory(session).map_err(|e| e.to_string())?.join("team-binding.json"))
-        .map_err(|_| "Saved session has no team binding")?).map_err(|_| "Invalid saved team binding")?;
+    let binding: Binding = serde_json::from_reader(
+        fs::File::open(
+            registry
+                .directory(session)
+                .map_err(|e| e.to_string())?
+                .join("team-binding.json"),
+        )
+        .map_err(|_| "Saved session has no team binding")?,
+    )
+    .map_err(|_| "Invalid saved team binding")?;
     let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
-    let team = store.team(&binding.project, &binding.team).map_err(|e| format!("{e:?}"))?;
+    let team = store
+        .team(&binding.project, &binding.team)
+        .map_err(|e| format!("{e:?}"))?;
     let member = if let Some(lane_id) = binding.lane.as_ref() {
-        team["lanes"].as_array().into_iter().flatten().any(|lane| lane["id"] == *lane_id &&
-            (lane["session"]["id"] == session || lane["previousSessions"].as_array().into_iter().flatten().any(|old| old["id"] == session)))
-    } else { binding.team == session && team["manager"]["id"] == session };
-    if !member { return Err("Saved session is no longer part of this team history".into()); }
+        team["lanes"].as_array().into_iter().flatten().any(|lane| {
+            lane["id"] == *lane_id
+                && (lane["session"]["id"] == session
+                    || lane["previousSessions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|old| old["id"] == session))
+        })
+    } else {
+        binding.team == session && team["manager"]["id"] == session
+    };
+    if !member {
+        return Err("Saved session is no longer part of this team history".into());
+    }
     let key = saved["key"].as_str().ok_or("Missing saved delivery key")?;
-    let nonce = saved["nonce"].as_str().ok_or("Missing saved delivery nonce")?;
-    let epoch = saved["epoch"].as_str().ok_or("Missing saved writer epoch")?;
-    if saved["version"] != 1 || saved["session"] != session || Uuid::parse_str(nonce).is_err()
-        || Uuid::parse_str(epoch).is_err() || delivery["type"] != "custom_message"
-        || delivery["customType"] != "tiller.delivery" || delivery["id"] != saved["deliveryEntry"]
-        || delivery["details"]["key"] != key || delivery["details"]["tillerMailNonce"] != nonce {
+    let nonce = saved["nonce"]
+        .as_str()
+        .ok_or("Missing saved delivery nonce")?;
+    let epoch = saved["epoch"]
+        .as_str()
+        .ok_or("Missing saved writer epoch")?;
+    if saved["version"] != 1
+        || saved["session"] != session
+        || Uuid::parse_str(nonce).is_err()
+        || Uuid::parse_str(epoch).is_err()
+        || delivery["type"] != "custom_message"
+        || delivery["customType"] != "tiller.delivery"
+        || delivery["id"] != saved["deliveryEntry"]
+        || delivery["details"]["key"] != key
+        || delivery["details"]["tillerMailNonce"] != nonce
+    {
         return Err("Saved settlement does not match its delivery".into());
     }
     let (receipt_key, event) = match saved["operation"].as_str() {
-        Some("board_settled") if key.starts_with("team-letter-") || key.starts_with("team-decision-") => {
-            let lane = binding.lane.as_ref().ok_or("Saved board settlement has no lane")?;
+        Some("board_settled")
+            if key.starts_with("team-letter-") || key.starts_with("team-decision-") =>
+        {
+            let lane = binding
+                .lane
+                .as_ref()
+                .ok_or("Saved board settlement has no lane")?;
             let digest = format!("{:x}", Sha256::digest(format!("{lane}/{epoch}/{key}")));
-            (format!("end-board-{digest}"), tiller_teams::RuntimeEvent::MailEnded {
-                lane_id: lane.clone(), key: key.into(), epoch: epoch.into(),
-            })
+            (
+                format!("end-board-{digest}"),
+                tiller_teams::RuntimeEvent::MailEnded {
+                    lane_id: lane.clone(),
+                    key: key.into(),
+                    epoch: epoch.into(),
+                },
+            )
         }
-        Some("team_plan_settled") if binding.lane.is_none() && delivery["details"]["source"] == "service" => {
-            let generation = if key == "team-plan" { 0 } else {
-                key.strip_prefix("team-plan-").and_then(|n| n.parse::<u64>().ok())
+        Some("team_plan_settled")
+            if binding.lane.is_none() && delivery["details"]["source"] == "service" =>
+        {
+            let generation = if key == "team-plan" {
+                0
+            } else {
+                key.strip_prefix("team-plan-")
+                    .and_then(|n| n.parse::<u64>().ok())
                     .filter(|n| *n > 0 && key == format!("team-plan-{n}"))
                     .ok_or("Invalid saved planning generation")?
             };
-            (format!("planning-failed-{key}"), tiller_teams::RuntimeEvent::PlanningFailed {
-                generation, session_id: session.into(), key: key.into(),
-            })
+            (
+                format!("planning-failed-{key}"),
+                tiller_teams::RuntimeEvent::PlanningFailed {
+                    generation,
+                    session_id: session.into(),
+                    key: key.into(),
+                },
+            )
         }
         _ => return Err("Saved settlement cannot be reconciled this way".into()),
     };
-    store.runtime_receipt(&binding.project, &binding.team, &receipt_key, event)
-        .map(|receipt| receipt.is_some()).map_err(|e| format!("{e:?}"))
+    store
+        .runtime_receipt(&binding.project, &binding.team, &receipt_key, event)
+        .map(|receipt| receipt.is_some())
+        .map_err(|e| format!("{e:?}"))
 }
 pub(super) fn board_settled(
     app: &App,

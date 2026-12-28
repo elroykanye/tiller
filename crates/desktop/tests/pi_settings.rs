@@ -1244,7 +1244,10 @@ process.stdin.on('end', () => {
         .await
         .expect("the fixture turn should stream before stop");
         assert!(
-            engine.abort_pi_turn(chat, "fixture-turn-a", "stale-turn").await.is_err(),
+            engine
+                .abort_pi_turn(chat, "fixture-turn-a", "stale-turn")
+                .await
+                .is_err(),
             "a stale identity must not stop the turn"
         );
         let pid: i32 = fs::read_to_string(&pid_path).unwrap().parse().unwrap();
@@ -1297,13 +1300,28 @@ process.stdin.on('end', () => {
     // Initial runs route controls by run ID while their saved history can belong to the chat.
     let run = "run-fixture";
     let run_chat = "52345678-1234-4234-8234-123456789012";
-    engine.native_registry().ensure_session(run_chat, &project).unwrap();
+    engine
+        .native_registry()
+        .ensure_session(run_chat, &project)
+        .unwrap();
     let run_partial = Arc::new(Mutex::new(String::new()));
     let captured_run = Arc::clone(&run_partial);
     let run_turn = engine.call_with_transcript_tagged(
-        "Claude", &project, run, run_chat, "FIRST_FIXTURE", ToolAccess::ReadOnly,
-        None, &[], None, "run-generation-b", |_, _| {}, move |delta| {
-            if let Some(delta) = delta { captured_run.lock().unwrap().push_str(delta); }
+        "Claude",
+        &project,
+        run,
+        run_chat,
+        "FIRST_FIXTURE",
+        ToolAccess::ReadOnly,
+        None,
+        &[],
+        None,
+        "run-generation-b",
+        |_, _| {},
+        move |delta| {
+            if let Some(delta) = delta {
+                captured_run.lock().unwrap().push_str(delta);
+            }
         },
     );
     let run_stop = async {
@@ -1311,26 +1329,49 @@ process.stdin.on('end', () => {
             loop {
                 if engine.pi_live_registration_id(run).as_deref() == Some("run-generation-b")
                     && run_partial.lock().unwrap().contains("partial receipt")
-                    && let Some(operation) = engine.pi_live_turn_id(run) { break operation; }
+                    && let Some(operation) = engine.pi_live_turn_id(run)
+                {
+                    break operation;
+                }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-        }).await.expect("the run should stream before stop");
-        assert!(engine.abort_pi_turn(run, "run-generation-a", &operation).await.is_err());
+        })
+        .await
+        .expect("the run should stream before stop");
+        assert!(
+            engine
+                .abort_pi_turn(run, "run-generation-a", &operation)
+                .await
+                .is_err()
+        );
         let pid: i32 = fs::read_to_string(&pid_path).unwrap().parse().unwrap();
-        engine.abort_pi_turn(run, "run-generation-b", &operation).await.unwrap();
+        engine
+            .abort_pi_turn(run, "run-generation-b", &operation)
+            .await
+            .unwrap();
         pid
     };
     let (run_result, run_pid) = tokio::join!(run_turn, run_stop);
-    assert!(matches!(run_result, Err(TurnError::Aborted { ref partial, .. }) if partial.contains("partial receipt")));
+    assert!(
+        matches!(run_result, Err(TurnError::Aborted { ref partial, .. }) if partial.contains("partial receipt"))
+    );
     tokio::time::timeout(Duration::from_secs(10), async {
-        while unsafe { libc::kill(run_pid, 0) } == 0 { tokio::time::sleep(Duration::from_millis(25)).await; }
-    }).await.expect("the stopped run provider must exit");
+        while unsafe { libc::kill(run_pid, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the stopped run provider must exit");
     drop(engine);
     let reopened = Engine::new(runtime.clone(), fake, bridge).unwrap();
     let history = reopened.native_registry().entries(chat).unwrap();
     let run_history = reopened.native_registry().entries(run_chat).unwrap();
-    assert!(run_history.iter().any(|row| row["message"]["stopReason"] == "aborted"
-        && row["message"]["content"].to_string().contains("partial receipt")));
+    assert!(run_history.iter().any(|row| {
+        row["message"]["stopReason"] == "aborted"
+            && row["message"]["content"]
+                .to_string()
+                .contains("partial receipt")
+    }));
     assert!(
         history
             .iter()

@@ -85,7 +85,8 @@ fn bundle_pi() {
         }
     }
     let _staging = Staging(stage.clone());
-    fs::create_dir_all(stage.join("claude-code-pi/src")).expect("create Pi bridge staging directory");
+    fs::create_dir_all(stage.join("claude-code-pi/src"))
+        .expect("create Pi bridge staging directory");
     for name in [
         "package.json",
         "package-lock.json",
@@ -104,7 +105,11 @@ fn bundle_pi() {
         status.success(),
         "Could not install pinned Pi build dependencies."
     );
-    for name in ["apply-modular-staged.mjs", "apply-bundle-candidate.mjs", "apply-gpt-ordering-staged.mjs"] {
+    for name in [
+        "apply-modular-staged.mjs",
+        "apply-bundle-candidate.mjs",
+        "apply-gpt-ordering-staged.mjs",
+    ] {
         let status = Command::new("node")
             .arg(root.join("patches").join(name))
             .arg(&stage)

@@ -507,7 +507,10 @@ pub struct InitialRunTerminal {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum InitialRunTerminalKind { NotStarted, ProviderFailure }
+pub enum InitialRunTerminalKind {
+    NotStarted,
+    ProviderFailure,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

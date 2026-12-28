@@ -236,23 +236,41 @@ impl Store {
         }
     }
     /// Read an exact committed runtime event without applying it again.
-    pub fn runtime_receipt(&self, project: &str, team: &str, key: &str, event: crate::RuntimeEvent) -> Result<Option<Value>> {
+    pub fn runtime_receipt(
+        &self,
+        project: &str,
+        team: &str,
+        key: &str,
+        event: crate::RuntimeEvent,
+    ) -> Result<Option<Value>> {
         if !text(project, 256) || !text(team, 128) || !text(key, 128) {
             return Err(Error::Invalid("Invalid runtime receipt identity".into()));
         }
-        let input = Request { request_id: key.into(), team_id: Some(team.into()), revision: None,
-            command: serde_json::to_value(event)? };
+        let input = Request {
+            request_id: key.into(),
+            team_id: Some(team.into()),
+            revision: None,
+            command: serde_json::to_value(event)?,
+        };
         let current = format!("team-runtime:{team}:{key}");
         let legacy = format!("runtime:{key}");
-        let result: Option<(String, String)> = self.connection()?.query_row(
-            "SELECT payload,result FROM receipts WHERE project=?1 AND
+        let result: Option<(String, String)> = self
+            .connection()?
+            .query_row(
+                "SELECT payload,result FROM receipts WHERE project=?1 AND
              (request=?2 OR (request=?3 AND json_extract(payload,'$.teamId')=?4))
              ORDER BY (request=?2) DESC LIMIT 1",
-            params![project, current, legacy, team], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
+                params![project, current, legacy, team],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
         match result {
-            Some((payload, receipt)) if payload == serde_json::to_string(&input)? => Ok(Some(serde_json::from_str(&receipt)?)),
-            Some(_) => Err(Error::Conflict("Runtime receipt belongs to a different event".into())),
+            Some((payload, receipt)) if payload == serde_json::to_string(&input)? => {
+                Ok(Some(serde_json::from_str(&receipt)?))
+            }
+            Some(_) => Err(Error::Conflict(
+                "Runtime receipt belongs to a different event".into(),
+            )),
             None => Ok(None),
         }
     }

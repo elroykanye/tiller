@@ -55,9 +55,12 @@ pub fn dispatchable_if<'a>(
         active.insert(id);
         *occupied.entry(project).or_insert(0usize) += 1;
     }
-    let mut occupied_chats: HashSet<&str> = data.runs.iter()
+    let mut occupied_chats: HashSet<&str> = data
+        .runs
+        .iter()
         .filter(|run| working(&run.status) || active.contains(run.id.as_str()))
-        .map(|run| run.chat_id.as_str()).collect();
+        .map(|run| run.chat_id.as_str())
+        .collect();
     let available = MAX_WORKERS.saturating_sub(active.len());
     if available == 0 {
         return Vec::new();
@@ -71,15 +74,25 @@ pub fn dispatchable_if<'a>(
     let mut queued: Vec<_> = data
         .runs
         .iter()
-        .filter(|run| run.status == "Queued" && !active.contains(run.id.as_str())
-            && eligible(run)
-            && !data.runs.iter().any(|other| other.chat_id == run.chat_id && other.cleanup_unknown)
-            && !data.chats.iter().any(|chat| chat.id == run.chat_id && (chat.busy || chat.pending_attempt.is_some())))
+        .filter(|run| {
+            run.status == "Queued"
+                && !active.contains(run.id.as_str())
+                && eligible(run)
+                && !data
+                    .runs
+                    .iter()
+                    .any(|other| other.chat_id == run.chat_id && other.cleanup_unknown)
+                && !data.chats.iter().any(|chat| {
+                    chat.id == run.chat_id && (chat.busy || chat.pending_attempt.is_some())
+                })
+        })
         .collect();
     queued.sort_by_key(|run| run.queue_order.unwrap_or(u64::MAX));
     let mut result = Vec::new();
     for run in queued {
-        if occupied_chats.contains(run.chat_id.as_str()) { continue; }
+        if occupied_chats.contains(run.chat_id.as_str()) {
+            continue;
+        }
         let project = run.project_id.as_deref();
         let limit = match project {
             None => 1,
