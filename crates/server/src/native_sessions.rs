@@ -491,9 +491,14 @@ pub(super) async fn inspect(
         jobs.iter()
             .find(|(chat_id, job)| {
                 job.live_session.as_deref() == Some(id.as_str())
-                && data.chats.iter().find(|chat| &chat.id == *chat_id)
-                    .and_then(|chat| chat.pending_attempt.as_ref())
-                    .is_some_and(|attempt| attempt.transcript_id == id && attempt.dispatch_id == job.turn_id)
+                    && data
+                        .chats
+                        .iter()
+                        .find(|chat| &chat.id == *chat_id)
+                        .and_then(|chat| chat.pending_attempt.as_ref())
+                        .is_some_and(|attempt| {
+                            attempt.transcript_id == id && attempt.dispatch_id == job.turn_id
+                        })
             })
             .and_then(|(_, job)| {
                 (app.engine.pi_live_registration_id(&id).as_deref() == Some(job.turn_id.as_str()))
@@ -1989,9 +1994,14 @@ pub(super) async fn stop_owner(
         .iter()
         .find(|(chat_id, job)| {
             job.live_session.as_deref() == Some(id.as_str())
-            && data.chats.iter().find(|chat| &chat.id == *chat_id)
-                .and_then(|chat| chat.pending_attempt.as_ref())
-                .is_some_and(|attempt| attempt.transcript_id == id && attempt.dispatch_id == job.turn_id)
+                && data
+                    .chats
+                    .iter()
+                    .find(|chat| &chat.id == *chat_id)
+                    .and_then(|chat| chat.pending_attempt.as_ref())
+                    .is_some_and(|attempt| {
+                        attempt.transcript_id == id && attempt.dispatch_id == job.turn_id
+                    })
         })
         .map(|(chat, _)| chat.clone());
     drop(data);
