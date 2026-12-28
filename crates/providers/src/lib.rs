@@ -2614,7 +2614,7 @@ impl Engine {
         let _live_registration = &live_registration;
         let prompt_id = format!("tiller-turn-{}", lease.epoch.number);
         let input_prefix = format!("tiller-live-{}-", lease.epoch.number);
-        let turn = async {
+        let turn = Box::pin(async {
             let (finished, mut draining) = tokio::sync::watch::channel(false);
             let mut close_input = draining.clone();
             #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3385,7 +3385,7 @@ impl Engine {
             }
             response.assembly = assembly;
             Ok(response)
-        };
+        });
         if matches!(access, ToolAccess::Routing) {
             tokio::time::timeout(Duration::from_secs(35), turn)
                 .await
