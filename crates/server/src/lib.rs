@@ -4624,7 +4624,34 @@ async fn reply_action(
                         "This recovery choice changed. Refresh and check the session.",
                     )
                 })?;
-            if chat.busy || chat.archived || jobs.contains_key(&id) || native_wake_active(&app, &id)
+            if data
+                .runs
+                .iter()
+                .any(|run| run.chat_id == id && run.status == "Queued")
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Cancel the queued task in this chat before continuing.",
+                ));
+            }
+            if data
+                .runs
+                .iter()
+                .any(|run| run.chat_id == id && run.stop_intent.is_some())
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "The previous Stop outcome is unknown. Check the saved session before continuing.",
+                ));
+            }
+            if chat.busy
+                || chat.archived
+                || jobs.contains_key(&id)
+                || native_wake_active(&app, &id)
+                || data
+                    .runs
+                    .iter()
+                    .any(|run| run.chat_id == id && run_queue::working(&run.status))
             {
                 return Err(error(
                     StatusCode::CONFLICT,
@@ -4689,7 +4716,7 @@ async fn reply_action(
             add_message(
                 chat,
                 "Tiller",
-                "You chose to continue without replaying the previous request. Its outcome remains unknown; it may have changed the project.",
+                "You chose to continue without replaying the previous request. Its outcome remains unknown; it may have changed the project. Other messages already queued may still run.",
                 None,
             );
             if let Err(error) = save(&app, &mut data) {
@@ -12756,6 +12783,57 @@ mod solo_native_event_tests {
             .0,
             StatusCode::CONFLICT
         );
+        runner.app.data.lock().await.runs.push(Run {
+            id: "queued".into(),
+            chat_id: id.clone(),
+            status: "Queued".into(),
+            ..Run::default()
+        });
+        let (status, Json(problem)) = reply_action(
+            State(Arc::clone(&runner.app)),
+            Path(id.clone()),
+            headers.clone(),
+            Json(action("dispatch")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(
+            problem["error"]
+                .as_str()
+                .unwrap()
+                .contains("Cancel the queued task")
+        );
+        {
+            let mut data = runner.app.data.lock().await;
+            data.runs[0].status = "Blocked".into();
+            data.runs[0].stop_intent = Some(RunStopIntent {
+                generation: "gen".into(),
+                operation_id: "op".into(),
+                transcript_id: id.clone(),
+            });
+        }
+        let (status, Json(problem)) = reply_action(
+            State(Arc::clone(&runner.app)),
+            Path(id.clone()),
+            headers.clone(),
+            Json(action("dispatch")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(
+            problem["error"]
+                .as_str()
+                .unwrap()
+                .contains("Stop outcome is unknown")
+        );
+        assert!(
+            runner.app.data.lock().await.chats[0]
+                .pending_attempt
+                .is_some()
+        );
+        runner.app.data.lock().await.runs.clear();
         {
             let mut data = runner.app.data.lock().await;
             persist(&runner.app, &mut data).unwrap();
