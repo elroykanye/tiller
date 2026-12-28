@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, writeFile, chmod } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -102,12 +102,13 @@ setTimeout(() => {
 }, 400);
 `;
 
-async function pi(extensions, fixtureExtension) {
+async function pi(extensions, fixtureExtension, extraEnv = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'tiller-claude-stream-'));
   const barrier = join(tmp, 'release-first');
   if (fixtureExtension) {
     const fixturePath = join(tmp, 'conditional-abort-fixture.mjs');
-    await writeFile(fixturePath, fixtureExtension.replaceAll('@BARRIER@', JSON.stringify(barrier)));
+    await writeFile(fixturePath, fixtureExtension.replaceAll('@BARRIER@', JSON.stringify(barrier))
+      .replaceAll('@MAIL_MODULE@', JSON.stringify(fileURLToPath(new URL('../crates/providers/assets/native-mail.mjs', import.meta.url)))));
     extensions = [...extensions, fixturePath];
   }
   const log = join(tmp, 'claude.log');
@@ -118,7 +119,7 @@ async function pi(extensions, fixtureExtension) {
   await writeFile(join(tmp, 'AGENTS.md'), 'fixture-project-rule\n');
   const child = spawn(process.execPath, [cli, '--offline', '--mode', 'rpc', '--session-dir', sessions, '--no-extensions', '--no-tools',
     ...extensions.flatMap(extension => ['--extension', extension]), '--provider', 'claude-code-cli', '--model', 'sonnet'],
-  { cwd: tmp, env: { ...process.env, TMPDIR: tmp, PI_CODING_AGENT_DIR: tmp, CLAUDE_CODE_PI_BIN: childSh, WORKBENCH_CLAUDE_EXEC: bin }, stdio: ['pipe', 'pipe', 'pipe'] });
+  { cwd: tmp, env: { ...process.env, TMPDIR: tmp, PI_CODING_AGENT_DIR: tmp, CLAUDE_CODE_PI_BIN: childSh, WORKBENCH_CLAUDE_EXEC: bin, ...extraEnv }, stdio: ['pipe', 'pipe', 'pipe'] });
   const events = [];
   let diagnostics = '';
   createInterface({ input: child.stdout }).on('line', line => { try { events.push({ ...JSON.parse(line), seen: Date.now() }); } catch {} });
@@ -180,7 +181,7 @@ async function pi(extensions, fixtureExtension) {
     throw Error(`Fixture processes did not exit; evidence retained at ${tmp}`);
   };
   const releaseFirst = () => writeFile(barrier, 'release');
-  return { send, until, turn, calls, saved, close, events, releaseFirst, mailReceipt: `${barrier}.mail` };
+  return { send, until, turn, calls, saved, close, events, releaseFirst, mailReceipt: `${barrier}.mail`, fixtureRoot: tmp };
 }
 
 if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test('a managed mail turn reports its exact settlement and permits a later turn', async () => {
@@ -205,6 +206,51 @@ export default function(pi) {
     assert.deepEqual(receipt.deliveries,[{key:'team-job-hourly-fixture',nonce:'7ffb9142-822b-4054-9d74-56ee08787c29'}]);
     await p.turn('This is turn number 2.');
     assert.equal((await p.saved()).at(-1)?.stopReason,'stop');
+  } finally { await p.close(); }
+});
+
+if (process.env.TILLER_MAIL_SCOPE_PROOF === '1') test('a real managed mailbox delivers a human letter after an hourly reply', async () => {
+  const extension = `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createServer } from 'node:net';
+import { installMail } from @MAIL_MODULE@;
+export default async function(pi) {
+  const root=dirname(@BARRIER@), dir=join(root,'managed'), mail=join(dir,'mail');
+  mkdirSync(mail,{recursive:true});
+  writeFileSync(join(dir,'team-binding.json'),'{}');
+  const server=createServer(socket=>socket.once('data',()=>socket.end(JSON.stringify({result:{allowed:true,continue:false}})+'\\n')));
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
+  let session, sent=false;
+  pi.on('session_start',(_,ctx)=>{
+    session=ctx.sessionManager.getSessionId();
+    writeFileSync(join(mail,'team-job-hourly-fixture.json'),JSON.stringify({version:1,key:'team-job-hourly-fixture',target:session,source:'service',text:'This is turn number 1.'}));
+  });
+  installMail(pi,{dir,epoch:'7ffb9142-822b-4054-9d74-56ee08787c29'});
+  pi.on('agent_settled',()=>{
+    if(sent)return; sent=true;
+    writeFileSync(join(mail,'team-letter-fixture.json'),JSON.stringify({version:1,key:'team-letter-fixture',target:session,source:'human',text:'This is turn number 2.',delivery:{}}));
+  });
+  pi.on('session_shutdown',()=>server.close());
+}`;
+  // Keep the owner alive so this probes the mailbox, independent of headless re-arming.
+  const p = await pi([bridge], extension, {TILLER_NATIVE_SURFACE:'desktop'});
+  try {
+    const mail=join(p.fixtureRoot,'managed','mail');
+    await p.until(() => existsSync(join(mail,'team-job-hourly-fixture.received')), 'hourly delivery receipt');
+    await p.until(() => existsSync(join(mail,'team-letter-fixture.received')), 'subsequent human letter receipt');
+    await p.until(() => p.events.filter(event=>event.type==='agent_settled').length===2, 'both mail turns to settle');
+    await p.until(() => readdirSync(join(mail,'recovery')).every(name=>!name.startsWith('admission-')), 'both admission records to clear');
+    const history=await p.saved();
+    assert.ok(history.some(message=>message.content?.some(block=>block.type==='text' && block.text.includes('turn number 1'))));
+    assert.ok(history.some(message=>message.content?.some(block=>block.type==='text' && block.text.includes('turn number 2'))));
+    const admissions=(await readdir(join(mail,'recovery'))).filter(name=>name.startsWith('admission-'));
+    assert.deepEqual(admissions,[], 'settled deliveries must not leave an admission blocking later mail');
+    assert.equal((await p.calls()).filter(call=>call.event==='message').length,2,'each mail delivery invokes the provider once');
+  } catch(error) {
+    const mail=join(p.fixtureRoot,'managed','mail');
+    const recovery=await readdir(join(mail,'recovery')).catch(()=>[]);
+    const calls=(await p.calls()).filter(call=>call.event==='message').length;
+    throw Error(`${error.message}; hourly received=${existsSync(join(mail,'team-job-hourly-fixture.received'))}; letter received=${existsSync(join(mail,'team-letter-fixture.received'))}; admissions=${recovery.filter(name=>name.startsWith('admission-')).length}; provider calls=${calls}; saved replies=${(await p.saved()).length}`);
   } finally { await p.close(); }
 });
 
