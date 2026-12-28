@@ -249,8 +249,10 @@ export default async function(pi) {
   } catch(error) {
     const mail=join(p.fixtureRoot,'managed','mail');
     const recovery=await readdir(join(mail,'recovery')).catch(()=>[]);
-    const calls=(await p.calls()).filter(call=>call.event==='message').length;
-    throw Error(`${error.message}; hourly received=${existsSync(join(mail,'team-job-hourly-fixture.received'))}; letter received=${existsSync(join(mail,'team-letter-fixture.received'))}; admissions=${recovery.filter(name=>name.startsWith('admission-')).length}; provider calls=${calls}; saved replies=${(await p.saved()).length}`);
+    const allCalls=await p.calls();
+    const calls=allCalls.filter(call=>call.event==='message').map(call=>({turn:call.turn,messages:call.messages,userBytes:call.userBytes,args:allCalls.find(start=>start.event==='start' && start.pid===call.pid)?.args}));
+    const events=p.events.filter(event=>['agent_start','agent_end','agent_settled','operation_started','operation_scope_unavailable'].includes(event.type)).map(event=>({type:event.type,operationId:event.operationId,inputIds:event.inputIds}));
+    throw Error(`${error.message}; hourly received=${existsSync(join(mail,'team-job-hourly-fixture.received'))}; letter received=${existsSync(join(mail,'team-letter-fixture.received'))}; admissions=${recovery.filter(name=>name.startsWith('admission-')).length}; provider calls=${JSON.stringify(calls)}; events=${JSON.stringify(events)}; saved replies=${(await p.saved()).length}`);
   } finally { await p.close(); }
 });
 
