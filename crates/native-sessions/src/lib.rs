@@ -92,6 +92,13 @@ impl Registry {
     /// Record a non-success decision for one exact saved admission. This does
     /// not establish that the old process or its effects have stopped.
     pub fn record_no_redelivery(&self, id: &str, key: &str, nonce: &str, decision: &str) -> io::Result<()> {
+        self.record_no_redelivery_inner(id, key, nonce, decision, false)
+    }
+    /// The caller must serialize and validate the corresponding team lane handoff.
+    pub fn record_team_no_redelivery(&self, id: &str, key: &str, nonce: &str, decision: &str) -> io::Result<()> {
+        self.record_no_redelivery_inner(id, key, nonce, decision, true)
+    }
+    fn record_no_redelivery_inner(&self, id: &str, key: &str, nonce: &str, decision: &str, team_authorized: bool) -> io::Result<()> {
         use sha2::{Digest, Sha256};
         valid_id(decision)?;
         if key.is_empty() || key.len() > 180 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_: .".contains(&b) && b != b' ') {
@@ -105,7 +112,7 @@ impl Registry {
             std::fs::TryLockError::Error(error) => error,
         })?;
         let _admission = self.lock_admission(id)?;
-        if evidence_exists(&self.directory(id)?.join("team-binding.json"))? {
+        if !team_authorized && evidence_exists(&self.directory(id)?.join("team-binding.json"))? {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "This team delivery needs lane recovery before it can be decided here"));
         }
         let directory = self.directory(id)?.join("mail");

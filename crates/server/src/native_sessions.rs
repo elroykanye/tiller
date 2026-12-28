@@ -273,7 +273,20 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if !name.ends_with(".json") { continue; }
-        if name.starts_with("settlement-") { settlements += 1; continue; }
+        if name.starts_with("settlement-") {
+            let confirmed = (|| -> Option<bool> {
+                let saved: Value = serde_json::from_reader(fs::File::open(entry.path()).ok()?.take(1024 * 1024)).ok()?;
+                let request = saved["request"].as_str()?;
+                if saved["version"] != 1 || saved["session"] != id
+                    || name != format!("settlement-{:x}.json", Sha256::digest(request.as_bytes())) { return None; }
+                let path = directory.join(format!("completed-{:x}.json", Sha256::digest(request.as_bytes())));
+                let done: Value = serde_json::from_reader(fs::File::open(path).ok()?.take(1024 * 1024)).ok()?;
+                Some(done["version"] == 1 && done["session"] == id && done["request"] == request
+                    && done["key"] == saved["key"] && done["nonce"] == saved["nonce"])
+            })().unwrap_or(false);
+            if !confirmed { settlements += 1; }
+            continue;
+        }
         if !name.starts_with("admission-") { continue; }
         admissions += 1;
         let admission = entry.file_type().ok().filter(|kind| kind.is_file())
@@ -343,7 +356,8 @@ fn mail_recovery_status(registry: &Registry, id: &str, owner: Option<&Value>) ->
                     });
                     let nonce = admission.as_ref().and_then(|item| item["nonce"].as_str())
                         .filter(|nonce| Uuid::parse_str(nonce).is_ok_and(|value| value.to_string() == *nonce));
-                    unknown_deliveries.push(json!({"key":key,"source":source,"nonce":nonce,"canDecide":!team_bound && nonce.is_some()}));
+                    let supported = !team_bound || key.starts_with("team-letter-") || key.starts_with("team-decision-");
+                    unknown_deliveries.push(json!({"key":key,"source":source,"nonce":nonce,"canDecide":supported && nonce.is_some()}));
                 }
             }
         }
@@ -1212,14 +1226,15 @@ pub(super) async fn decide_mail_recovery(
         return Err(error(StatusCode::BAD_REQUEST, "Choose a recovery action."));
     }
     let registry = registry_for(&app, &pid, &id).await?;
-    // Team deliveries can have moved to another lane session. Do not expose a
-    // same-session decision until that handoff is reconciled as well.
-    match fs::symlink_metadata(registry.directory(&id).map_err(native_error)?.join("team-binding.json")) {
-        Ok(_) => return Err(error(StatusCode::CONFLICT, "This team delivery needs lane recovery before it can be decided here.")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {},
-        Err(e) => return Err(native_error(e)),
+    {
+        let _serial = app.decision_update.lock().await;
+        match fs::symlink_metadata(registry.directory(&id).map_err(native_error)?.join("team-binding.json")) {
+            Ok(_) => super::teams::decide_team_mail(&app, &id, &key, &decision.nonce)
+                .map_err(|message| error(StatusCode::CONFLICT, message))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => registry.record_no_redelivery(&id, &key, &decision.nonce, &decision.nonce).map_err(native_error)?,
+            Err(e) => return Err(native_error(e)),
+        }
     }
-    registry.record_no_redelivery(&id, &key, &decision.nonce, &decision.nonce).map_err(native_error)?;
     wake_addressed(&app, &id).await;
     Ok(Json(json!({"recorded":true,"redelivery":"disabled"})))
 }
