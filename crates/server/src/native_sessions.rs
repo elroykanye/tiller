@@ -780,6 +780,16 @@ impl Drop for WakeReservation {
 }
 
 pub(super) fn request_wake(app: &App, id: &str) {
+    // Record notifications at the point they arrive, including while the
+    // scheduler is awaiting wake preparation. Waiting for the scheduler to
+    // receive this signal can miss the reservation's release entirely.
+    {
+        let mut wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dirty) = wakes.get_mut(id) {
+            *dirty = true;
+            return;
+        }
+    }
     if app.native_wake_tx.send(WakeSignal::Wake(id.to_owned())).is_err() {
         eprintln!("Native mail wake scheduler is unavailable; mail remains on disk.");
     }
