@@ -8,7 +8,7 @@ import { clearSubmittedDraft, useSetupDraft } from './setup-draft';
 import { boundedSettingsRead } from './settings-read';
 
 type Chat = { id: string; title: string; archived?: boolean };
-type Task = { task_id: string; script: string; phase: string; elapsed_ms: number; status?: { success: boolean; code: number | null; stopped: boolean } | null };
+type Task = { task_id: string; script: string; phase: string; elapsed_ms: number; warning?: string | null; status?: { success: boolean; code: number | null; stopped: boolean } | null };
 type Output = { text: string; truncated: boolean; phase: string };
 type TaskAction = { pending: boolean; action: 'start' | 'stop'; message: string; error?: string };
 const actions = new Map<string, TaskAction>();
@@ -96,6 +96,7 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
     {tasks?.length === 0 && <p className="c-meta">No background tasks for this chat.</p>}
     {tasks?.map((task) => <section key={task.task_id} aria-label={task.script}>
       <p><code>{task.script}</code> · {phaseLabel(task.phase)} · {formatElapsed(task.elapsed_ms)}{task.status ? ` · ${task.status.stopped ? 'Stopped' : task.status.success ? 'Succeeded' : `Exit ${task.status.code ?? 'unknown'}`}` : ''}</p>
+      {task.warning && <p role="status" className="c-meta">{task.warning}</p>}
       <Actions><Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'output', task_id: task.task_id }, 'output', task.task_id)}>{output?.chat === chat && output.id === task.task_id ? 'Refresh output' : 'Show output'}</Button>
       {(task.phase === 'starting' || task.phase === 'running') && <Button variant="default" type="button" disabled={busy} onClick={() => setStopping({ chat, id: task.task_id })}>Stop</Button>}</Actions>
       {output?.chat === chat && output.id === task.task_id && <div>{output.value.text ? <pre className="c-diff-text">{output.value.text}</pre> : <p className="c-meta">No output reported yet.</p>}<p className="c-meta">Output is a snapshot; use Refresh output to check again.</p>{output.value.truncated && <p className="c-meta">Showing the end of the output.</p>}</div>}

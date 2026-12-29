@@ -2,10 +2,7 @@
 use super::{LaunchRequest, windows_command::WindowsTaskCommand};
 use std::{
     fs, io,
-    os::windows::{
-        io::{BorrowedHandle, OwnedHandle},
-        process::ExitStatusExt,
-    },
+    os::windows::io::{BorrowedHandle, OwnedHandle},
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
 };
@@ -83,8 +80,4 @@ pub(super) fn settled(job: &ProcessJob) -> io::Result<bool> {
 
 pub(super) fn signal(_status: &ExitStatus) -> Option<i32> {
     None
-}
-
-pub(super) fn synthetic_failure() -> ExitStatus {
-    ExitStatus::from_raw(1)
 }

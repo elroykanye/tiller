@@ -72,7 +72,3 @@ pub(super) fn settled(_group: &ProcessIdentity) -> io::Result<bool> {
 pub(super) fn signal(status: &ExitStatus) -> Option<i32> {
     status.signal()
 }
-
-pub(super) fn synthetic_failure() -> ExitStatus {
-    ExitStatus::from_raw(127 << 8)
-}

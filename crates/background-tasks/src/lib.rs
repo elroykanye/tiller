@@ -120,6 +120,8 @@ pub struct TaskSummary {
     pub output_file: PathBuf,
     pub phase: TaskPhase,
     pub status: Option<TaskExitStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub started_at_ms: u64,
     pub elapsed_ms: u64,
 }
@@ -279,6 +281,7 @@ impl TaskManager {
             output_file: output_file.clone(),
             phase: TaskPhase::Starting,
             status: None,
+            warning: None,
             started_at_ms,
             elapsed_ms: 0,
         };
@@ -484,20 +487,46 @@ impl Monitor {
         let mut stopped = false;
         let mut closed = 0;
         let mut exit: Option<ExitStatus> = None;
-        let mut acknowledgements = Vec::new();
+        let mut acknowledgements = Vec::<oneshot::Sender<bool>>::new();
+        let mut wait_retry = tokio::time::Instant::now();
+        let mut settlement_warning = false;
 
         loop {
-            if exit.is_some() && closed == 2 && platform::settled(&self.process).unwrap_or(false) {
-                break;
+            if exit.is_some() && closed == 2 {
+                match platform::settled(&self.process) {
+                    Ok(true) => {
+                        if settlement_warning {
+                            set_warning(&self.shared, self.task_id, None).await;
+                        }
+                        break;
+                    }
+                    Ok(false) if settlement_warning => {
+                        settlement_warning = false;
+                        set_warning(&self.shared, self.task_id, None).await;
+                    }
+                    Ok(false) => (),
+                    Err(_) if !settlement_warning => {
+                        settlement_warning = true;
+                        set_warning(&self.shared, self.task_id, Some("Tiller cannot confirm that the task has stopped. It will keep checking.")).await;
+                    }
+                    Err(_) => (),
+                }
             }
+            let wait_retry_due = tokio::time::Instant::now() >= wait_retry;
             tokio::select! {
                 // Keep the group leader unreaped while descendants hold the
                 // pipes. Its PID still identifies the group for cancellation.
-                status = self.child.wait(), if closed == 2 && exit.is_none() => {
-                    exit = Some(match status {
-                        Ok(status) => status,
-                        Err(_) => platform::synthetic_failure(),
-                    });
+                status = self.child.wait(), if closed == 2 && exit.is_none() && wait_retry_due => {
+                    match status {
+                        Ok(status) => {
+                            exit = Some(status);
+                            set_warning(&self.shared, self.task_id, None).await;
+                        }
+                        Err(_) => {
+                            set_warning(&self.shared, self.task_id, Some("Tiller cannot confirm the task's exit. It will keep checking.")).await;
+                            wait_retry = tokio::time::Instant::now() + Duration::from_secs(1);
+                        }
+                    }
                 }
                 event = pipe_rx.recv(), if closed < 2 => {
                     match event {
@@ -526,6 +555,7 @@ impl Monitor {
                 }
                 request = self.stop_rx.recv() => {
                     if let Some(request) = request {
+                        acknowledgements.retain(|sender| !sender.is_closed());
                         if stopped {
                             acknowledgements.push(request.complete);
                         } else if platform::stop(&self.process).is_ok() {
@@ -536,7 +566,8 @@ impl Monitor {
                         }
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis(25)), if exit.is_some() && closed == 2 => {}
+                _ = tokio::time::sleep_until(wait_retry), if closed == 2 && exit.is_none() && !wait_retry_due => {}
+                _ = tokio::time::sleep(if settlement_warning { Duration::from_secs(1) } else { Duration::from_millis(25) }), if exit.is_some() && closed == 2 => {}
             }
         }
         let _ = self.file.flush().await;
@@ -571,6 +602,13 @@ impl Monitor {
         for acknowledgement in acknowledgements {
             let _ = acknowledgement.send(true);
         }
+    }
+}
+
+async fn set_warning(shared: &Shared, task_id: Uuid, warning: Option<&str>) {
+    let mut tasks = shared.tasks.write().await;
+    if let Some(task) = tasks.get_mut(&task_id) {
+        task.summary.warning = warning.map(str::to_owned);
     }
 }
 

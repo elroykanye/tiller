@@ -117,11 +117,12 @@ it('retains a failed command and warns to check the task list after reopening', 
 
 it('explains the difference between waiting for output and a silent exit', async () => {
   vi.mocked(request).mockReset().mockResolvedValue({ tasks: [
-    { task_id: 'starting', script: 'first', phase: 'starting', elapsed_ms: 100 },
+    { task_id: 'starting', script: 'first', phase: 'starting', elapsed_ms: 100, warning: "Tiller cannot confirm the task's exit. It will keep checking." },
     { task_id: 'silent', script: 'second', phase: 'exited_silent', elapsed_ms: 200, status: { success: true, code: 0, stopped: false } },
   ] });
   render(<BackgroundSettings chat="task-phases" />);
   expect(await screen.findByText(/Waiting for first output/)).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent("Tiller cannot confirm the task's exit");
   expect(screen.getByText(/Exited without output/)).toHaveTextContent('Succeeded');
   expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
 });
