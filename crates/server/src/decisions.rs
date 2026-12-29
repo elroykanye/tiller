@@ -248,6 +248,7 @@ async fn notify(app: &Arc<App>, d: &Decision, text: String) -> bool {
             resume_live_input: false,
             delivery: None,
             context_version: None,
+            recovery_run_id: None,
         },
         true,
     )

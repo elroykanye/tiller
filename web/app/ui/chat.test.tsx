@@ -176,6 +176,16 @@ describe('the composer', () => {
     await user.keyboard('{Shift>}{Tab}{/Shift}');
   });
 
+  it('allows normal Shift Tab navigation when permission cannot be changed', () => {
+    const change = vi.fn();
+    const { rerender } = render(<ChatView conversation={base({ policy: null })} onModeChange={change} onAnswer={vi.fn()} />);
+    const box = screen.getByRole('textbox', { name: 'Message' });
+    expect(fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true);
+    rerender(<ChatView conversation={base()} modePending="allow_edits" onModeChange={change} onAnswer={vi.fn()} />);
+    expect(fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it('switches a chat’s own mode, and offers no lane-wide edit answer there', async () => {
     const onModeChange = vi.fn();
     render(<Harness start={base({ policy: { mode: 'allow_all', lane: 'this chat', chatId: 'c7' } })} onModeChange={onModeChange} />);
@@ -282,8 +292,10 @@ describe('a message is kept until it is sent (audit #9)', () => {
     const box = screen.getByRole('textbox');
     await user.type(box, 'please retry this{Enter}');
     expect(onSend).toHaveBeenCalledWith('please retry this');
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Not sent: Session is busy/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Delivery not confirmed: Session is busy/);
     expect(box).toHaveValue('please retry this');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: "I've checked; allow sending" }));
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
   });
 
@@ -302,14 +314,14 @@ describe('a message is kept until it is sent (audit #9)', () => {
     expect(screen.getByRole('button', {name: 'Send'})).toBeEnabled();
   });
 
-  it('clears the text only once the send succeeded', async () => {
+  it('clears the submitted text immediately and leaves it clear after acceptance', async () => {
     const user = userEvent.setup();
     let done!: () => void;
     const onSend = vi.fn(() => new Promise<void>((r) => { done = r; }));
     render(<Harness start={idle} onSend={onSend} />);
     const box = screen.getByRole('textbox');
     await user.type(box, 'hello{Enter}');
-    expect(box).toHaveValue('hello');
+    expect(box).toHaveValue('');
     await act(async () => { done(); });
     expect(box).toHaveValue('');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();

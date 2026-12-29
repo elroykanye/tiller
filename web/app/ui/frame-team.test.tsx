@@ -2,7 +2,7 @@
 // and for Team settings. Board commands go to routes.onTeamCommand; without it (sample data) nothing is sent and the
 // frame says so.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from './test-render';
+import { fireEvent, render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
 import { sampleWorkspace } from './sample';
@@ -69,6 +69,27 @@ describe('the board in the frame', () => {
     await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: 'Team settings' }));
     expect(screen.getByRole('dialog', { name: /^Team settings/ })).toBeInTheDocument();
+  });
+
+  it('protects unsaved team settings from Escape and workspace shortcuts', async () => {
+    const user = await openBoard();
+    await user.click(screen.getByRole('button', { name: 'Team settings' }));
+    const name = screen.getByLabelText('Team name');
+    await user.clear(name); await user.type(name, 'Unfinished name');
+    await user.keyboard('{Escape}');
+    let confirm = screen.getByRole('dialog', { name: 'Discard unsaved team changes?' });
+    fireEvent.click(confirm.parentElement!);
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved team changes?' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Team name')).toHaveValue('Unfinished name');
+    await user.keyboard('{Escape}');
+    confirm = screen.getByRole('dialog', { name: 'Discard unsaved team changes?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByLabelText('Team name')).toHaveValue('Unfinished name');
+    await user.keyboard('{Control>}k{/Control}');
+    confirm = screen.getByRole('dialog', { name: 'Discard unsaved team changes?' });
+    expect(screen.queryByRole('listbox', { name: 'Results' })).not.toBeInTheDocument();
+    await user.click(within(confirm).getByRole('button', { name: 'Discard changes' }));
+    expect(screen.queryByRole('dialog', { name: /^Team settings/ })).not.toBeInTheDocument();
   });
 
   it('sends board commands for the team through routes.onTeamCommand', async () => {

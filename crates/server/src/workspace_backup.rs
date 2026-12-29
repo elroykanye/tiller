@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 pub(super) struct Pending {
     token: Uuid,
-    workspace: Workbench,
+    workspace: Option<Workbench>,
+    completed: Option<usize>,
 }
 
 /// Describe the portable v1 envelope, independently of the desktop UI.
@@ -72,7 +73,11 @@ pub(super) async fn preview(
         "chats": workspace.chats.len(),
         "runs": workspace.runs.len(),
     });
-    *pending = Some(Pending { token, workspace });
+    *pending = Some(Pending {
+        token,
+        workspace: Some(workspace),
+        completed: None,
+    });
     Ok(Json(summary))
 }
 
@@ -90,21 +95,32 @@ pub(super) async fn confirm(
     let mut pending = app.workspace_import.lock().await;
     let token = Uuid::parse_str(&input.token).ok();
     let approved = pending
-        .as_ref()
+        .as_mut()
         .filter(|preview| Some(preview.token) == token)
         .ok_or_else(|| {
             error(
                 StatusCode::CONFLICT,
-                "Choose the backup again to confirm this import.",
+                "This backup preview is no longer available. If an import was interrupted, check your chats and runs before choosing the backup again.",
             )
         })?;
+    if let Some(unlocated) = approved.completed {
+        return Ok(Json(json!({"imported":true,"unlocated":unlocated})));
+    }
     let mut data = app.data.lock().await;
     let mut next = data.clone();
-    let unlocated = merge(&mut next, approved.workspace.clone());
+    let unlocated = merge(
+        &mut next,
+        approved
+            .workspace
+            .as_ref()
+            .expect("pending import has a workspace")
+            .clone(),
+    );
     check_workspace_size(&next)?;
     save(&app, &mut next)?;
     *data = next;
-    *pending = None;
+    approved.workspace = None;
+    approved.completed = Some(unlocated);
     Ok(Json(json!({"imported":true,"unlocated":unlocated})))
 }
 

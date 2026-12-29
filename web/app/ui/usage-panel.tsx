@@ -21,7 +21,7 @@ export function UsagePanel() {
     return () => { active = false; };
   }, [round]);
   return <section aria-label="Usage">
-    <p className="c-meta">Subscription spend is not reported by Pi. Token totals are cumulative per session and can include multiple models.</p>
+    <p className="c-meta">Subscription spend is not reported by Pi. Token totals cover recorded assistant replies, are cumulative per session and can include multiple models. They exclude separate cache-warming and compaction usage. Cached context is counted again each time a reply reports it.</p>
     <Button variant="default" type="button" onClick={() => setRound((value) => value + 1)}>Refresh usage</Button>
     {error && <p role="alert" className="c-meta">{error}</p>}{!sessions && !error && <p className="c-meta">Reading session usage…</p>}
     {sessions?.length === 0 && <p className="c-meta">No Pi sessions reported.</p>}

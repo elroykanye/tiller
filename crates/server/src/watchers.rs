@@ -279,6 +279,7 @@ async fn observe(app: &Arc<App>, mut w: Watch, now: u64) {
             resume_live_input: false,
             delivery: None,
             context_version: None,
+            recovery_run_id: None,
         };
         if deliver_message(app.clone(), w.chat.clone(), input, true)
             .await

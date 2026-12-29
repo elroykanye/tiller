@@ -28,6 +28,8 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   const [draftKeyReady, setDraftKeyReady] = useState<string | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, boolean>>({});
+  const [recoveryChoice, setRecoveryChoice] = useState<{ key: string; nonce: string } | null>(null);
+  const [confirmUnknown, setConfirmUnknown] = useState<{ chatId: string; dispatchId: string } | null>(null);
   const attempt = useRef<Attempt | null>(null);
   // Your message, shown the moment you send it until the session's own entry carries it (Elroy, 8 Dec: "takes a few
   // business days to reflect on the UI"); `seen` counts your rows with these words at send time, so a repeat waits.
@@ -59,6 +61,9 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     } catch { setDraftKeyReady(null); setDraftError('Could not read this session draft. Its saved contents have not been overwritten.'); }
   }, [storageKey]);
   useEffect(() => { if (draftKeyReady === storageKey) persist(text, attempt.current); }, [text, draftKeyReady, storageKey]);
+  useEffect(() => {
+    setConfirmUnknown(current => current && (current.chatId !== data?.unknownRecovery?.chatId || current.dispatchId !== data?.unknownRecovery?.dispatchId) ? null : current);
+  }, [data?.unknownRecovery?.chatId, data?.unknownRecovery?.dispatchId]);
 
   useEffect(() => {
     if (!active) return;
@@ -108,8 +113,29 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
   const stop = async () => {
     if (!data?.owner?.epoch || busy || readError || refreshing) return;
     setBusy(true); setError(null);
-    try { const result = await request<{ requested?: boolean }>(`${endpoint}/stop`, { epoch: data.owner.epoch }); if (!result.requested) throw new Error('The stop request was not recorded.'); setNotice('Stop requested.'); setRound((value) => value + 1); }
+    try { const result = await request<{ requested?: boolean }>(`${endpoint}/stop`, { epoch: data.owner.epoch, ...(data.stopTurnId ? { turn_id: data.stopTurnId } : {}) }); if (!result.requested) throw new Error('The stop request was not recorded.'); setNotice('Stop requested.'); setRound((value) => value + 1); }
     catch (problem) { setError(reason(problem)); }
+    finally { setBusy(false); }
+  };
+  const decideRecovery = async () => {
+    if (!recoveryChoice || busy || readError || refreshing) return;
+    setBusy(true); setError(null);
+    try {
+      const result = await request<{ recorded?: boolean }>(`${endpoint}/mail/${encodeURIComponent(recoveryChoice.key)}/recovery`,
+        { action: 'continue_without_redelivery', nonce: recoveryChoice.nonce });
+      if (!result.recorded) throw new Error('The recovery choice was not recorded.');
+      setRecoveryChoice(null); setNotice('The choice is saved. Check session history for any later delivery result.'); setRound((value) => value + 1);
+    } catch (problem) { setError(reason(problem)); }
+    finally { setBusy(false); }
+  };
+  const continueWithoutReplay = async () => {
+    const recovery = confirmUnknown;
+    if (!recovery || busy || readError || refreshing) return;
+    setBusy(true); setError(null);
+    try {
+      await request(`chats/${encodeURIComponent(recovery.chatId)}/reply`, { action: 'continue_without_replay', expected_dispatch_id: recovery.dispatchId });
+      setConfirmUnknown(null); setNotice('You can continue. The previous request was not replayed.'); setRound((value) => value + 1);
+    } catch (problem) { setError(reason(problem)); }
     finally { setBusy(false); }
   };
   const answer = async (approval: NonNullable<NativeSessionInspection['approvals']>[number], approved: boolean) => {
@@ -126,6 +152,8 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
       <Button variant="default" type="button" autoFocus onClick={() => setConfirmBack(false)}>Keep editing</Button>
       <Button variant="default" type="button" onClick={() => { setText(''); setConfirmBack(false); attempt.current = null; onBack(); }}>Discard draft</Button></div>}
     {data && <p className="c-meta">{planningStopped && !running ? 'Stopped before proposing a plan' : running ? 'Working' : ownerState ?? (data.state.charAt(0).toUpperCase() + data.state.slice(1))} · {data.context?.model ?? data.owner?.model ?? 'Model not reported'}{data.owner?.surface ? ` · Owner: ${data.owner.surface}` : ''}</p>}
+    {data?.unknownRecovery && <div role="status"><p>The previous request ended locally, but its result is unknown. It may have changed the project.</p><Button variant="default" disabled={busy || !!readError || refreshing} onClick={() => setConfirmUnknown(data.unknownRecovery ?? null)}>Continue without replay</Button></div>}
+    {confirmUnknown && <div role="dialog" aria-modal="true" aria-label="Continue without replay"><p>The previous request will not be sent again. Check the project for changes before continuing. Other messages already queued may still run.</p><Button variant="default" onClick={() => setConfirmUnknown(null)}>Cancel</Button><Button onClick={() => void continueWithoutReplay()} disabled={busy}>Continue</Button></div>}
     {readError && <p className="c-meta" role="alert">Could not update the session: {readError}{data ? ' Showing the last read.' : ''}</p>}
     {!data && !readError && <p className="c-meta">Reading Pi session…</p>}
     <div className="c-col" role="log" aria-label="Session">{rows.map((row) => {
@@ -142,13 +170,28 @@ export function NativeSessionView({ project, session, title, onBack, active = tr
     {working && !pending && <p className="c-working-line" role="status" aria-label="Pi working"><span className="c-typing" aria-hidden="true"><i /><i /><i /></span><span>{data?.context?.model ?? data?.owner?.model ?? 'Pi'} is working</span></p>}
     <div ref={end} aria-hidden="true" /></div>
     {data?.held?.map((held) => <article key={held.key}><b>Message from another session</b><MessageMarkdown text={held.text} project={project === 'no-project' ? undefined : project} /></article>)}
-    {data?.approvals?.map((approval) => <article key={approval.id} aria-label={approval.tool === 'script_run' ? `Script approval ${String(approval.input.name ?? '')}` : `Edit approval ${approval.path}`}><h2>{approval.tool === 'script_run' ? `Run script ${String(approval.input.name ?? '')}?` : `Review edit: ${approval.path}`}</h2>{approval.tool === 'script_run' && <p className="c-meta">Review this exact request. Allowing it continues the waiting work. The request expires 10 minutes after it was made.</p>}
+    {data?.approvals?.map((approval) => <article key={approval.id} aria-label={approval.tool === 'script_run' ? `Script approval ${String(approval.input.name ?? '')}` : `Edit approval ${approval.path}`}><h2>{approval.tool === 'script_run' ? `Run script ${String(approval.input.name ?? '')}?` : `Review edit: ${approval.path}`}</h2><p className="c-meta">Review this exact request. Allowing it continues the waiting work. The request expires 10 minutes after it was made.</p>
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{approval.patch}</pre>
       {approval.id in decisions ? <p className="c-meta">{decisions[approval.id] ? 'Allowed' : 'Rejected'} · Waiting for Pi to consume the decision.</p> : <>
       <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, false)}>{approval.tool === 'script_run' ? 'Deny' : 'Reject edit'}</Button>
       <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void answer(approval, true)}>{approval.tool === 'script_run' ? 'Allow once' : 'Allow edit'}</Button></>}
     </article>)}
     {data?.live_inputs?.map((input) => <p className="c-meta" key={input.id}>{input.action === 'follow_up' ? 'Follow-up' : 'Steering'} · {input.status}: {input.text}</p>)}
+    {!!data?.mailRecovery?.laterEvidence && <p className="c-meta" role="status">New evidence exists for a delivery you chose not to resend. Check the session history and sender’s results.</p>}
+    {!!data?.mailRecovery?.unknownAdmissions && <section aria-label="Unconfirmed deliveries">
+      <p className="c-meta">A delivery has an unknown outcome. Check the session history and the sender’s results; work may already have happened.</p>
+      {data.mailRecovery.unknownDeliveries?.map((delivery) => <div key={delivery.key}>
+        <p className="c-meta">Delivery: {delivery.key} · Source: {delivery.source ?? 'unavailable'}</p>
+        {delivery.canDecide && delivery.nonce ? <Button variant="default" type="button" disabled={busy || !!readError || refreshing}
+          onClick={() => setRecoveryChoice({ key: delivery.key, nonce: delivery.nonce! })}>Review recovery choice</Button>
+          : <p className="c-meta">This delivery needs further recovery before Tiller can offer that choice.</p>}
+      </div>)}
+    </section>}
+    {recoveryChoice && <div role="dialog" aria-modal="true" aria-label="Confirm delivery recovery">
+      <p>The outcome of this delivery is still unknown. Tiller will keep that record and will not send this message again. Existing work may still have effects. Tiller checks the latest history and may ask you to try again if the session is still working.</p>
+      <Button variant="default" type="button" disabled={busy} onClick={() => setRecoveryChoice(null)}>Go back</Button>
+      <Button variant="default" type="button" disabled={busy || !!readError || refreshing} onClick={() => void decideRecovery()}>Confirm: do not send again</Button>
+    </div>}
     {draftError && <p className="c-meta" role="status">{draftError}</p>}
     {notice && <p className="c-meta" role="status">{notice}</p>}{error && <p className="c-meta" role="alert">{error}</p>}
     <label>Message <textarea className="c-field" value={text} disabled={!data || busy} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {

@@ -57,12 +57,18 @@ pub struct Limits {
     #[serde(default = "default_manager_check_seconds")]
     pub manager_check_seconds: u32,
     pub daily_tokens: u64,
+    /// Zero means no per-team ChatGPT subscription cap.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub daily_gpt_tokens: u64,
     pub exhaustion: Exhaustion,
     pub smaller_models: BTreeMap<String, Model>,
     pub timezone: String,
 }
 fn default_manager_check_seconds() -> u32 {
     300
+}
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,7 +129,6 @@ impl LaneSpec {
     pub fn validate(&self) -> Result<(), String> {
         if !text(&self.name, 96)
             || self.scope.len() > 4000
-            || self.daily_tokens == 0
             || self.project_id.as_deref().is_some_and(|id| !text(id, 256))
         {
             return Err("Invalid lane name, scope or token limit".into());
@@ -156,18 +161,9 @@ impl LaneSpec {
     }
 }
 impl TeamSpec {
-    /// Unset lane limits inherit the explicit team budget, rather than a fabricated preset.
-    pub fn inherit_lane_budgets(&mut self) {
-        for lane in &mut self.lanes {
-            if lane.daily_tokens == 0 {
-                lane.daily_tokens = self.limits.daily_tokens;
-            }
-        }
-    }
     pub fn validate(&self) -> Result<(), String> {
         self.manager_model.validate()?;
         if !text(&self.name, 128)
-            || self.limits.daily_tokens == 0
             || !(30..=86_400).contains(&self.limits.manager_check_seconds)
             || self.limits.timezone.parse::<Tz>().is_err()
             || self.lanes.len() > 100

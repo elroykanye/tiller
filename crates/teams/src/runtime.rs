@@ -49,12 +49,36 @@ pub enum RuntimeEvent {
         session_id: String,
         claim: String,
     },
+    GptBudgetInterrupted {
+        lane_id: String,
+        session_id: String,
+        claim: String,
+    },
     ClaimInterrupted {
         lane_id: String,
         task_id: String,
         claim: String,
         detail: String,
         received_entry: Option<String>,
+    },
+    ClaimOutcomeUnknown {
+        lane_id: String,
+        session_id: String,
+        task_id: String,
+        claim: String,
+        received_entry: Option<String>,
+    },
+    ClaimResolvedWithoutReplay {
+        lane_id: String,
+        session_id: String,
+        task_id: String,
+        claim: String,
+    },
+    ClaimUnsupervisedOwner {
+        lane_id: String,
+        session_id: String,
+        claim: String,
+        epoch: String,
     },
     CrashRecovery {
         lane_id: String,
@@ -185,6 +209,8 @@ pub enum RuntimeEvent {
         entry_id: String,
         tokens: u64,
         estimated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
     },
     Settled {
         lane_id: String,
@@ -249,6 +275,9 @@ pub(crate) fn refresh_days(team: &mut Value, ms: i64) -> Result<()> {
             b["day"] = json!(day);
             b["used"] = json!(0);
             b["estimated"] = json!(false);
+            if b.get("providerUsage").is_some() {
+                b["providerUsage"] = json!({"providers":{},"unattributed":0});
+            }
         }
     }
     rollover(&mut team["budget"], &day);
@@ -313,10 +342,39 @@ pub fn mail_slot_available(team: &Value, lane: &Value) -> bool {
         && lane["mailSlot"].is_null()
         && !consumed(&lane["budget"])
         && !consumed(&team["budget"])
+        && !provider_budget_exhausted(team, lane_provider(lane).unwrap_or(""))
 }
-fn consumed(b: &Value) -> bool {
-    b["used"].as_u64().unwrap_or(0) >= b["limit"].as_u64().unwrap_or(0)
+
+pub fn lane_provider(lane: &Value) -> Option<&str> {
+    lane["session"]["model"]["provider"]
+        .as_str()
+        .or_else(|| lane["model"]["provider"].as_str())
 }
+/// A zero limit explicitly means no local daily cap. Missing or invalid
+/// budget fields remain fail-closed rather than silently disabling a limit.
+pub fn budget_exhausted(b: &Value) -> bool {
+    match (b["used"].as_u64(), b["limit"].as_u64()) {
+        (Some(_), Some(0)) => false,
+        (Some(used), Some(limit)) => used >= limit,
+        _ => true,
+    }
+}
+
+/// Only attributed ChatGPT subscription usage belongs to this cap. Unknown
+/// history stays unknown rather than being silently charged to either vendor.
+pub fn provider_budget_exhausted(team: &Value, provider: &str) -> bool {
+    if !matches!(provider, "openai-codex" | "GPT") {
+        return false;
+    }
+    let limit = team["limits"]["dailyGptTokens"].as_u64().unwrap_or(0);
+    let usage = &team["budget"]["providerUsage"]["providers"];
+    let gpt_usage = usage["openai-codex"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_add(usage["GPT"].as_u64().unwrap_or(0));
+    limit > 0 && gpt_usage >= limit
+}
+use self::budget_exhausted as consumed;
 fn budget_decision(budget: &Value, lane: Option<&str>, at: &str) -> Value {
     let used = budget["used"].as_u64().unwrap_or(0);
     let limit = budget["limit"].as_u64().unwrap_or(0);
@@ -378,6 +436,120 @@ pub(crate) fn enforce_limits(team: &mut Value, at: &str) {
 fn charge(b: &mut Value, tokens: u64, estimated: bool) {
     b["used"] = json!(b["used"].as_u64().unwrap_or(0).saturating_add(tokens));
     b["estimated"] = json!(estimated || b["estimated"] == true);
+}
+
+fn charge_provider(budget: &mut Value, tokens: u64, provider: Option<&str>) {
+    if !budget["providerUsage"].is_object() {
+        budget["providerUsage"] =
+            json!({"providers":{},"unattributed":budget["used"].as_u64().unwrap_or(0)});
+    }
+    let usage = &mut budget["providerUsage"];
+    if let Some(name) = provider.filter(|name| !name.is_empty() && name.len() <= 200) {
+        let current = usage["providers"][name].as_u64().unwrap_or(0);
+        usage["providers"][name] = json!(current.saturating_add(tokens));
+    } else {
+        usage["unattributed"] = json!(
+            usage["unattributed"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_add(tokens)
+        );
+    }
+}
+
+#[cfg(test)]
+mod local_budget_tests {
+    use super::*;
+
+    #[test]
+    fn gpt_cap_counts_only_attributed_gpt_and_zero_is_unlimited() {
+        let mut team = json!({"limits":{"dailyGptTokens":100},"budget":{"providerUsage":{"unattributed":900,"providers":{"openai-codex":100,"claude-code-cli":500}}}});
+        assert!(provider_budget_exhausted(&team, "openai-codex"));
+        assert!(!provider_budget_exhausted(&team, "claude-code-cli"));
+        assert!(!provider_budget_exhausted(&team, "openai"));
+        team["limits"]["dailyGptTokens"] = json!(0);
+        assert!(!provider_budget_exhausted(&team, "openai-codex"));
+        team["limits"]["dailyGptTokens"] = json!(101);
+        assert!(!provider_budget_exhausted(&team, "openai-codex"));
+    }
+
+    #[test]
+    fn gpt_aliases_share_cap_and_preserve_historical_usage() {
+        let mut team = json!({"limits":{"dailyGptTokens":100},"budget":{"providerUsage":{"providers":{"openai-codex":60,"GPT":40,"Claude":900}}}});
+        assert!(provider_budget_exhausted(&team, "GPT"));
+        assert!(provider_budget_exhausted(&team, "openai-codex"));
+        assert!(!provider_budget_exhausted(&team, "Claude"));
+        team["limits"]["dailyGptTokens"] = json!(101);
+        assert!(!provider_budget_exhausted(&team, "GPT"));
+        assert!(!provider_budget_exhausted(&team, "openai-codex"));
+    }
+
+    #[test]
+    fn new_usage_is_charged_once_alongside_old_alias_usage() {
+        let mut budget =
+            json!({"used":40,"providerUsage":{"providers":{"GPT":40},"unattributed":0}});
+        charge_provider(&mut budget, 60, Some("openai-codex"));
+        assert_eq!(
+            budget["providerUsage"]["providers"],
+            json!({"GPT":40,"openai-codex":60})
+        );
+        let team = json!({"limits":{"dailyGptTokens":100},"budget":budget});
+        assert!(provider_budget_exhausted(&team, "GPT"));
+        assert!(provider_budget_exhausted(&team, "openai-codex"));
+    }
+
+    #[test]
+    fn gpt_cap_holds_gpt_dispatch_without_holding_claude() {
+        let team = json!({"state":"active","source":{"kind":"conversation"},"limits":{"dailyGptTokens":100},
+            "budget":{"used":600,"limit":0,"providerUsage":{"unattributed":50,"providers":{"openai-codex":100,"claude-code-cli":450}}}});
+        let mut lane = json!({"state":"idle","taskId":null,"mailSlot":null,"budget":{"used":0,"limit":0},"session":{"model":{"provider":"openai-codex","id":"gpt"}}});
+        assert!(!mail_slot_available(&team, &lane));
+        lane["session"]["model"]["provider"] = json!("GPT");
+        assert!(!mail_slot_available(&team, &lane));
+        lane["session"]["model"]["provider"] = json!("claude-code-cli");
+        assert!(mail_slot_available(&team, &lane));
+    }
+
+    #[test]
+    fn existing_usage_is_not_guessed_when_provider_tracking_starts() {
+        let mut budget = json!({"used":100,"estimated":false});
+        charge_provider(&mut budget, 20, Some("openai-codex"));
+        charge(&mut budget, 20, false);
+        charge_provider(&mut budget, 5, None);
+        charge(&mut budget, 5, false);
+        assert_eq!(budget["used"], 125);
+        assert_eq!(
+            budget["providerUsage"],
+            json!({"providers":{"openai-codex":20},"unattributed":105})
+        );
+    }
+
+    fn board(team_limit: u64, lane_limit: u64) -> Value {
+        json!({"id":"team","state":"active","budget":{"day":"2026-01-01","used":100,"limit":team_limit},
+            "inbox":[],"channel":[],"lanes":[{"id":"lane","state":"idle","taskId":null,"mailSlot":null,
+            "budget":{"day":"2026-01-01","used":100,"limit":lane_limit}}]})
+    }
+
+    #[test]
+    fn unlimited_team_and_lane_keep_running_but_a_real_cap_still_pauses_work() {
+        let mut unlimited = board(0, 0);
+        enforce_limits(&mut unlimited, "2026-01-01T00:00:00Z");
+        assert_eq!(unlimited["state"], "active");
+        assert_eq!(unlimited["lanes"][0]["state"], "idle");
+        assert!(unlimited["inbox"].as_array().unwrap().is_empty());
+
+        let mut bounded_team = board(100, 0);
+        enforce_limits(&mut bounded_team, "2026-01-01T00:00:00Z");
+        assert_eq!(bounded_team["state"], "paused");
+        assert_eq!(bounded_team["lanes"][0]["state"], "paused");
+        assert_eq!(bounded_team["inbox"].as_array().unwrap().len(), 1);
+
+        let mut bounded_lane = board(0, 100);
+        enforce_limits(&mut bounded_lane, "2026-01-01T00:00:00Z");
+        assert_eq!(bounded_lane["state"], "active");
+        assert_eq!(bounded_lane["lanes"][0]["state"], "paused");
+        assert_eq!(bounded_lane["inbox"][0]["laneId"], "lane");
+    }
 }
 pub(crate) fn apply(
     team: &mut Value,
@@ -485,6 +657,26 @@ pub(crate) fn apply(
             task["fallbackRequest"] = json!({"claim":claim,"target":target});
             Ok(("task", task_id))
         }
+        RuntimeEvent::GptBudgetInterrupted {
+            lane_id,
+            session_id,
+            claim,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["session"]["id"] != session_id || lane["state"] != "running" {
+                return Err(conflict("Lane no longer owns this request"));
+            }
+            let task_id = lane["taskId"]
+                .as_str()
+                .ok_or_else(|| conflict("No assigned task"))?
+                .to_owned();
+            let task = find(team, "tasks", &task_id)?;
+            if task["claim"] != claim {
+                return Err(conflict("Stale task claim"));
+            }
+            task["gptBudgetInterruptedClaim"] = json!(claim);
+            Ok(("task", task_id))
+        }
         RuntimeEvent::CrashRecovery {
             lane_id,
             task_id,
@@ -530,6 +722,104 @@ pub(crate) fn apply(
                 "service",
                 &lane_id,
                 "Requeued the interrupted assignment in its existing Pi session.",
+                at,
+                Some(&task_id),
+            );
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::ClaimOutcomeUnknown {
+            lane_id,
+            session_id,
+            task_id,
+            claim,
+            received_entry,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if !matches!(lane["state"].as_str(), Some("running" | "pausing"))
+                || lane["taskId"] != task_id
+                || lane["session"]["id"] != session_id
+            {
+                return Err(conflict("This lane no longer owns the unknown assignment"));
+            }
+            let task = find(team, "tasks", &task_id)?;
+            if task["state"] != "running" || task["claim"] != claim {
+                return Err(conflict("This unknown outcome belongs to an older claim"));
+            }
+            let detail = "The lane stopped unexpectedly. Its previous work may still be running or may have changed the project. Inspect the session; Tiller has not resent the assignment.";
+            task["state"] = json!("blocked");
+            task["claim"] = Value::Null;
+            task["interruptedClaim"] = json!(claim);
+            task["unknownClaim"] = task["interruptedClaim"].clone();
+            task["unknownReceived"] =
+                json!({"claim":task["unknownClaim"],"entry":received_entry.clone()});
+            if let Some(entry) = received_entry {
+                task["lastReceivedEntryId"] = json!(entry);
+            }
+            task["progress"] = json!(detail);
+            let lane = find(team, "lanes", &lane_id)?;
+            lane["taskId"] = Value::Null;
+            lane["state"] = json!("interrupted");
+            lane["session"]["status"] = json!("interrupted");
+            lane["status"] = json!(detail);
+            note(team, "service", &lane_id, detail, at, Some(&task_id));
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::ClaimUnsupervisedOwner {
+            lane_id,
+            session_id,
+            claim,
+            epoch,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["session"]["id"] != session_id {
+                return Err(conflict("Lane owner changed"));
+            }
+            let task_id = lane["taskId"]
+                .as_str()
+                .ok_or_else(|| conflict("Lane has no assignment"))?
+                .to_owned();
+            let task = find(team, "tasks", &task_id)?;
+            if task["claim"] != claim || task["state"] != "running" {
+                return Err(conflict("Assignment changed"));
+            }
+            if task["claimProtocol"] != "supervised-v1" {
+                return Err(conflict("Assignment writer already changed"));
+            }
+            task["claimProtocol"] = json!(format!("existing-writer:{epoch}"));
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::ClaimResolvedWithoutReplay {
+            lane_id,
+            session_id,
+            task_id,
+            claim,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["session"]["id"] != session_id || !lane["taskId"].is_null() {
+                return Err(conflict("Lane ownership changed before recovery"));
+            }
+            if lane["stopRequested"].is_string() {
+                lane["state"] = json!("stopped");
+            }
+            lane["stopRequested"] = Value::Null;
+            let task = find(team, "tasks", &task_id)?;
+            if task["laneId"] != lane_id
+                || task["unknownClaim"] != claim
+                || !task["claim"].is_null()
+            {
+                return Err(conflict("This recovery belongs to an older assignment"));
+            }
+            task["unknownClaim"] = Value::Null;
+            task["state"] = json!("stopped");
+            task["progress"] = json!(
+                "The prior local worker stopped. Its effects remain in the project; this assignment will not be delivered again."
+            );
+            note(
+                team,
+                "service",
+                &lane_id,
+                "The operator chose to continue without re-delivering the prior assignment.",
                 at,
                 Some(&task_id),
             );
@@ -901,6 +1191,13 @@ pub(crate) fn apply(
             }
             let rules: Rules = serde_json::from_value(team["rules"].clone())?;
             let full = consumed(&team["budget"]);
+            let provider_full = team["lanes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|lane| lane["id"] == lane_id)
+                .and_then(lane_provider)
+                .is_some_and(|provider| provider_budget_exhausted(team, provider));
             let tasks = team["tasks"]
                 .as_array()
                 .map(Vec::as_slice)
@@ -909,6 +1206,11 @@ pub(crate) fn apply(
                 .iter()
                 .find(|task| task["id"] == task_id)
                 .ok_or_else(|| Error::Missing("tasks entry not found".into()))?;
+            if task["unknownClaim"].is_string() {
+                return Err(conflict(
+                    "The previous lane outcome is unknown. Inspect its session before starting more work.",
+                ));
+            }
             if !matches!(task["state"].as_str(), Some("backlog" | "queued"))
                 || !task["laneId"].is_null() && task["laneId"] != lane_id
             {
@@ -935,6 +1237,11 @@ pub(crate) fn apply(
                     "Team budget exhausted; raise the budget before starting more work",
                 ));
             }
+            if provider_full {
+                return Err(conflict(
+                    "ChatGPT daily limit reached; raise it in Team settings or wait for the next budget day",
+                ));
+            }
             l["taskId"] = json!(task_id);
             l["state"] = json!("running");
             l["session"]["status"] = json!("starting");
@@ -942,6 +1249,7 @@ pub(crate) fn apply(
             t["laneId"] = json!(lane_id);
             t["state"] = json!("running");
             t["claim"] = json!(grant);
+            t["claimProtocol"] = json!("supervised-v1");
             t["interruptedClaim"] = Value::Null;
             t["report"] = Value::Null;
             t["fallbackRequest"] = Value::Null;
@@ -1316,6 +1624,7 @@ pub(crate) fn apply(
             entry_id,
             tokens,
             estimated,
+            provider,
         } => {
             if !text(&entry_id, 128) {
                 return Err(Error::Invalid("Missing Pi usage entry".into()));
@@ -1334,6 +1643,7 @@ pub(crate) fn apply(
                     .ok_or_else(|| forbidden("Unknown lane session"))?;
                 charge(&mut l["budget"], tokens, estimated);
             }
+            charge_provider(&mut team["budget"], tokens, provider.as_deref());
             charge(&mut team["budget"], tokens, estimated);
             enforce_limits(team, at);
             Ok(("budget", session_id))
@@ -1421,6 +1731,16 @@ pub(crate) fn apply(
                 t["editApproval"] = json!({"reason":"expired","path":path});
             } else if !stopped
                 && !paused
+                && t["report"].is_null()
+                && t["gptBudgetInterruptedClaim"] == claim
+                && matches!(outcome, Outcome::Interrupted | Outcome::Blocked)
+            {
+                t["state"] = json!("queued");
+                t["progress"] = json!(
+                    "ChatGPT limit reached. The checkpoint is saved and work will continue when the limit allows it."
+                );
+            } else if !stopped
+                && !paused
                 && fallback_policy
                 && t["report"].is_null()
                 && t["fallbackRequest"]["claim"] == claim
@@ -1439,6 +1759,7 @@ pub(crate) fn apply(
                     Outcome::Interrupted | Outcome::Handover => "stopped",
                 });
             }
+            t["gptBudgetInterruptedClaim"] = Value::Null;
             note(team, &session_id, "team", &summary, at, Some(&task_id));
             if let Some(reason) = gate_failure {
                 return apply(
@@ -1509,6 +1830,92 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn unknown_claim_cannot_be_requeued_by_handover_retry_or_claim() {
+        let mut team = json!({"id":"team","state":"active","plan":{"approved":true},
+            "limits":{"timezone":"UTC"},"rules":Rules::default(),"budget":{"used":0,"limit":1000},"channel":[],"inbox":[],
+            "lanes":[{"id":"lane","state":"running","taskId":"task","session":{"id":"pi"},"budget":{"used":0,"limit":1000}}],
+            "tasks":[{"id":"task","state":"running","laneId":"lane","claim":"old-claim","handoverRequested":true,
+                "pendingLaneId":"lane","editApproval":{"reason":"expired"},"checkpoint":{"entryId":"old"},"changes":{"files":1}}]});
+        apply(
+            &mut team,
+            RuntimeEvent::ClaimOutcomeUnknown {
+                lane_id: "lane".into(),
+                session_id: "pi".into(),
+                task_id: "task".into(),
+                claim: "old-claim".into(),
+                received_entry: Some("entry".into()),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["tasks"][0]["state"], "blocked");
+        assert_eq!(team["tasks"][0]["unknownClaim"], "old-claim");
+        assert_eq!(team["tasks"][0]["lastReceivedEntryId"], "entry");
+        assert!(
+            crate::commands::apply(
+                &mut team,
+                &json!({"kind":"retry_task","taskId":"task","interruptedClaim":"old-claim"}),
+                0,
+                "now"
+            )
+            .is_err()
+        );
+        assert!(
+            crate::commands::apply(
+                &mut team,
+                &json!({"kind":"move_task","taskId":"task","laneId":"lane"}),
+                0,
+                "now"
+            )
+            .is_err()
+        );
+        let mut recovered = team.clone();
+        let resolution = |claim: &str, session: &str| RuntimeEvent::ClaimResolvedWithoutReplay {
+            lane_id: "lane".into(),
+            session_id: session.into(),
+            task_id: "task".into(),
+            claim: claim.into(),
+        };
+        assert!(
+            apply(
+                &mut recovered,
+                resolution("different-claim", "pi"),
+                0,
+                "now"
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &mut recovered,
+                resolution("old-claim", "other-pi"),
+                0,
+                "now"
+            )
+            .is_err()
+        );
+        apply(&mut recovered, resolution("old-claim", "pi"), 0, "now").unwrap();
+        assert_eq!(recovered["tasks"][0]["state"], "stopped");
+        assert_eq!(recovered["tasks"][0]["interruptedClaim"], "old-claim");
+        assert!(apply(&mut recovered, resolution("old-claim", "pi"), 0, "now").is_err());
+        team["tasks"][0]["state"] = json!("queued");
+        team["lanes"][0]["state"] = json!("idle");
+        assert!(
+            apply(
+                &mut team,
+                RuntimeEvent::Claim {
+                    lane_id: "lane".into(),
+                    task_id: "task".into()
+                },
+                0,
+                "now"
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn operator_retries_an_interrupted_first_claim_without_a_checkpoint() {
@@ -2012,6 +2419,59 @@ mod fallback_tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn gpt_limit_interruption_requeues_only_its_claim_and_preserves_manual_stop() {
+        let team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},
+            "budget":{"day":"1970-01-01","used":0,"limit":0},"channel":[],"inbox":[],
+            "lanes":[{"id":"lane","state":"running","taskId":"task","session":{"id":"pi","cwd":"/project","model":{"provider":"openai-codex","id":"gpt"}}}],
+            "tasks":[{"id":"task","state":"running","claim":"claim","laneId":"lane"}]});
+        for (marked, stopped) in [(true, false), (false, false), (true, true)] {
+            let mut current = team.clone();
+            if marked {
+                apply(
+                    &mut current,
+                    RuntimeEvent::GptBudgetInterrupted {
+                        lane_id: "lane".into(),
+                        session_id: "pi".into(),
+                        claim: "claim".into(),
+                    },
+                    0,
+                    "now",
+                )
+                .unwrap();
+            }
+            if stopped {
+                current["lanes"][0]["stopRequested"] = json!("immediate");
+            }
+            apply(
+                &mut current,
+                RuntimeEvent::Settled {
+                    lane_id: "lane".into(),
+                    task_id: "task".into(),
+                    session_id: "pi".into(),
+                    entry_id: "entry".into(),
+                    claim: "claim".into(),
+                    outcome: Outcome::Interrupted,
+                    summary: "interrupted".into(),
+                    commit: None,
+                    gate_failure: None,
+                    edit_approval_expired: None,
+                },
+                0,
+                "now",
+            )
+            .unwrap();
+            assert_eq!(
+                current["tasks"][0]["state"],
+                if marked && !stopped {
+                    "queued"
+                } else {
+                    "stopped"
+                }
+            );
+            assert_eq!(current["tasks"][0]["checkpoint"]["entryId"], "entry");
+        }
     }
     #[test]
     fn only_the_interrupted_assignment_with_a_requested_fallback_is_requeued() {

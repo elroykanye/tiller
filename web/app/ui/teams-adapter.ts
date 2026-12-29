@@ -8,9 +8,11 @@ import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { laneModelName } from './team-model';
 
 export function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(1))}M`;
-  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
-  return String(n);
+  // Only abbreviate when it preserves the exact count; rounding can make a budget
+  // below its limit look exhausted (or hide how far it has exceeded the limit).
+  if (n >= 1_000_000 && n % 100_000 === 0) return `${n / 1_000_000}M`;
+  if (n >= 1_000 && n < 1_000_000 && n % 1_000 === 0) return `${n / 1_000}k`;
+  return n.toLocaleString('en-US');
 }
 
 const STATE: Record<Task['state'], TaskState> = {
@@ -46,9 +48,19 @@ const SOLO: Record<string, TaskState> = {
 // running or how it ended (audit 4a4824d #6). A patch waiting for a person to apply it is Ready to review (the
 // prototype's group; Manager on tour run 2), whatever the automatic review said.
 // The status is the run's, which stays Completed while its chat works on a follow-up; the chat's own report wins then.
-function soloView(solo: SoloTask, project: string, chatBusy: boolean): CalmTask {
+function soloView(solo: SoloTask, project: string, read?: SoloConversation): CalmTask {
+  if (read && (read.runId !== solo.id || read.chatId !== solo.chatId)) read = undefined;
+  const chatBusy = read?.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id);
   if (chatBusy && SOLO[solo.status] !== 'running') {
     return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'running', note: 'Solo · working', project, lane: null, branch: null };
+  }
+  // A later reply may succeed even though the original run remains blocked. Preserve that history in the note.
+  const events = read?.nativeEvents;
+  const latestUser = events ? events.length - 1 - [...events].reverse().findIndex((entry) => entry.role === 'user') : -1;
+  const recoveryWasLatest = latestUser >= 0 && !!read?.recoveryEntry && events?.[latestUser]?.entry === read.recoveryEntry;
+  const latestAssistant = events?.slice(latestUser + 1).reverse().find((entry) => entry.role === 'assistant');
+  if (!chatBusy && solo.status === 'Blocked' && (read?.recoveryCompleted || (recoveryWasLatest && latestAssistant?.stopReason === 'stop'))) {
+    return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'idle', note: 'Solo · reply completed · original run blocked', project, lane: null, branch: null };
   }
   const state = SOLO[solo.status] ?? 'blocked';
   const review = solo.reviewPending ? ' · independent review running' : solo.review ? ` · independent review ${solo.review.toLowerCase()}` : '';
@@ -70,7 +82,7 @@ export function soloConversations(snapshot: Snapshot, reads: Record<string, Solo
     // The exact model Pi reported wins over the subscription the run was started on (Manager on 7f5bbd1: "GPT" alone).
     const shown = read.modelId || read.runModel;
     const model = shown ? (read.fallbackFrom ? `${shown}, handed over from ${read.fallbackFrom}` : shown) : null;
-    out[solo.id] = { running: read.chatBusy === true || SOLO[read.status] === 'running', policy: null, contextPercent: read.contextPercent ?? null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
+    out[solo.id] = { running: (read.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id)) || SOLO[read.status] === 'running', unknownRecovery: read.unknownRecovery, initialRetryEligible: read.initialRetryEligible === true, initialRetryIdentity: read.initialRetryIdentity, replyRetryEligible: read.replyRetryEligible === true, replyRetryIdentity: read.replyRetryIdentity, replyRetryNotStarted: read.replyRetryNotStarted === true, initialRetryReason: read.initialRetryReason, mailRecovery: read.mailRecovery, policy: null, contextPercent: read.contextPercent ?? null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
   }
   return out;
 }
@@ -95,12 +107,15 @@ export function soloChanges(snapshot: Snapshot, reads: Record<string, SoloConver
 
 export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: string; sample: boolean }, solos: Record<string, SoloConversation> = {}): CalmWorkspace {
   const tasks = [...snapshot.teams.flatMap((team) => team.tasks.map((task) => taskView(team, task, snapshot.pendingEdits ?? []))),
-    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project, solos[solo.id]?.chatBusy === true))];
+    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project, solos[solo.id]))];
   const used = snapshot.teams.reduce((n, t) => n + t.budget.used, 0);
-  const limit = snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);
+  const hasUncapped = snapshot.teams.some((t) => t.budget.limit === 0);
+  const limit = hasUncapped ? 0 : snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);
   const estimated = snapshot.teams.some((t) => t.budget.estimated);
   // The limit is the sum of the teams' daily budgets as set in each team's settings, so the label says whose it is.
-  const spendToday = snapshot.teams.length ? `${estimated ? '~' : ''}${formatTokens(used)} of ${formatTokens(limit)} team budget` : '';
+  const spendToday = snapshot.teams.length ? (hasUncapped
+    ? `${estimated ? '~' : ''}${formatTokens(used)} team tokens · at least one team has no overall cap`
+    : `${estimated ? '~' : ''}${formatTokens(used)} of ${formatTokens(limit)} team budget`) : '';
   const budget = snapshot.teams.length ? { used, limit, estimated } : null;
   return { sample: opts.sample, project: opts.project, tasks, spendToday, budget };
 }

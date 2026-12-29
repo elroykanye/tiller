@@ -611,6 +611,25 @@ fn safe_output(captured: (Vec<u8>, bool), values: &[(String, String)]) -> String
 
 /// Execute the exact pinned script with only its declared secrets and a bounded runtime.
 /// The host must authorize the precise invocation before calling this function.
+struct ScriptProcessGroup(Option<i32>);
+
+impl ScriptProcessGroup {
+    fn stop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            // Each script starts in its own freshly-created process group.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+impl Drop for ScriptProcessGroup {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 pub async fn execute(
     script: &Script,
     pin: &Pin,
@@ -690,6 +709,7 @@ pub async fn execute(
         .spawn()
         .map_err(|_| "Could not start the approved script.")?;
     let pid = child.id().ok_or("Could not identify the script process.")? as i32;
+    let mut group = ScriptProcessGroup(Some(pid));
     if let Some(source) = builtin_source {
         let mut stdin = child
             .stdin
@@ -717,10 +737,7 @@ pub async fn execute(
         Ok(Err(_)) => (None, false),
         Err(_) => (None, true),
     };
-    // Only this invocation's freshly-created process group is targeted.
-    unsafe {
-        libc::kill(-pid, libc::SIGKILL);
-    }
+    group.stop();
     if status.is_none() {
         let _ = child.wait().await;
     }
@@ -928,7 +945,15 @@ mod execution_tests {
     async fn timeout_stops_script_group() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tool");
-        fs::write(&path, "#!/bin/sh\nsleep 10 &\nwait\n").unwrap();
+        let effect = dir.path().join("simulated-remote-write");
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nprintf completed > '{}'\nsleep 10 &\nwait\n",
+                effect.display()
+            ),
+        )
+        .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let script = Script {
             name: "tool".into(),
@@ -943,11 +968,117 @@ mod execution_tests {
             &[],
             &[],
             dir.path(),
-            std::time::Duration::from_millis(100),
+            std::time::Duration::from_millis(250),
         )
         .await
         .unwrap();
         assert!(result.timed_out);
+        assert_eq!(
+            fs::read_to_string(effect).unwrap(),
+            "completed",
+            "a timeout does not mean an earlier write was undone"
+        );
         assert!(result.elapsed_ms < 3000);
+    }
+
+    #[tokio::test]
+    async fn cancelling_execution_stops_its_child_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        let pid_file = dir.path().join("child.pid");
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let script = Script {
+            name: "tool".into(),
+            command: path.display().to_string(),
+            keys: vec![],
+            builtin: false,
+            unavailable: None,
+        };
+        let pin = script.pin().unwrap();
+        let cwd = dir.path().to_owned();
+        let execution = tokio::spawn(async move {
+            execute(
+                &script,
+                &pin,
+                &[],
+                &[],
+                &cwd,
+                std::time::Duration::from_secs(60),
+            )
+            .await
+        });
+        let pid = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(value) = fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = value.trim().parse::<u32>() {
+                        break pid;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("script did not start its child");
+        execution.abort();
+        let _ = execution.await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
+                if stat.as_ref().is_err()
+                    || stat
+                        .as_ref()
+                        .ok()
+                        .and_then(|value| value.split_whitespace().nth(2))
+                        == Some("Z")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("script child survived cancellation");
+    }
+
+    #[tokio::test]
+    #[ignore = "takes over one minute; run explicitly to exercise the former timeout"]
+    async fn slow_script_can_finish_after_the_old_one_minute_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        fs::write(
+            &path,
+            "#!/bin/sh\nsleep 61\nprintf 'slow operation complete'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let script = Script {
+            name: "tool".into(),
+            command: path.display().to_string(),
+            keys: vec![],
+            builtin: false,
+            unavailable: None,
+        };
+        let result = execute(
+            &script,
+            &script.pin().unwrap(),
+            &[],
+            &[],
+            dir.path(),
+            std::time::Duration::from_secs(75),
+        )
+        .await
+        .unwrap();
+        assert!(!result.timed_out);
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.stdout, "slow operation complete");
+        assert!(result.elapsed_ms >= 60_000);
     }
 }

@@ -52,7 +52,7 @@ export function ConfirmSheet({ title, children, actions, onClose }: {
 }) {
   const id = useId();
   return (
-    <div className="c-scrim" onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+    <div className="c-scrim" onClick={(e) => { e.stopPropagation(); onClose(); }} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
       <div className="c-sheet" role="dialog" aria-modal="true" aria-labelledby={id} onClick={(e) => e.stopPropagation()}>
         <div className="c-sheet-head">
           <h2 className="c-title" id={id}>{title}</h2>

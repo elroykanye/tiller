@@ -33,6 +33,11 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    if argument.as_deref() == Some(OsStr::new("--internal-attempt-supervisor")) {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        let code = tiller_providers::attempt_supervisor::run(&args)?;
+        std::process::exit(code);
+    }
     if argument.as_deref() == Some(OsStr::new("--version")) {
         println!("Tiller {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

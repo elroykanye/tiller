@@ -121,7 +121,7 @@ describe('the app home', () => {
 
   it.each([
     { accepted: true, edit: false, returnEarly: false, expected: '' },
-    { accepted: true, edit: true, returnEarly: true, expected: 'Draft plus newer' },
+    { accepted: true, edit: true, returnEarly: true, expected: ' plus newer' },
     { accepted: false, edit: false, returnEarly: false, expected: 'Draft' },
   ])('preserves the right draft across a project switch after send (accepted=$accepted, edit=$edit)', async ({ accepted, edit, returnEarly, expected }) => {
     const user = userEvent.setup();
@@ -165,7 +165,7 @@ describe('the app home', () => {
       await openChat();
     }
     expect(message()).toHaveValue(expected);
-    if (!accepted) expect(screen.getByRole('alert')).toHaveTextContent('Not sent: Send refused');
+    if (!accepted) expect(screen.getByRole('alert')).toHaveTextContent('Delivery not confirmed: Send refused');
   }, 15_000); // Three sends and a project switch: 4.0 to 5.9 s alone under load here, before and after the shell sweep (14 Dec).
 
   it('offers Add project and the other projects in the command menu (Ctrl K), and nothing outside the app', async () => {

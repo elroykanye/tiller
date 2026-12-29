@@ -19,11 +19,11 @@ async function exchange(request, signal) {
     const stop = () => socket.destroy(new Error("Session request stopped."));
     let reply = "";
     socket.setEncoding("utf8");
-    socket.setTimeout(100_000, () => socket.destroy(new Error("Session request timed out.")));
+    socket.setTimeout(910_000, () => socket.destroy(new Error("Session request timed out. Check the session exchange card for the reply.")));
     socket.once("connect", () => socket.write(JSON.stringify(request) + "\n"));
     socket.on("data", chunk => {
       reply += chunk;
-      if (reply.length > 96_000) socket.destroy(new Error("Session reply is too large."));
+      if (reply.length > 8_000_000) socket.destroy(new Error("Session reply is too large for the tool. Open the session exchange card to read it."));
     });
     socket.once("error", reject);
     socket.once("end", () => {
@@ -47,9 +47,10 @@ export default function configure(pi) {
     async execute(_callId, args, signal) {
       try {
         const result = await exchange({ operation, ...args }, signal);
-        return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined,
+          ...(typeof result?.error === "string" ? { isError: true } : {}) };
       } catch (error) {
-        return { content: [{ type: "text", text: error.message }], details: undefined };
+        return { content: [{ type: "text", text: error.message }], details: undefined, isError: true };
       }
     },
   });

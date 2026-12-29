@@ -3087,6 +3087,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "include_dir",
+ "libc",
  "mime_guess",
  "serde_json",
  "tar",
@@ -3125,8 +3126,10 @@ dependencies = [
 name = "tiller-native-sessions"
 version = "0.2.1"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "uuid",
 ]
@@ -3141,6 +3144,7 @@ dependencies = [
  "tempfile",
  "tiller-native-sessions",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

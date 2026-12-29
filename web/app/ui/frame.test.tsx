@@ -30,6 +30,14 @@ describe('the Calm frame', () => {
     expect(screen.getByRole('contentinfo')).toHaveTextContent('Sample data');
   });
 
+  it('shows a failed stop in an alert outside the narrow status bar', () => {
+    const notice = 'Last action failed: No work was stopped. A Pi writer cannot be identified safely. Wait for it to finish.';
+    render(<CalmFrame workspace={sampleWorkspace} notice={notice} />);
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(notice);
+    expect(screen.getByRole('contentinfo')).not.toContainElement(alert);
+  });
+
   it('offers search with its key and New chat with its key', () => {
     setup();
     const search = screen.getByRole('button', { name: /Search files, tasks and commands/ });
@@ -110,6 +118,24 @@ describe('the Calm frame', () => {
     expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
   });
 
+  it('dismisses a settings dropdown with Escape before closing Settings', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/state') return new Response(JSON.stringify({ projects: [{ id: 'p', name: 'Project' }], chats: [{ id: 'c', title: 'Chat', project_id: 'p' }] }));
+      if (url === '/api/settings/pi/models') return new Response(JSON.stringify({ gpt: [], claude: [], default_gpt: '', default_claude: '' }));
+      return new Response('{}', { status: 404 });
+    }));
+    const { user } = setup();
+    await user.keyboard('{Control>},{/Control}');
+    await user.click(screen.getByRole('tab', { name: 'Background tasks' }));
+    await user.click(await screen.findByRole('combobox', { name: 'Chat' }));
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
+    expect(screen.queryByRole('listbox')).toBeNull();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull();
+  });
+
   it('toggles Conversation and Code with Ctrl \\', async () => {
     // Code reads the open project's files (audit #11), so this needs a project; with none the tab is not offered.
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ paths: [] }), { status: 200 })));
@@ -146,7 +172,7 @@ describe('the Calm frame', () => {
     await user.keyboard('{Control>},{/Control}');
     const settings = screen.getByRole('dialog', { name: 'Settings' });
     expect(within(settings).getAllByRole('tab').map((t) => t.textContent)).toEqual(SETTINGS_GROUPS.flatMap((g) => g.sections));
-    expect(SETTINGS_GROUPS.flatMap((g) => g.sections)).toHaveLength(20);
+    expect(SETTINGS_GROUPS.flatMap((g) => g.sections)).toHaveLength(19);
   });
 
   it('jumps to the nth task with Ctrl and a digit', async () => {

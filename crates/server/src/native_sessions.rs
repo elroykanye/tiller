@@ -206,6 +206,7 @@ pub(super) async fn input(
                     resume_live_input: false,
                     delivery: None,
                     context_version: None,
+                    recovery_run_id: None,
                 }),
             )
             .await;
@@ -245,12 +246,293 @@ fn conversation_context(
     })))
 }
 
+/// Report bounded recovery facts without exposing message contents or nonce values.
+fn mail_recovery_status(
+    registry: &Registry,
+    id: &str,
+    owner: Option<&Value>,
+) -> io::Result<Option<Value>> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let directory = registry.directory(id)?.join("mail").join("recovery");
+    let team_bound = match fs::symlink_metadata(registry.directory(id)?.join("team-binding.json")) {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut admissions = 0usize;
+    let mut unknown = 0usize;
+    let mut active = 0usize;
+    let mut settlements = 0usize;
+    let mut no_redelivery = 0usize;
+    let mut later_evidence = 0usize;
+    let mut unknown_deliveries = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        if name.starts_with("settlement-") {
+            let confirmed = (|| -> Option<bool> {
+                let saved: Value =
+                    serde_json::from_reader(fs::File::open(entry.path()).ok()?.take(1024 * 1024))
+                        .ok()?;
+                let request = saved["request"].as_str()?;
+                if saved["version"] != 1
+                    || saved["session"] != id
+                    || name != format!("settlement-{:x}.json", Sha256::digest(request.as_bytes()))
+                {
+                    return None;
+                }
+                let path = directory.join(format!(
+                    "completed-{:x}.json",
+                    Sha256::digest(request.as_bytes())
+                ));
+                let done: Value =
+                    serde_json::from_reader(fs::File::open(path).ok()?.take(1024 * 1024)).ok()?;
+                Some(
+                    done["version"] == 1
+                        && done["session"] == id
+                        && done["request"] == request
+                        && done["key"] == saved["key"]
+                        && done["nonce"] == saved["nonce"],
+                )
+            })()
+            .unwrap_or(false);
+            if !confirmed {
+                settlements += 1;
+            }
+            continue;
+        }
+        if !name.starts_with("admission-") {
+            continue;
+        }
+        admissions += 1;
+        let admission = entry
+            .file_type()
+            .ok()
+            .filter(|kind| kind.is_file())
+            .and_then(|_| fs::File::open(entry.path()).ok())
+            .and_then(|file| {
+                let mut bytes = Vec::new();
+                file.take(4097).read_to_end(&mut bytes).ok()?;
+                Some(bytes)
+            })
+            .filter(|bytes| bytes.len() <= 4096)
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let valid = admission.as_ref().is_some_and(|item| {
+            item["session"] == id
+                && item["nonce"]
+                    .as_str()
+                    .is_some_and(|nonce| !nonce.is_empty())
+                && item["key"].as_str().is_some_and(|key| {
+                    name == format!("admission-{:x}.json", Sha256::digest(key.as_bytes()))
+                })
+        });
+        if valid
+            && let Some(key) = admission.as_ref().and_then(|item| item["key"].as_str())
+            && registry.no_redelivery(id, key)?
+        {
+            no_redelivery += 1;
+            let received = directory.parent().unwrap().join(format!("{key}.received"));
+            let observed = directory.join(format!(
+                "observed-{:x}.json",
+                Sha256::digest(key.as_bytes())
+            ));
+            for path in [received, observed] {
+                match fs::symlink_metadata(path) {
+                    Ok(_) => {
+                        later_evidence += 1;
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            continue;
+        }
+        let uncertain = admission
+            .as_ref()
+            .and_then(|item| item["key"].as_str())
+            .map(|key| {
+                let path = directory.join(format!(
+                    "uncertain-{:x}.json",
+                    Sha256::digest(key.as_bytes())
+                ));
+                match fs::File::open(path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    // Any existing or unreadable marker requires inspection.
+                    _ => true,
+                }
+            })
+            .unwrap_or(true);
+        let claim_needs_decision = admission
+            .as_ref()
+            .and_then(|item| item["key"].as_str())
+            .and_then(|key| key.strip_prefix("peer:").map(|claim| (key, claim)))
+            .filter(|(_, claim)| Uuid::parse_str(claim).is_ok())
+            .is_some_and(|(key, claim)| {
+                let proof = directory
+                    .parent()
+                    .and_then(|mail| mail.parent())
+                    .is_some_and(|session| {
+                        session.join(format!("claim-cleanup-{claim}.json")).exists()
+                    });
+                let _ = key;
+                proof
+            });
+        let matched = !claim_needs_decision
+            && admission
+                .as_ref()
+                .and_then(|item| {
+                    let key = item["key"].as_str()?;
+                    let nonce = item["nonce"].as_str()?;
+                    if item["session"] != id
+                        || name != format!("admission-{:x}.json", Sha256::digest(key.as_bytes()))
+                    {
+                        return None;
+                    }
+                    let observed = directory.join(format!(
+                        "observed-{:x}.json",
+                        Sha256::digest(key.as_bytes())
+                    ));
+                    let mut bytes = Vec::new();
+                    fs::File::open(observed)
+                        .ok()?
+                        .take(4097)
+                        .read_to_end(&mut bytes)
+                        .ok()?;
+                    if bytes.len() > 4096 {
+                        return None;
+                    }
+                    let value: Value = serde_json::from_slice(&bytes).ok()?;
+                    Some(
+                        value["session"] == id
+                            && value["key"] == key
+                            && value["nonce"] == nonce
+                            && value["operationId"]
+                                .as_str()
+                                .is_some_and(|operation| !operation.is_empty()),
+                    )
+                })
+                .unwrap_or(false);
+        if !matched {
+            if valid
+                && !uncertain
+                && admission
+                    .as_ref()
+                    .and_then(|item| item["epoch"].as_str())
+                    .is_some_and(|epoch| {
+                        owner.and_then(|writer| writer["epoch"].as_str()) == Some(epoch)
+                            && admission
+                                .as_ref()
+                                .and_then(|item| item["at"].as_u64())
+                                .is_some_and(|at| {
+                                    let now = evidence_now();
+                                    at <= now && now - at < 30_000
+                                })
+                    })
+            {
+                active += 1;
+            } else {
+                unknown += 1;
+                if valid
+                    && unknown_deliveries.len() < 10
+                    && let Some(key) = admission.as_ref().and_then(|item| item["key"].as_str())
+                    && key.len() <= 180
+                    && key.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || b"-_: .".contains(&byte) && byte != b' '
+                    })
+                {
+                    let path = directory.parent().unwrap().join(format!("{key}.json"));
+                    let source = fs::File::open(path)
+                        .ok()
+                        .and_then(|file| {
+                            let mut bytes = Vec::new();
+                            file.take(4097).read_to_end(&mut bytes).ok()?;
+                            if bytes.len() > 4096 {
+                                return None;
+                            }
+                            serde_json::from_slice::<Value>(&bytes).ok()
+                        })
+                        .and_then(|value| {
+                            if value["key"] != key || value["target"] != id {
+                                return None;
+                            }
+                            value["source"]
+                                .as_str()
+                                .filter(|source| {
+                                    source.len() <= 180 && !source.chars().any(char::is_control)
+                                })
+                                .map(str::to_owned)
+                        });
+                    let nonce = admission
+                        .as_ref()
+                        .and_then(|item| item["nonce"].as_str())
+                        .filter(|nonce| {
+                            Uuid::parse_str(nonce).is_ok_and(|value| value.to_string() == *nonce)
+                        });
+                    let supported = !team_bound
+                        || key.starts_with("team-letter-")
+                        || key.starts_with("team-decision-")
+                        || claim_needs_decision;
+                    unknown_deliveries.push(json!({"key":key,"source":source,"nonce":nonce,"canDecide":supported && nonce.is_some()}));
+                }
+            }
+        }
+    }
+    if admissions == 0 && settlements == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        json!({"pendingAdmissions":admissions,"activeAdmissions":active,"unknownAdmissions":unknown,"noRedeliveryDecisions":no_redelivery,"laterEvidence":later_evidence,"pendingSettlements":settlements,"unknownDeliveries":unknown_deliveries}),
+    ))
+}
+
 pub(super) async fn inspect(
     State(app): State<Arc<App>>,
     Path((pid, id)): Path<(String, String)>,
     Query(cursor): Query<Cursor>,
 ) -> ResultJson {
     let registry = registry_for(&app, &pid, &id).await?;
+    let (stop_turn_id, unknown_recovery) = {
+        let jobs = app.chat_jobs.lock().await;
+        let data = app.data.lock().await;
+        let stop_turn_id = jobs
+            .iter()
+            .find(|(chat_id, job)| {
+                job.live_session.as_deref() == Some(id.as_str())
+                    && data
+                        .chats
+                        .iter()
+                        .find(|chat| &chat.id == *chat_id)
+                        .and_then(|chat| chat.pending_attempt.as_ref())
+                        .is_some_and(|attempt| {
+                            attempt.transcript_id == id && attempt.dispatch_id == job.turn_id
+                        })
+            })
+            .and_then(|(_, job)| {
+                (app.engine.pi_live_registration_id(&id).as_deref() == Some(job.turn_id.as_str()))
+                    .then(|| app.engine.pi_live_turn_id(&id))
+                    .flatten()
+            });
+        let unknown_recovery = data.chats.iter().find_map(|chat| {
+            chat.pending_attempt
+                .as_ref()
+                .filter(|attempt| {
+                    attempt.transcript_id == id && attempt.local_cleanup_verified && !chat.busy
+                })
+                .map(|attempt| json!({"chatId":chat.id,"dispatchId":attempt.dispatch_id}))
+        });
+        (stop_turn_id, unknown_recovery)
+    };
     let result=tokio::task::spawn_blocking(move||{
         let history_revision=registry.revision(&id)?;
         let owner=registry.owner(&id)?;
@@ -261,6 +543,7 @@ pub(super) async fn inspect(
             Some(_) => "idle",
         };
         let context = conversation_context(&registry, &id, owner.as_ref())?;
+        let mail_recovery = mail_recovery_status(&registry, &id, owner.as_ref())?;
         // Queued input becomes interrupted when its busy writer exits, even if Pi
         // never appended another entry. Invalidate cached receipts on that transition.
         let epoch = owner.as_ref().and_then(|writer| writer["epoch"].as_str()).unwrap_or("");
@@ -268,7 +551,7 @@ pub(super) async fn inspect(
         let approvals=pending(&registry,&id)?;
         let held=held_messages(&registry,&id)?;
         if cursor.entry.is_none() && cursor.revision.as_ref()==Some(&revision){
-            return Ok(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"held":held,"approvals":approvals}));
+            return Ok(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"held":held,"approvals":approvals,"mailRecovery":mail_recovery}));
         }
         let entries=registry.entries(&id)?;
         let live_inputs=live_input_receipts(&entries,&id,owner.as_ref()).into_iter()
@@ -308,8 +591,11 @@ pub(super) async fn inspect(
             if let Some(steps)=e["id"].as_str().and_then(|id|saved_steps.get(id)) { row["steps"]=json!(steps); }
             Some(row)
         }).collect::<Vec<_>>();
-        Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs}))
+        Ok::<_,io::Error>(json!({"version":1,"session":id,"revision":revision,"state":state,"context":context,"owner":owner,"entries":rows,"unresolved":tool_calls.into_values().collect::<Vec<_>>(),"held":held,"approvals":approvals,"live_inputs":live_inputs,"mailRecovery":mail_recovery}))
     }).await.map_err(|_|error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read the Pi session."))?.map_err(native_error)?;
+    let mut result = result;
+    result["stopTurnId"] = json!(stop_turn_id);
+    result["unknownRecovery"] = json!(unknown_recovery);
     Ok(Json(result))
 }
 
@@ -368,13 +654,15 @@ fn session_entry_row(
         .map(|b| json!({"call":b["id"],"name":b["name"],"path":b["arguments"]["path"]}))
         .collect::<Vec<_>>();
     Some(
-        json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":error,"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"],"at":e["timestamp"]}),
+        json!({"inherited_from":e["id"].as_str().and_then(|k|inherited.get(k)),"calls":calls,"entry":e["id"],"role":m["role"],"toolCallId":m["toolCallId"],"tool":m["toolName"],"error":error,"stopReason":m["stopReason"],"provider":m["provider"],"model":m["model"],"verified":m["details"]["verified"],"delivery_key":e["details"]["key"],"origin":e["details"]["source"],"origin_entry":e["details"]["origin_entry"],"text":text,"type":e["type"],"at":e["timestamp"]}),
     )
 }
 
 #[derive(Deserialize)]
 pub(super) struct Release {
     epoch: String,
+    #[serde(default)]
+    turn_id: Option<String>,
 }
 pub(super) async fn release(
     State(app): State<Arc<App>>,
@@ -592,7 +880,7 @@ pub(super) fn bind_turn(chat: &mut Chat, entries: &[Value], request_index: usize
     let Some(reply) = chat.messages.last_mut() else {
         return;
     };
-    if matches!(reply.speaker.as_str(), "You" | "Tiller") {
+    if reply.native_entry.is_some() || matches!(reply.speaker.as_str(), "You" | "Tiller") {
         return;
     }
     if let Some(entry) = native
@@ -606,9 +894,64 @@ pub(super) fn bind_turn(chat: &mut Chat, entries: &[Value], request_index: usize
         reply.native_entry = entry["id"].as_str().map(str::to_owned);
     }
 }
+/// Resolve an exact provider terminal through tool entries to one tagged input.
+pub(super) fn tagged_input_for_terminal(
+    entries: &[Value],
+    pending: &tiller_core::ChatPendingAttempt,
+    terminal_id: &str,
+    stop_reason: &str,
+) -> Option<String> {
+    let mut lookup = HashMap::new();
+    for entry in entries {
+        if let Some(id) = entry["id"].as_str()
+            && lookup.insert(id, entry).is_some()
+        {
+            return None;
+        }
+    }
+    let terminal = lookup.get(terminal_id)?;
+    if terminal["message"]["role"] != "assistant"
+        || terminal["message"]["stopReason"] != stop_reason
+    {
+        return None;
+    }
+    let inputs: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry["message"]["role"] == "user"
+                && entry["message"]["tillerRequestId"] == pending.request_id
+                && entry["message"]["tillerAttemptId"] == pending.dispatch_id
+        })
+        .collect();
+    let [input] = inputs.as_slice() else {
+        return None;
+    };
+    let input_id = input["id"].as_str()?;
+    let mut parent = terminal["parentId"].as_str();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = parent {
+        if id == input_id {
+            return Some(input_id.to_owned());
+        }
+        if !seen.insert(id) {
+            return None;
+        }
+        let previous = lookup.get(id)?;
+        if previous["message"]["role"] == "user" {
+            return None;
+        }
+        parent = previous["parentId"].as_str();
+    }
+    None
+}
+
 pub(super) fn hydrate(registry: &Registry, data: &mut Workbench) -> io::Result<()> {
     for chat in &mut data.chats {
-        if !chat.messages.iter().any(|m| m.native_entry.is_some()) {
+        let has_native = chat.messages.iter().any(|m| m.native_entry.is_some());
+        let pending_native = chat.pending_attempt.as_ref().is_some_and(|attempt| {
+            attempt.transcript_id == chat.id && registry.get(&chat.id).is_ok()
+        });
+        if !has_native && !pending_native {
             continue;
         }
         let entries = registry.entries(&chat.id)?;
@@ -626,6 +969,103 @@ pub(super) fn hydrate(registry: &Registry, data: &mut Workbench) -> io::Result<(
                     Some(max) => text.get(..max).unwrap_or(&text).into(),
                     None => text,
                 };
+            }
+        }
+        // Recover visible text only when the saved request and attempt identify
+        // one user entry and one non-empty assistant entry on its current branch.
+        // This does not establish provider settlement or authorize Retry.
+        if let Some(pending) = &chat.pending_attempt
+            && pending.transcript_id == chat.id
+            && chat
+                .messages
+                .get(pending.message_index)
+                .is_some_and(|message| {
+                    message.speaker == "You"
+                        && message.request_id.as_deref() == Some(pending.request_id.as_str())
+                })
+        {
+            let inputs: Vec<_> = entries
+                .iter()
+                .filter(|entry| {
+                    entry["message"]["role"] == "user"
+                        && entry["message"]["tillerRequestId"] == pending.request_id
+                        && entry["message"]["tillerAttemptId"] == pending.dispatch_id
+                })
+                .collect();
+            if let [input] = inputs.as_slice()
+                && let Some(input_id) = input["id"].as_str()
+            {
+                let mut branch = std::collections::HashSet::new();
+                let mut cursor = entries.iter().rev().find_map(|entry| entry["id"].as_str());
+                while let Some(id) = cursor {
+                    if !branch.insert(id) {
+                        break;
+                    }
+                    cursor = lookup.get(id).and_then(|entry| entry["parentId"].as_str());
+                }
+                let replies: Vec<_> = entries
+                    .iter()
+                    .filter(|entry| {
+                        let Some(id) = entry["id"].as_str() else {
+                            return false;
+                        };
+                        if !branch.contains(id)
+                            || entry["message"]["role"] != "assistant"
+                            || entry_text(entry).is_empty()
+                        {
+                            return false;
+                        }
+                        let mut parent = entry["parentId"].as_str();
+                        let mut visited = std::collections::HashSet::new();
+                        while let Some(id) = parent {
+                            if !visited.insert(id) {
+                                return false;
+                            }
+                            if id == input_id {
+                                return true;
+                            }
+                            let Some(ancestor) = lookup.get(id) else {
+                                return false;
+                            };
+                            if ancestor["message"]["role"] == "user" {
+                                return false;
+                            }
+                            parent = ancestor["parentId"].as_str();
+                        }
+                        false
+                    })
+                    .collect();
+                if let [reply] = replies.as_slice()
+                    && let Some(entry_id) = reply["id"].as_str()
+                    && !chat
+                        .messages
+                        .iter()
+                        .any(|message| message.native_entry.as_deref() == Some(entry_id))
+                {
+                    let text = entry_text(reply);
+                    let prior: Vec<_> = chat
+                        .messages
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, message)| {
+                            message.attempt_id.as_deref() == Some(pending.dispatch_id.as_str())
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    if let [index] = prior.as_slice() {
+                        if chat.messages[*index].text == text {
+                            chat.messages[*index].native_entry = Some(entry_id.to_owned());
+                        }
+                    } else if prior.is_empty() {
+                        let attempt_id = pending.dispatch_id.clone();
+                        let speaker = chat.model.clone();
+                        add_message(chat, &speaker, text, None);
+                        if let Some(message) = chat.messages.last_mut() {
+                            message.native_entry = Some(entry_id.to_owned());
+                            message.attempt_id = Some(attempt_id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -665,87 +1105,484 @@ pub(super) async fn wake_visible(app: &Arc<App>, id: &str) {
 }
 
 /// Explicit cross-session work can wake an unattended lane in its own project.
+pub(super) enum WakeSignal {
+    Wake(String),
+    Schedule,
+}
+
+struct WakeReservation {
+    app: Arc<App>,
+    id: String,
+    armed: bool,
+    child_may_live: bool,
+}
+
+#[cfg(target_os = "linux")]
+struct ClaimSupervisor {
+    claim: String,
+    attempt: String,
+    receipt: tiller_providers::attempt_supervisor::ParentReceipt,
+}
+
+#[cfg(not(target_os = "linux"))]
+struct ClaimSupervisor;
+
+#[cfg(target_os = "linux")]
+fn save_claim_cleanup(
+    registry: &Registry,
+    mail: &FsPath,
+    session: &str,
+    claim: &str,
+    attempt: &str,
+) -> io::Result<()> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let key = format!("peer:{claim}");
+    let dir = mail
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing session directory"))?;
+    let _admission = registry.lock_admission(session)?;
+    let writer = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join("writer.lock"))?;
+    if !writer.metadata()?.is_file() {
+        return Err(io::Error::other("Invalid writer lock"));
+    }
+    writer
+        .try_lock()
+        .map_err(|_| io::Error::other("A transcript writer acquired the session"))?;
+    let read = |path: &FsPath| -> io::Result<Vec<u8>> {
+        let file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("Invalid claim evidence"));
+        }
+        let mut bytes = Vec::new();
+        file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err(io::Error::other("Claim evidence too large"));
+        }
+        Ok(bytes)
+    };
+    let intent: Value =
+        serde_json::from_slice(&read(&dir.join(format!("claim-attempt-{claim}.json")))?)?;
+    let envelope = read(&mail.join(format!("{key}.json")))?;
+    let admission = read(&mail.join("recovery").join(format!(
+        "admission-{:x}.json",
+        Sha256::digest(key.as_bytes())
+    )))?;
+    let saved: Value = serde_json::from_slice(&admission)?;
+    if intent["version"] != 1
+        || intent["session"] != session
+        || intent["claim"] != claim
+        || intent["attempt"] != attempt
+        || intent["envelopeSha256"] != format!("{:x}", Sha256::digest(&envelope))
+        || saved["session"] != session
+        || saved["key"] != key
+        || saved["attempt"] != attempt
+        || saved["nonce"]
+            .as_str()
+            .and_then(|n| Uuid::parse_str(n).ok())
+            .is_none()
+    {
+        return Err(io::Error::other("Claim cleanup evidence does not match"));
+    }
+    let proof = json!({"version":1,"session":session,"claim":claim,"attempt":attempt,
+        "nonce":saved["nonce"],"admissionSha256":format!("{:x}",Sha256::digest(&admission)),
+        "envelopeSha256":format!("{:x}",Sha256::digest(&envelope)),"localDescendantsReaped":true});
+    let path = dir.join(format!("claim-cleanup-{claim}.json"));
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(proof.to_string().as_bytes())?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(&path) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            let existing = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)?;
+            if !existing.metadata()?.is_file() {
+                return Err(io::Error::other("Invalid claim cleanup evidence"));
+            }
+            let existing: Value = serde_json::from_reader(existing)?;
+            if existing != proof {
+                return Err(io::Error::other("Claim cleanup evidence changed"));
+            }
+        }
+        Err(error) => return Err(error.error),
+    }
+    fs::File::open(dir)?.sync_all()
+}
+
+impl WakeReservation {
+    fn release(&mut self) {
+        if !self.armed || self.child_may_live {
+            return;
+        }
+        let dirty = self
+            .app
+            .native_wakes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id)
+            .unwrap_or(false);
+        self.armed = false;
+        if dirty {
+            request_wake(&self.app, &self.id);
+        }
+        if self.app.native_wake_tx.send(WakeSignal::Schedule).is_err() {
+            eprintln!("Could not schedule queued runs after native wake.");
+        }
+    }
+}
+
+impl Drop for WakeReservation {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+pub(super) fn request_wake(app: &App, id: &str) {
+    // Record notifications at the point they arrive, including while the
+    // scheduler is awaiting wake preparation. Waiting for the scheduler to
+    // receive this signal can miss the reservation's release entirely.
+    {
+        let mut wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dirty) = wakes.get_mut(id) {
+            *dirty = true;
+            return;
+        }
+    }
+    if app
+        .native_wake_tx
+        .send(WakeSignal::Wake(id.to_owned()))
+        .is_err()
+    {
+        eprintln!("Native mail wake scheduler is unavailable; mail remains on disk.");
+    }
+}
+
+pub(super) fn start_wake_scheduler(app: &Arc<App>) {
+    let Some(mut rx) = app
+        .native_wake_rx
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
+        return;
+    };
+    let app = Arc::downgrade(app);
+    tokio::spawn(async move {
+        while let Some(signal) = rx.recv().await {
+            let Some(app) = app.upgrade() else { break };
+            // A failed wake must not drop the receiver and strand all later
+            // notifications. The mail files remain authoritative on disk.
+            let action_app = Arc::clone(&app);
+            let action = tokio::spawn(async move {
+                match signal {
+                    WakeSignal::Wake(id) => wake_addressed(&action_app, &id).await,
+                    WakeSignal::Schedule => super::schedule(action_app).await,
+                }
+            });
+            if action.await.is_err() {
+                eprintln!("Native mail wake failed; rechecking durable mail.");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let chats: Vec<_> = app
+                    .data
+                    .lock()
+                    .await
+                    .chats
+                    .iter()
+                    .map(|chat| chat.id.clone())
+                    .collect();
+                for chat in chats {
+                    request_wake(&app, &chat);
+                }
+                if app.native_wake_tx.send(WakeSignal::Schedule).is_err() {
+                    eprintln!("Could not re-arm queued runs after native wake failure.");
+                }
+            }
+        }
+    });
+}
+
 pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
+    {
+        // All server-owned chat starts hold chat_jobs while checking or
+        // reserving this set, closing the prepare-to-spawn race.
+        let jobs = app.chat_jobs.lock().await;
+        let data = app.data.lock().await;
+        if jobs.contains_key(id)
+            || data.runs.iter().any(|run| {
+                run.chat_id == id && (super::run_queue::working(&run.status) || run.cleanup_unknown)
+            })
+            || !data.chats.iter().any(|chat| {
+                chat.id == id && !chat.archived && !chat.busy && chat.pending_attempt.is_none()
+            })
+        {
+            return;
+        }
+        let mut wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dirty) = wakes.get_mut(id) {
+            *dirty = true;
+            return;
+        }
+        wakes.insert(id.into(), false);
+    }
+    let reservation = WakeReservation {
+        app: Arc::clone(app),
+        id: id.to_owned(),
+        armed: true,
+        child_may_live: false,
+    };
     let Some(prepared) = addressed_command(app, id).await else {
         return;
     };
-    if !app.native_wakes.lock().await.insert(id.into()) {
-        return;
-    }
     let app = app.clone();
     let id = id.to_owned();
     tokio::spawn(async move {
+        let mut reservation = reservation;
         let mut next = Some(prepared);
-        while let Some((mut command, addressed, mail)) = next {
+        let mut drained = false;
+        while let Some((mut command, addressed, mail, _connectors, supervisor)) = next {
             app.native_wake_processes.lock().await.insert(id.clone());
-            let clean_exit = if let Ok(mut child) = command.spawn() {
+            let spawned = command.spawn();
+            // Release the parent's duplicate after the helper has inherited
+            // it. The helper then owns admission until local cleanup ends.
+            drop(command);
+            let clean_exit = if let Ok(mut child) = spawned {
+                reservation.child_may_live = true;
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
                 let pid = child.id();
                 let status = child.wait().await;
+                if status.is_err() {
+                    // No confirmed exit: retain the reservation if this task ends.
+                    return;
+                }
+                reservation.child_may_live = false;
                 app.native_wake_processes.lock().await.remove(&id);
-                if status.as_ref().is_ok_and(|s| !s.success())
-                    && let Some(code) = status.as_ref().ok().and_then(|s| s.code())
+                if let Ok(status) = &status
+                    && !status.success()
                 {
+                    let exit = status.code().map_or_else(
+                        || "was terminated before it reported a normal exit".to_owned(),
+                        |code| format!("exited with status {code}"),
+                    );
                     let _ = super::teams::launch_failed(
                         &app,
                         &id,
                         &format!(
-                            "Pi exited with status {code}. Inspect the conversation and subscription connection before retrying."
+                            "Pi {exit}. Inspect the conversation and subscription connection before retrying."
                         ),
+                        true,
                     );
                 }
-                status.is_ok_and(|status| status.success())
-                    && mail.parent().is_some_and(|dir| {
-                        let owner = fs::File::open(dir.join("owner.json"))
-                            .ok()
-                            .and_then(|file| serde_json::from_reader::<_, Value>(file).ok());
-                        owner
-                            .filter(|owner| pid.is_some_and(|pid| owner["pid"] == pid))
-                            .and_then(|owner| Uuid::parse_str(owner["epoch"].as_str()?).ok())
-                            .is_some_and(|epoch| {
-                                !dir.join(format!("stop-{epoch}")).exists()
-                                    && !dir.join(format!("release-{epoch}")).exists()
-                            })
-                    })
+                #[cfg(target_os = "linux")]
+                let supervised_exit = if let Some(supervisor) = supervisor {
+                    let verified = status.as_ref().is_ok_and(|status| status.success())
+                        && supervisor.receipt.validate().await.is_ok();
+                    let mut saved = false;
+                    if verified {
+                        for retry in 0..3 {
+                            if save_claim_cleanup(
+                                &app.engine.native_registry(),
+                                &mail,
+                                &id,
+                                &supervisor.claim,
+                                &supervisor.attempt,
+                            )
+                            .is_ok()
+                            {
+                                saved = true;
+                                break;
+                            }
+                            if retry < 2 {
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                            }
+                        }
+                    }
+                    Some(saved)
+                } else {
+                    None
+                };
+                #[cfg(not(target_os = "linux"))]
+                let supervised_exit: Option<bool> = {
+                    let _ = supervisor;
+                    None
+                };
+                supervised_exit.unwrap_or_else(|| {
+                    status.is_ok_and(|status| status.success())
+                        && mail.parent().is_some_and(|dir| {
+                            let owner = fs::File::open(dir.join("owner.json"))
+                                .ok()
+                                .and_then(|file| serde_json::from_reader::<_, Value>(file).ok());
+                            owner
+                                .filter(|owner| pid.is_some_and(|pid| owner["pid"] == pid))
+                                .and_then(|owner| Uuid::parse_str(owner["epoch"].as_str()?).ok())
+                                .is_some_and(|epoch| {
+                                    !dir.join(format!("stop-{epoch}")).exists()
+                                        && !dir.join(format!("release-{epoch}")).exists()
+                                })
+                        })
+                })
             } else {
                 app.native_wake_processes.lock().await.remove(&id);
                 let _ = super::teams::launch_failed(
                     &app,
                     &id,
                     "Could not start the bundled Pi process. Inspect runtime diagnostics before retrying.",
+                    false,
                 );
                 false
             };
-            let mut wakes = app.native_wakes.lock().await;
             // A notify during shutdown shares this reservation. Recheck under the
             // same lock that new notifications use to claim a writer.
-            let pending = pending_addressed(&mail);
-            if !clean_exit || pending.is_empty() || pending == addressed {
-                wakes.remove(&id);
-                return;
+            let finished = {
+                let _wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
+                let pending = match pending_addressed(&app.engine.native_registry(), &id, &mail) {
+                    Ok(pending) => pending,
+                    Err(error) => {
+                        eprintln!("Could not validate a mail disposition: {}", error.kind());
+                        return;
+                    }
+                };
+                let finished = !clean_exit || pending.is_empty() || pending == addressed;
+                if finished {
+                    drained = clean_exit && pending.is_empty();
+                }
+                finished
+            };
+            if finished {
+                break;
             }
-            drop(wakes);
             next = addressed_command(&app, &id).await;
         }
-        app.native_wakes.lock().await.remove(&id);
+        drop(reservation);
+        if drained {
+            let mut jobs = app.chat_jobs.lock().await;
+            let mut data = app.data.lock().await;
+            super::chat_workflow::dispatch_queued(&app, &mut jobs, &mut data, &id);
+        }
     });
 }
 
-fn pending_addressed(mail: &FsPath) -> HashSet<OsString> {
-    fs::read_dir(mail)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry.path().extension().is_some_and(|s| s == "json")
-                && !entry.path().with_extension("received").exists()
-        })
-        .map(|entry| entry.file_name())
-        .collect()
+#[cfg(target_os = "linux")]
+fn admissions_allow_launch(registry: &Registry, id: &str, recovery: &FsPath) -> io::Result<bool> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let entries = match fs::read_dir(recovery) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Ok(false);
+        };
+        if !name.starts_with("admission-") {
+            continue;
+        }
+        let file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(entry.path())?;
+        if !file.metadata()?.is_file() {
+            return Ok(false);
+        }
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes)?;
+        if bytes.len() > 4096 {
+            return Ok(false);
+        }
+        let saved: Value = serde_json::from_slice(&bytes)?;
+        let Some(key) = saved["key"].as_str() else {
+            return Ok(false);
+        };
+        if saved["version"] != 1
+            || saved["session"] != id
+            || name != format!("admission-{:x}.json", Sha256::digest(key.as_bytes()))
+            || !registry.no_redelivery(id, key)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsString>, PathBuf)> {
+fn pending_addressed(
+    registry: &Registry,
+    id: &str,
+    mail: &FsPath,
+) -> io::Result<HashSet<OsString>> {
+    let mut pending = HashSet::new();
+    let mail_entries = match fs::read_dir(mail) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    for entry in mail_entries.into_iter().flatten() {
+        let entry = entry?;
+        if entry.path().extension().is_none_or(|s| s != "json")
+            || entry.path().with_extension("received").exists()
+        {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+            continue;
+        };
+        if !registry.no_redelivery(id, key)? {
+            pending.insert(name);
+        }
+    }
+    let recovery_entries = match fs::read_dir(mail.join("recovery")) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    for entry in recovery_entries.into_iter().flatten() {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        if name.starts_with("settlement-") {
+            pending.insert(OsString::from("tiller-mail-recovery"));
+            continue;
+        }
+        if name.starts_with("admission-") {
+            let record: Value = serde_json::from_reader(fs::File::open(entry.path())?)?;
+            let key = record["key"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("Invalid saved mail admission"))?;
+            if !registry.no_redelivery(id, key)? {
+                pending.insert(OsString::from("tiller-mail-recovery"));
+            }
+        }
+    }
+    Ok(pending)
+}
+
+async fn addressed_command(
+    app: &App,
+    id: &str,
+) -> Option<(
+    Command,
+    HashSet<OsString>,
+    PathBuf,
+    Option<super::connectors::McpOperation>,
+    Option<ClaimSupervisor>,
+)> {
     if operations::held(app).is_some() {
         return None;
     }
@@ -755,11 +1592,11 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         return None;
     }
     let mail = registry.directory(id).ok()?.join("mail");
-    let addressed = pending_addressed(&mail);
+    let addressed = pending_addressed(&registry, id, &mail).ok()?;
     if addressed.is_empty() {
         return None;
     }
-    let (provider, mode, projectless_pa) = {
+    let (provider, mode, projectless_pa, project) = {
         let data = app.data.lock().await;
         let chat = data
             .chats
@@ -777,10 +1614,16 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         if !open && !projectless_pa {
             return None;
         }
-        (chat.model.clone(), chat.mode, projectless_pa)
+        (
+            chat.model.clone(),
+            chat.mode,
+            projectless_pa,
+            chat.project_id.clone(),
+        )
     };
+    let recovery_claim = super::teams::pending_claim_settlement(app, id);
     let (ready, team_edits) = super::teams::headless_access(app, id).await.ok()?;
-    if !ready {
+    if !ready && recovery_claim.is_none() {
         return None;
     }
     let is_team = registry
@@ -793,11 +1636,133 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
     } else {
         mode != tiller_core::ChatMode::Plan
     };
-    let mut command = app
-        .engine
-        .terminal_session_resolved(&session.cwd, id, &provider, allow_edits, None)
-        .await
-        .ok()?;
+    let policy_project = match super::teams::connector_project(app, id) {
+        Ok(team_project) => team_project.or(project),
+        Err(problem) => {
+            let _ = super::teams::launch_failed(app, id, &problem, false);
+            return None;
+        }
+    };
+    let connectors =
+        match super::connectors::operation(app, policy_project.as_deref(), id, "chat").await {
+            Ok(operation) => operation,
+            Err(problem) => {
+                let _ = super::teams::launch_failed(app, id, &problem, false);
+                return None;
+            }
+        };
+    #[cfg(target_os = "linux")]
+    let lane_claim = if recovery_claim.is_none() {
+        super::teams::active_lane_claim(app, id).ok()?
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let lane_claim: Option<String> = None;
+    #[cfg(target_os = "linux")]
+    let (mut command, supervisor) = if let Some(claim) = lane_claim {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let key = format!("peer:{claim}");
+        if !addressed.contains(&OsString::from(format!("{key}.json"))) {
+            return None;
+        }
+        let decision = app.decision_update.lock().await;
+        let dir = mail.parent()?;
+        let admission = registry.lock_admission(id).ok()?;
+        let writer = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join("writer.lock"))
+            .ok()?;
+        if !writer.metadata().ok()?.is_file() || writer.try_lock().is_err() {
+            return None;
+        }
+        if super::teams::active_lane_claim(app, id).ok()?.as_deref() != Some(claim.as_str()) {
+            return None;
+        }
+        if !admissions_allow_launch(&registry, id, &mail.join("recovery")).ok()? {
+            return None;
+        }
+        let envelope = fs::read(mail.join(format!("{key}.json"))).ok()?;
+        let attempt = Uuid::new_v4().to_string();
+        let (mut command, receipt) = app
+            .engine
+            .terminal_session_resolved_for_claim(
+                &session.cwd,
+                id,
+                &provider,
+                allow_edits,
+                super::connectors::session(app, connectors.as_ref()),
+                &attempt,
+            )
+            .await
+            .ok()?;
+        let transfer = json!({"version":1,"session":id,"claim":claim,"attempt":attempt,
+            "envelopeSha256":format!("{:x}",Sha256::digest(&envelope))});
+        let mut reservation = tempfile::NamedTempFile::new_in(dir).ok()?;
+        reservation
+            .write_all(transfer.to_string().as_bytes())
+            .ok()?;
+        reservation.as_file().sync_all().ok()?;
+        reservation
+            .persist_noclobber(dir.join("claim-reservation.json"))
+            .ok()?;
+        fs::File::open(dir).ok()?.sync_all().ok()?;
+        let mut intent = tempfile::NamedTempFile::new_in(dir).ok()?;
+        let record = json!({"version":1,"session":id,"claim":claim,"attempt":attempt,
+            "envelopeSha256":format!("{:x}",Sha256::digest(&envelope))});
+        intent.write_all(record.to_string().as_bytes()).ok()?;
+        intent.as_file().sync_all().ok()?;
+        intent
+            .persist_noclobber(dir.join(format!("claim-attempt-{claim}.json")))
+            .ok()?;
+        fs::File::open(dir).ok()?.sync_all().ok()?;
+        tiller_providers::attempt_supervisor::attach_claim_admission(&mut command, admission)
+            .ok()?;
+        drop(writer);
+        drop(decision);
+        command.env("TILLER_NATIVE_CLAIM_KEY", &key);
+        (
+            command,
+            Some(ClaimSupervisor {
+                claim,
+                attempt,
+                receipt,
+            }),
+        )
+    } else {
+        (
+            app.engine
+                .terminal_session_resolved(
+                    &session.cwd,
+                    id,
+                    &provider,
+                    allow_edits,
+                    super::connectors::session(app, connectors.as_ref()),
+                )
+                .await
+                .ok()?,
+            None,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (mut command, supervisor) = (
+        app.engine
+            .terminal_session_resolved(
+                &session.cwd,
+                id,
+                &provider,
+                allow_edits,
+                super::connectors::session(app, connectors.as_ref()),
+            )
+            .await
+            .ok()?,
+        None,
+    );
     command
         .args(["--mode", "rpc"])
         .env("TILLER_NATIVE_SURFACE", "headless")
@@ -812,8 +1777,11 @@ async fn addressed_command(app: &App, id: &str) -> Option<(Command, HashSet<OsSt
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    Some((command, addressed, mail))
+        .kill_on_drop(supervisor.is_none());
+    if let Some(key) = recovery_claim {
+        command.env("TILLER_NATIVE_RECOVERY_ONLY", key);
+    }
+    Some((command, addressed, mail, connectors, supervisor))
 }
 
 pub(super) fn held_messages(registry: &Registry, id: &str) -> io::Result<Vec<Value>> {
@@ -837,6 +1805,44 @@ pub(super) fn held_messages(registry: &Registry, id: &str) -> io::Result<Vec<Val
 #[derive(Deserialize)]
 pub(super) struct MailDecision {
     approved: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MailRecoveryDecision {
+    action: String,
+    nonce: String,
+}
+
+pub(super) async fn decide_mail_recovery(
+    State(app): State<Arc<App>>,
+    Path((pid, id, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(decision): Json<MailRecoveryDecision>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if decision.action != "continue_without_redelivery" {
+        return Err(error(StatusCode::BAD_REQUEST, "Choose a recovery action."));
+    }
+    let registry = registry_for(&app, &pid, &id).await?;
+    {
+        let _serial = app.decision_update.lock().await;
+        match fs::symlink_metadata(
+            registry
+                .directory(&id)
+                .map_err(native_error)?
+                .join("team-binding.json"),
+        ) {
+            Ok(_) => super::teams::decide_team_mail(&app, &id, &key, &decision.nonce)
+                .map_err(|message| error(StatusCode::CONFLICT, message))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => registry
+                .record_no_redelivery(&id, &key, &decision.nonce, &decision.nonce)
+                .map_err(native_error)?,
+            Err(e) => return Err(native_error(e)),
+        }
+    }
+    wake_addressed(&app, &id).await;
+    Ok(Json(json!({"recorded":true,"redelivery":"disabled"})))
 }
 pub(super) async fn release_mail(
     State(app): State<Arc<App>>,
@@ -1305,6 +2311,49 @@ pub(super) async fn stop_owner(
         ));
     }
     let dir = registry.directory(&id).map_err(native_error)?;
+    let data = app.data.lock().await;
+    let has_pending = data.chats.iter().any(|chat| {
+        chat.pending_attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.transcript_id == id)
+    });
+    let chat_job = jobs
+        .iter()
+        .find(|(chat_id, job)| {
+            job.live_session.as_deref() == Some(id.as_str())
+                && data
+                    .chats
+                    .iter()
+                    .find(|chat| &chat.id == *chat_id)
+                    .and_then(|chat| chat.pending_attempt.as_ref())
+                    .is_some_and(|attempt| {
+                        attempt.transcript_id == id && attempt.dispatch_id == job.turn_id
+                    })
+        })
+        .map(|(chat, _)| chat.clone());
+    drop(data);
+    if let Some(chat) = chat_job {
+        let turn_id = input.turn_id.ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "The reply changed. Refresh before stopping it.",
+            )
+        })?;
+        drop(jobs);
+        return super::stop_chat_turn(
+            State(app),
+            Path(chat),
+            headers,
+            Json(super::ChatTurnStop { turn_id }),
+        )
+        .await;
+    }
+    if input.turn_id.is_some() || has_pending {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "The reply changed. Refresh before stopping it.",
+        ));
+    }
     let job = jobs
         .values_mut()
         .find(|job| job.live_session.as_deref() == Some(&id));
@@ -1363,6 +2412,115 @@ pub(super) async fn review_history(State(app): State<Arc<App>>) -> ResultJson {
 #[cfg(test)]
 mod mail_expiry_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launch_skips_only_an_exact_disposed_admission() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::at(temp.path());
+        let session = registry.create(temp.path()).unwrap();
+        let mail = registry.directory(&session.id).unwrap().join("mail");
+        let recovery = mail.join("recovery");
+        fs::create_dir_all(&recovery).unwrap();
+        let key = format!("peer:{}", Uuid::new_v4());
+        let nonce = Uuid::new_v4().to_string();
+        let name = format!("admission-{:x}.json", Sha256::digest(key.as_bytes()));
+        fs::write(
+            mail.join(format!("{key}.json")),
+            json!({"version":1,"target":session.id,"key":key}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            recovery.join(&name),
+            json!({"version":1,"session":session.id,"key":key,"nonce":nonce}).to_string(),
+        )
+        .unwrap();
+        assert!(!admissions_allow_launch(&registry, &session.id, &recovery).unwrap());
+        registry
+            .record_no_redelivery(&session.id, &key, &nonce, &nonce)
+            .unwrap();
+        assert!(admissions_allow_launch(&registry, &session.id, &recovery).unwrap());
+        assert!(
+            recovery.join(&name).exists(),
+            "the disposed admission is retained"
+        );
+        fs::write(recovery.join("admission-malformed.json"), b"not-json").unwrap();
+        assert!(!admissions_allow_launch(&registry, &session.id, &recovery).unwrap_or(false));
+    }
+
+    #[test]
+    fn recovery_status_reports_unknown_and_observed_without_message_contents() {
+        use sha2::{Digest, Sha256};
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::at(temp.path());
+        let session = registry.create(temp.path()).unwrap();
+        let dir = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("mail/recovery");
+        fs::create_dir_all(&dir).unwrap();
+        let key = "peer:example";
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        fs::write(
+            dir.join(format!("admission-{digest}.json")),
+            json!({"session":session.id,"key":key,"nonce":"private-nonce"}).to_string(),
+        )
+        .unwrap();
+        fs::write(dir.join("settlement-one.json"), "private message").unwrap();
+        let unknown = mail_recovery_status(&registry, &session.id, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(unknown["unknownAdmissions"], 1);
+        assert_eq!(unknown["pendingSettlements"], 1);
+        assert!(!unknown.to_string().contains("private"));
+        fs::write(
+            dir.parent().unwrap().join(format!("{key}.json")),
+            json!({"key":key,"target":session.id,"source":"service"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            mail_recovery_status(&registry, &session.id, None)
+                .unwrap()
+                .unwrap()["unknownDeliveries"][0]["source"],
+            "service"
+        );
+        fs::write(
+            dir.parent().unwrap().join(format!("{key}.json")),
+            json!({"key":key,"target":"other","source":"wrong"}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            mail_recovery_status(&registry, &session.id, None)
+                .unwrap()
+                .unwrap()["unknownDeliveries"][0]["source"]
+                .is_null()
+        );
+        fs::write(dir.join(format!("admission-{digest}.json")),
+            json!({"session":session.id,"key":key,"nonce":"private-nonce","epoch":"owner-a","at":evidence_now()}).to_string()).unwrap();
+        let active = mail_recovery_status(
+            &registry,
+            &session.id,
+            Some(&json!({"epoch":"owner-a","busy":true})),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(active["activeAdmissions"], 1);
+        assert_eq!(active["unknownAdmissions"], 0);
+        assert_eq!(
+            mail_recovery_status(&registry, &session.id, Some(&json!({"epoch":"owner-b"})))
+                .unwrap()
+                .unwrap()["unknownAdmissions"],
+            1
+        );
+        fs::write(dir.join(format!("observed-{digest}.json")),
+            json!({"session":session.id,"key":key,"nonce":"private-nonce","operationId":"operation"}).to_string()).unwrap();
+        assert_eq!(
+            mail_recovery_status(&registry, &session.id, None)
+                .unwrap()
+                .unwrap()["unknownAdmissions"],
+            0
+        );
+    }
 
     #[test]
     fn held_message_expires_once_and_the_sender_gets_its_receipt() {
@@ -1498,7 +2656,12 @@ mod manager_defect_tests {
         let entry = json!({"id":"entry","type":"message","timestamp":"2026-12-07T23:14:00Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Model unavailable","content":[]}});
         let row = session_entry_row(&entry, &std::collections::HashMap::new()).unwrap();
         assert_eq!(row["error"], true);
+        assert_eq!(row["stopReason"], "error");
         assert_eq!(row["text"], "Model unavailable");
+        let succeeded = json!({"id":"ok","type":"message","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"recovered"}]}});
+        let successful_row =
+            session_entry_row(&succeeded, &std::collections::HashMap::new()).unwrap();
+        assert_eq!(successful_row["stopReason"], "stop");
         let sensitive = json!({"id":"entry","type":"message","message":{"role":"assistant","stopReason":"error","errorMessage":"api_key=01234567890123456789","content":[]}});
         let hidden = session_entry_row(&sensitive, &std::collections::HashMap::new()).unwrap();
         assert!(

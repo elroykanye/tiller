@@ -364,6 +364,7 @@ mod tests {
                 headers(),
                 Json(ReplyAction::Retry {
                     model: model.into(),
+                    expected_retry_identity: None,
                 }),
             )
         };
@@ -413,6 +414,7 @@ mod tests {
                 review_model: None,
                 delivery: None,
                 context_version: Some(prior["version"].as_str().unwrap().into()),
+                recovery_run_id: None,
             }),
         )
         .await

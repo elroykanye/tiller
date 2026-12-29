@@ -21,6 +21,34 @@ export const LOOSE = 'chat:';
 /** Commands whose intent holds at any team revision: sent again with the current revision when the team moved. */
 const RESENT_ON_MOVE = new Set<Command['kind']>(['retry_task', 'stop_team', 'stop_provider', 'stop_lane', 'pause_team', 'pause_lane', 'handover_team']);
 
+// A plan approval can be retried only while the plan and the context shown to
+// the operator still match. Runtime usage and status updates may move the team revision.
+function planApprovalContext(team: Team | undefined, revision: number): string | null {
+  if (!team?.plan || team.plan.approved || team.plan.revision !== revision || !['awaiting_approval', 'active'].includes(team.state)) return null;
+  return JSON.stringify({ state: team.state, plan: team.plan, source: team.source, rules: team.rules, limits: team.limits,
+    managerModel: team.managerModel, jobs: team.jobs, lanes: team.lanes.map(({ id, name, scope, mode, environment, model, dailyTokens, deadline }) =>
+      ({ id, name, scope, mode, environment, model, dailyTokens, deadline })) });
+}
+
+function stoppedPlanContext(team: Team | undefined): string | null {
+  if (!team || team.state !== 'planning' || !team.planningStopped || team.plan) return null;
+  return JSON.stringify({ source: team.source, rules: team.rules, limits: team.limits, managerModel: team.managerModel,
+    jobs: team.jobs, lanes: team.lanes.map(({ id, name, scope, mode, environment, model, dailyTokens, deadline }) =>
+      ({ id, name, scope, mode, environment, model, dailyTokens, deadline })) });
+}
+
+function configurationContext(team: Team | undefined, changes: Record<string, unknown>): string | null {
+  if (!team) return null;
+  const current = team as unknown as Record<string, unknown>;
+  return JSON.stringify(Object.keys(changes).sort().map((key) => [key, current[key]]));
+}
+function laneConfigurationContext(team: Team | undefined, laneId: string, changes: Record<string, unknown>): string | null {
+  const lane = team?.lanes.find((item) => item.id === laneId);
+  if (!lane) return null;
+  const current = lane as unknown as Record<string, unknown>;
+  return JSON.stringify(Object.keys(changes).sort().map((key) => [key, current[key] ?? null]));
+}
+
 export type LiveTeams = {
   status: 'loading' | 'live' | 'error'; error: string | null;
   workspace: CalmWorkspace; conversations: Record<string, Conversation>; changes: Record<string, TaskChanges>; routes: Required<ChatRoutes>;
@@ -54,6 +82,10 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [readError, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
+  const observedStopTurns = useRef<Record<string, string>>({});
+  const observedRunStops = useRef<Record<string, { runId: string; generation: string; turnId: string }>>({});
+  const retryInFlight = useRef(new Map<string, Promise<void>>());
+  const acceptedRetries = useRef(new Map<string, Set<string>>());
   const state = useRef({ snapshot, natives, solos, loose });
   state.current = { snapshot, natives, solos, loose };
   const [models, setModels] = useState<Model[]>([]);
@@ -191,6 +223,11 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     return ref;
   };
   const sendOne = (teamId: string | null, cmd: Command) => {
+    const shown = teamId ? state.current.snapshot?.teams.find((t) => t.id === teamId) : undefined;
+    const reviewed = cmd.kind === 'approve_plan' ? planApprovalContext(shown, cmd.planRevision)
+      : cmd.kind === 'retry_plan' ? stoppedPlanContext(shown)
+      : cmd.kind === 'configure' && cmd.expected ? configurationContext(shown, cmd.changes)
+      : cmd.kind === 'edit_lane' && cmd.expected ? laneConfigurationContext(shown, cmd.laneId, cmd.changes) : null;
     const run = queue.current.catch(() => {}).then(async () => {
       // Runtime events move the team revision while lanes work. A stop or pause expresses the same intent at any
       // revision, so on "Team changed" it re-reads the team and is sent again; other changes are not resent.
@@ -203,8 +240,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
           return receipt?.teamId;
         } catch (err) {
           const moved = err instanceof Error && /^Team changed/.test(err.message);
-          if (!moved || !teamId || !RESENT_ON_MOVE.has(cmd.kind) || attempt >= 4) throw err;
+          if (!moved || !teamId || (!RESENT_ON_MOVE.has(cmd.kind) && !reviewed) || attempt >= 4) throw err;
           const fresh = await client.snapshot(project);
+          if (cmd.kind === 'approve_plan' && planApprovalContext(fresh.teams.find((t) => t.id === teamId), cmd.planRevision) !== reviewed) throw err;
+          if (cmd.kind === 'retry_plan' && stoppedPlanContext(fresh.teams.find((t) => t.id === teamId)) !== reviewed) throw err;
+          if (cmd.kind === 'configure' && configurationContext(fresh.teams.find((t) => t.id === teamId), cmd.changes) !== reviewed) throw err;
+          if (cmd.kind === 'edit_lane' && laneConfigurationContext(fresh.teams.find((t) => t.id === teamId), cmd.laneId, cmd.changes) !== reviewed) throw err;
           state.current.snapshot = fresh;
           const latest = fresh.teams.find((t) => t.id === teamId)?.revision;
           if (latest != null) revisions.current[teamId] = latest;
@@ -217,7 +258,8 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const command = async (team: Team, cmd: Command): Promise<void> => { await sendOne(team.id, cmd); };
   // A failed post shows its error and rethrows, so the frame keeps the card unanswered. The error stays until the next
   // action, so a later successful read does not wipe it from the status line.
-  const post = <T,>(fn: () => Promise<T>) => { setActionError(null); return fn().then((v) => Promise.resolve(refresh()).then(() => v), (err: unknown) => {
+  const post = <T,>(fn: () => Promise<T>) => { setActionError(null); return fn().then((v) => Promise.resolve(refresh()).then(() => v), async (err: unknown) => {
+    if (err instanceof Error && /^(Team changed|Team settings changed elsewhere)/.test(err.message)) await refresh();
     setActionError(err instanceof Error ? err.message : String(err));
     throw err;
   }); };
@@ -247,7 +289,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     if (!client.sendChat) throw new Error('This engine cannot send to a solo task.');
     if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
     await intent(`solo|${solo.id}|${text}`, (request_id) => client.sendChat!(solo.chatId,
-      { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id }));
+      { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id, recovery_run_id: solo.id }));
   };
 
   const looseOf = (taskId: string): Chat | undefined =>
@@ -297,13 +339,19 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       if (loose) return stopChatWriter('no-project', loose.id);
       const solo = soloOf(taskId);
       if (solo) {
-        const reply = state.current.solos[solo.id];
-        if (reply?.status === 'Completed' && reply.chatBusy && reply.nativeSession) {
-          const { projectId, sessionId } = reply.nativeSession;
-          return stopChatWriter(projectId, sessionId);
+        const turn = observedStopTurns.current[taskId];
+        if (turn && client.stopChatTurn) {
+          await client.stopChatTurn(solo.chatId, turn);
+          return;
         }
+        const run = observedRunStops.current[taskId];
+        if (run && run.runId === solo.id && client.stopRunTurn) {
+          await client.stopRunTurn(run.runId, run.generation, run.turnId);
+          return;
+        }
+        // Starting, run-owned and unknown turns remain fail-closed until they have a safe cancellation boundary.
         if (!client.cancelRun) throw new Error('This engine cannot stop a solo task.');
-        await client.cancelRun(solo.id);
+        await client.cancelRun(solo.id, true);
         return;
       }
       const r = session(taskId);
@@ -313,20 +361,68 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     }),
     live: async (taskId) => {
       const chat = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
-      return chat && client.liveReply ? client.liveReply(chat) : null;
+      const reply = chat && client.liveReply ? await client.liveReply(chat) : null;
+      if (reply?.stopTurnId) observedStopTurns.current[taskId] = reply.stopTurnId;
+      else delete observedStopTurns.current[taskId];
+      if (reply?.stopRun) observedRunStops.current[taskId] = reply.stopRun;
+      else delete observedRunStops.current[taskId];
+      return reply;
     },
-    onRetry: (taskId) => post(async () => {
-      const loose = looseOf(taskId); const solo = soloOf(taskId);
-      const chat = loose?.id ?? solo?.chatId;
+    onContinueUnknown: (taskId, recovery) => post(async () => {
+      const solo = soloOf(taskId);
+      const loose = looseOf(taskId);
+      const chatId = solo?.chatId ?? loose?.id;
+      if (!chatId || chatId !== recovery.chatId || !client.replyAction) throw new Error('This recovery choice changed. Refresh and try again.');
+      await client.replyAction(chatId, { action: 'continue_without_replay', expected_dispatch_id: recovery.dispatchId });
+    }),
+    onRetry: (taskId, shownIdentity) => {
+      if (shownIdentity && acceptedRetries.current.get(taskId)?.has(shownIdentity)) return Promise.resolve();
+      const existing = retryInFlight.current.get(taskId);
+      if (existing) return existing;
+      const solo = soloOf(taskId);
+      const read = solo ? state.current.solos[solo.id] : undefined;
+      const currentIdentity = read?.replyRetryEligible ? read.replyRetryIdentity
+        : read?.initialRetryEligible ? read.initialRetryIdentity : null;
+      const attempt = post(async () => {
+      const loose = looseOf(taskId);
+      if (solo) {
+        if (shownIdentity && shownIdentity !== currentIdentity)
+          throw new Error('The retry target changed. Refresh before trying again.');
+        const identity = shownIdentity ?? currentIdentity ?? undefined;
+        if (state.current.solos[solo.id]?.replyRetryEligible) {
+          await settled(solo.chatId);
+          const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
+          if (!model || !client.replyAction) throw new Error('This chat cannot retry the saved reply yet.');
+          await client.replyAction(solo.chatId, { action: 'retry', model, ...(identity ? { expected_retry_identity: identity } : {}) });
+        } else {
+          if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
+            throw new Error('This task does not have a confirmed outcome that can be retried.');
+          if (identity) await client.retryInitialRun(project, solo.id, identity);
+          else await client.retryInitialRun(project, solo.id);
+        }
+        if (identity) {
+          const accepted = acceptedRetries.current.get(taskId) ?? new Set<string>();
+          accepted.add(identity);
+          if (accepted.size > 32) accepted.delete(accepted.values().next().value!);
+          acceptedRetries.current.set(taskId, accepted);
+        }
+        return;
+      }
+      const chat = loose?.id;
       if (chat) await settled(chat);
-      const model = (chat ? modelOf(chat)?.model : undefined) ?? loose?.model ?? (solo ? state.current.solos[solo.id]?.model : undefined);
+      const model = (chat ? modelOf(chat)?.model : undefined) ?? loose?.model;
       if (!chat || !client.replyAction) throw new Error('This engine cannot retry this task’s reply.');
       if (!model) throw new Error('This chat has not been read yet. Try again in a moment.');
       // The engine retries only a reply that is not running (lib.rs:2248-2255): stop the stalled one first. A stop
       // refused because the reply already ended is fine; the retry then says whether there is anything to retry.
       await client.replyAction(chat, { action: 'stop' }).catch(() => {});
       await client.replyAction(chat, { action: 'retry', model });
-    }),
+      });
+      retryInFlight.current.set(taskId, attempt);
+      const release = () => { if (retryInFlight.current.get(taskId) === attempt) retryInFlight.current.delete(taskId); };
+      void attempt.then(release, release);
+      return attempt;
+    },
     onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
       { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
     onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),

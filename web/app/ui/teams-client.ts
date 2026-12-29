@@ -19,12 +19,15 @@ export interface TeamsClient {
   providers?(): Promise<{ providers: ProviderRow[]; problem: string | null }>;
   /** A solo task: a project run outside any team (engine request 6), on a subscription ("GPT", "Claude") or any other Pi provider with its model id. */
   startRun?(projectId: string, task: string, model: string, permission?: Permission, modelId?: string): Promise<{ runId: string; chatId: string; permission?: Permission | null }>;
+  retryInitialRun?(projectId: string, runId: string, expectedRetryIdentity?: string): Promise<unknown>;
   /** A solo run's own chat messages and patch, by its run id; an unknown run is an error, never an empty read. */
   soloConversation?(projectId: string, runId: string): Promise<SoloConversation>;
   /** A follow-up to a chat, such as a solo run's own chat. */
   sendChat?(chatId: string, message: ChatMessage): Promise<unknown>;
   /** Cancels a run, such as a solo task (POST /api/runs/{id} with action cancel). */
-  cancelRun?(runId: string): Promise<unknown>;
+  cancelRun?(runId: string, guardedSoloStop?: boolean): Promise<unknown>;
+  stopChatTurn?(chatId: string, turnId: string): Promise<unknown>;
+  stopRunTurn?(runId: string, generation: string, turnId: string): Promise<unknown>;
   /** The bundled Pi version (GET /api/settings/pi `version`); null when the engine names none. */
   piVersion?(): Promise<string | null>;
   /** A chat with no folder: a managed Pi chat (POST /api/runs without a project), named by its chat id. */
@@ -40,7 +43,7 @@ export interface TeamsClient {
   /** A chat's running turn as the engine reports it (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
   liveReply?(chatId: string): Promise<LiveReply>;
   /** Stops a chat's running reply, or retries the last one on a model (POST /api/chats/{id}/reply, lib.rs:2207-2250). */
-  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string }): Promise<unknown>;
+  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string; expected_retry_identity?: string } | { action: 'continue_without_replay'; expected_dispatch_id: string }): Promise<unknown>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
   pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
   /** PA's chat id from the saved PA configuration (GET /api/v1/personal-assistant `configuration.sessionId`, the chat id per
@@ -76,36 +79,58 @@ export function newRequestId(): string {
 
 export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a)): TeamsClient {
   const e = encodeURIComponent;
-  const call = async <T>(path: string, body?: object): Promise<T> => {
-    const res = await fetcher(path.startsWith('/') ? path : `/api/v1/${path}`, body === undefined ? { cache: 'no-store' }
-      : { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((data as { error?: string }).error || `The engine returned HTTP ${res.status}.`);
-    return data as T;
+  const call = async <T>(path: string, body?: object, bounded = false): Promise<T> => {
+    const controller = bounded ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fetchResult = async () => {
+      let res: Response;
+      try {
+        res = await fetcher(path.startsWith('/') ? path : `/api/v1/${path}`, body === undefined ? { cache: 'no-store', signal: controller?.signal }
+          : { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: controller?.signal });
+      } catch (problem) {
+        if (bounded && body !== undefined) throw new Error('Team request interrupted. The action may still have been applied; check the team board before trying again.');
+        throw problem;
+      }
+      const data = await res.json().catch(() => {
+        if (bounded && res.ok) throw new Error(body === undefined ? 'Tiller returned an unreadable team state.' : 'Team request interrupted. The action may still have been applied; check the team board before trying again.');
+        return {};
+      });
+      if (!res.ok) throw new Error((data as { error?: string }).error || `The engine returned HTTP ${res.status}.`);
+      return data as T;
+    };
+    if (!bounded) return fetchResult();
+    try {
+      return await Promise.race([fetchResult(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { reject(new Error(body === undefined ? 'Tiller did not respond while reading team state.' : 'Team request timed out. The action may still have been applied; check the team board before trying again.')); controller!.abort(); }, 30_000);
+      })]);
+    } finally { if (timer) clearTimeout(timer); }
   };
   const sess = (p: string, s: string) => `projects/${e(p)}/sessions/${e(s)}`;
   return {
-    snapshot: (project) => call(`projects/${e(project)}/teams`),
-    session: (p, s) => call(sess(p, s)),
-    command: (project, request) => call(`projects/${e(project)}/teams/commands`, request),
+    snapshot: (project) => call(`projects/${e(project)}/teams`, undefined, true),
+    session: (p, s) => call(sess(p, s), undefined, true),
+    command: (project, request) => call(`projects/${e(project)}/teams/commands`, request, true),
     input: (p, s, input) => call(`${sess(p, s)}/input`, input),
     stop: (p, s, epoch) => call(`${sess(p, s)}/stop`, { epoch }),
     answerEdit: (p, s, id, answer) => call(`${sess(p, s)}/edits/${e(id)}`, answer),
     models: () => call('/api/settings/pi/models'),
     providers: () => call('/api/providers'),
     startRun: (p, task, model, permission, modelId) => call(`/api/projects/${e(p)}/runs`, { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
+    retryInitialRun: (p, run, expected) => call(`/api/projects/${e(p)}/runs/${e(run)}/retry-initial`, expected ? { expected_retry_identity: expected } : {}),
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
-    cancelRun: (run) => call(`/api/runs/${e(run)}`, { action: 'cancel' }),
+    cancelRun: (run, guardedSoloStop) => call(`/api/runs/${e(run)}`, { action: 'cancel', ...(guardedSoloStop ? { guarded_solo_stop: true } : {}) }),
+    stopChatTurn: (chat, turnId) => call(`/api/chats/${e(chat)}/stop-turn`, { turn_id: turnId }),
+    stopRunTurn: (run, generation, turnId) => call(`/api/runs/${e(run)}/stop-turn`, { generation, turn_id: turnId }),
     piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
     startChat: (task, model, permission, modelId) => call('/api/runs', { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,
     setChatModel: async (chat, provider, modelId) => (await call<{ chat: { model: string; model_id: string } }>(`/api/chats/${e(chat)}`, { action: 'model', provider, model_id: modelId })).chat,
     renameChat: async (chat, title) => (await call<{ chat: { title: string } }>(`/api/chats/${e(chat)}`, { action: 'rename', title })).chat,
     liveReply: async (chat) => {
-      const r = await call<{ text?: string | null; activity?: string | null; streamProblem?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
+      const r = await call<{ text?: string | null; activity?: string | null; stopTurnId?: string | null; stopRun?: LiveReply['stopRun']; streamProblem?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
       const steps = readSteps(r.steps);
-      return { text: r.text || null, activity: r.activity || null, ...(r.streamProblem ? { streamProblem: r.streamProblem } : {}), ...(steps ? { steps } : {}) };
+      return { text: r.text || null, activity: r.activity || null, ...(r.stopTurnId ? { stopTurnId: r.stopTurnId } : {}), ...(r.stopRun ? { stopRun: r.stopRun } : {}), ...(r.streamProblem ? { streamProblem: r.streamProblem } : {}), ...(steps ? { steps } : {}) };
     },
     replyAction: (chat, action) => call(`/api/chats/${e(chat)}/reply`, action),
     pa: () => call('/api/pa'),

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 const prefix = '\0tiller:live:';
 const resumePrefix = '\0tiller:resume:';
+const turnPrefix = '\0tiller:turn:';
 const recordType = 'tiller.live-input';
 const interruptedType = 'tiller.live-input-interrupted';
 
@@ -25,10 +26,24 @@ export function installLiveInputReceipts(AgentSession, lease) {
     const start = session.agent.prompt;
     session.agent.prompt = function (messages, images) {
       const pending = scope.getStore();
-      if (pending?.session === session && pending.resume && Array.isArray(messages)) {
+      if (pending?.session === session && (pending.resume || pending.initial)) {
+        if (!Array.isArray(messages)) throw Error('Pi did not prepare messages for the tracked instruction.');
+        // Pi can batch another user input with this request. Do not attach an
+        // initial identity unless the initiating user message is unambiguous.
+        if (pending.initial && messages.filter(message=>message.role === 'user').length !== 1)
+          return start.call(this,messages,images);
         const index = messages.findLastIndex(message=>message.role === 'user');
         if (index < 0) throw Error('Pi did not prepare a user message for the resumed instruction.');
-        messages = messages.with(index,{...messages[index],tillerInputId:pending.input.id});
+        const original = messages[index];
+        const tagged = pending.initial
+          ? {...messages[index],tillerRequestId:pending.input.id,tillerAttemptId:pending.input.attempt}
+          : {...messages[index],tillerInputId:pending.input.id};
+        // Pi's request-scope patch associates the prepared object with its
+        // operation in a WeakMap. Preserve that owner when adding durable
+        // request tags; otherwise a successful retry has no terminal receipt.
+        const owner = session._tillerQueuedOwners?.get(original);
+        if (owner) session._tillerQueuedOwners.set(tagged, owner);
+        messages = messages.with(index, tagged);
       }
       return start.call(this,messages,images);
     };
@@ -36,6 +51,21 @@ export function installLiveInputReceipts(AgentSession, lease) {
   };
   const prompt = proto.prompt;
   proto.prompt = function(text, options) {
+    if (options?.source === 'rpc' && text.startsWith(turnPrefix)) {
+      const payload = text.slice(turnPrefix.length);
+      const id = payload.slice(0,32);
+      const attempt = payload.slice(33,69);
+      const body = payload.slice(70);
+      if (!/^[0-9a-f]{32}$/i.test(id) || payload[32] !== ':' || payload[69] !== ':'
+          || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(attempt)
+          || !body || body.includes('\0') || !this.isIdle
+          || this.sessionManager.getEntries().some(entry => entry.type === 'message'
+            && entry.message?.role === 'user' && entry.message.tillerAttemptId === attempt)) {
+        throw Error('This tracked instruction could not be safely started.');
+      }
+      attachIdentity(this);
+      return scope.run({session:this,input:{id,attempt},initial:true},()=>prompt.call(this,body,options));
+    }
     if (options?.source !== 'rpc' || !text.startsWith(resumePrefix)) {
       return prompt.call(this,text,options);
     }

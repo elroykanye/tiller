@@ -42,6 +42,17 @@ const live = async (c = fake()) => {
 };
 
 describe('chats with no folder (managed Pi chats, edb3415)', () => {
+  it('uses the exact chat and attempt for unknown-outcome recovery', async () => {
+    const c = fake();
+    c.chats = vi.fn(async () => ({ runs: [], chats: [{ id: 'c7', project_id: null, title: 'Explain', model: 'GPT', busy: false, messages: [], pending_attempt: { dispatch_id: 'attempt-a', local_cleanup_verified: true } }] as never }));
+    c.replyAction = vi.fn(async () => ({}));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations['chat:c7']?.unknownRecovery?.dispatchId).toBe('attempt-a'));
+    await act(async () => { await expect(result.current.routes.onContinueUnknown!('chat:c7', { chatId: 'other', dispatchId: 'attempt-a' })).rejects.toThrow('changed'); });
+    expect(c.replyAction).not.toHaveBeenCalled();
+    await act(async () => { await result.current.routes.onContinueUnknown!('chat:c7', { chatId: 'c7', dispatchId: 'attempt-a' }); });
+    expect(c.replyAction).toHaveBeenCalledWith('c7', { action: 'continue_without_replay', expected_dispatch_id: 'attempt-a' });
+  });
   it('lists each folderless, unarchived chat as a teamless chat with its own conversation', async () => {
     const { result } = await live();
     await waitFor(() => expect(result.current.workspace.tasks.some((t) => t.id === 'chat:c7')).toBe(true));
@@ -297,6 +308,25 @@ describe('Stop while the team keeps moving (6 Dec: Stop every lane never reached
     });
   };
 
+  it('retries a guarded settings change after an unrelated runtime revision', async () => {
+    const c=fake();
+    moving(c,1);
+    const {result}=await live(c);
+    await act(async()=>{await result.current.routes.onTeamCommand(team.id,{kind:'configure',changes:{name:'New name'},expected:{name:team.name}});});
+    expect(c.command).toHaveBeenCalledTimes(2);
+    expect(c.command.mock.calls[1][1].revision).toBe(team.revision+3);
+  });
+
+  it('does not retry a guarded settings change if that setting changed elsewhere', async () => {
+    const c=fake();
+    const {result}=await live(c);
+    c.snapshot.mockResolvedValue({...mockSnapshot,teams:[{...team,revision:team.revision+1,name:'Someone else'}]});
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async()=>{await Promise.resolve(result.current.routes.onTeamCommand(team.id,{kind:'configure',changes:{name:'New name'},expected:{name:team.name}})).catch(()=>{});});
+    expect(c.command).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe('Team changed; reload and retry');
+  });
+
   it('re-reads the team and sends Stop every lane again with the current revision and a new request id', async () => {
     const c = fake();
     moving(c, 2);
@@ -332,6 +362,57 @@ describe('Stop while the team keeps moving (6 Dec: Stop every lane never reached
     await act(async () => { result.current.retry(); });
     await waitFor(() => expect(c.snapshot.mock.calls.length).toBeGreaterThan(reads));
     expect(result.current.error).toBe('Team changed; reload and retry');
+  });
+});
+
+describe('approving a plan while the team revision moves', () => {
+  const pending = () => ({ ...team, state: 'awaiting_approval' as const,
+    plan: { revision: 7, text: 'Create the page', approved: false, proposedTasks: [] } });
+
+  it('retries when the reviewed plan and team settings are unchanged', async () => {
+    const original = pending();
+    const c = fake({ ...mockSnapshot, teams: [original] });
+    const { result } = await live(c);
+    c.snapshot.mockResolvedValue({ ...mockSnapshot, teams: [{ ...original, revision: original.revision + 1 }] });
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async () => { await result.current.routes.onTeamCommand(original.id, { kind: 'approve_plan', planRevision: 7 }); });
+    expect(c.command).toHaveBeenCalledTimes(2);
+    expect(c.command.mock.calls[1][1].revision).toBe(original.revision + 1);
+  });
+
+  it('does not retry when the proposed plan changed', async () => {
+    const original = pending();
+    const c = fake({ ...mockSnapshot, teams: [original] });
+    const { result } = await live(c);
+    c.snapshot.mockResolvedValue({ ...mockSnapshot, teams: [{ ...original, revision: original.revision + 1, plan: { ...original.plan, text: 'Changed plan' } }] });
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async () => { await Promise.resolve(result.current.routes.onTeamCommand(original.id, { kind: 'approve_plan', planRevision: 7 })).catch(() => {}); });
+    expect(c.command).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe('Team changed; reload and retry');
+  });
+});
+
+describe('requesting a new plan while the team revision moves', () => {
+  const stopped = () => ({ ...team, state: 'planning' as const, planningStopped: true, plan: null });
+  it('retries if the same planning request is still stopped', async () => {
+    const original = stopped();
+    const c = fake({ ...mockSnapshot, teams: [original] });
+    const { result } = await live(c);
+    c.snapshot.mockResolvedValue({ ...mockSnapshot, teams: [{ ...original, revision: original.revision + 1 }] });
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async () => { await result.current.routes.onTeamCommand(original.id, { kind: 'retry_plan' }); });
+    expect(c.command).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not discard a plan that arrived during the retry', async () => {
+    const original = stopped();
+    const c = fake({ ...mockSnapshot, teams: [original] });
+    const { result } = await live(c);
+    c.snapshot.mockResolvedValue({ ...mockSnapshot, teams: [{ ...original, revision: original.revision + 1,
+      state: 'awaiting_approval', planningStopped: false, plan: { revision: 1, text: 'New plan', approved: false } }] });
+    c.command.mockRejectedValueOnce(new Error('Team changed; reload and retry'));
+    await act(async () => { await Promise.resolve(result.current.routes.onTeamCommand(original.id, { kind: 'retry_plan' })).catch(() => {}); });
+    expect(c.command).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -438,6 +519,121 @@ describe('solo tasks in the live source (audit #6)', () => {
     });
   };
 
+  it('sends the captured recovery identity for a solo chat and surfaces a rejected decision', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', unknownRecovery: { chatId: 'c2', dispatchId: 'attempt-a' } } : reads[run]);
+    const replyAction = vi.fn(async () => { throw new Error('Recovery changed'); });
+    Object.assign(c, { replyAction });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.unknownRecovery?.dispatchId).toBe('attempt-a'));
+    await act(async () => { await expect(result.current.routes.onContinueUnknown!('r2', { chatId: 'c2', dispatchId: 'attempt-a' })).rejects.toThrow('Recovery changed'); });
+    expect(replyAction).toHaveBeenCalledWith('c2', { action: 'continue_without_replay', expected_dispatch_id: 'attempt-a' });
+    expect(result.current.error).toBe('Recovery changed');
+  });
+
+  it('coalesces repeated clicks while a solo retry is being claimed', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', initialRetryEligible: true }
+      : reads[run]);
+    let complete!: (value: object) => void;
+    const retryInitialRun = vi.fn(() => new Promise<object>(resolve => { complete = resolve; }));
+    Object.assign(c, { retryInitialRun });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    let first!: Promise<unknown>; let second!: Promise<unknown>;
+    act(() => {
+      first = Promise.resolve(result.current.routes.onRetry!('r2'));
+      second = Promise.resolve(result.current.routes.onRetry!('r2'));
+    });
+    expect(retryInitialRun).toHaveBeenCalledTimes(1);
+    await act(async () => { complete({}); await Promise.all([first, second]); });
+    expect(result.current.error).toBeNull();
+  });
+
+  it.each(['initial', 'reply'] as const)('ignores a stale %s retry click after acceptance but permits a new identity', async (kind) => {
+    const c = soloFake();
+    let identity: string | null = `${kind}:first`;
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
+      ...reads[run], status: 'Blocked',
+      initialRetryEligible: kind === 'initial' && identity !== null,
+      initialRetryIdentity: kind === 'initial' ? identity : null,
+      replyRetryEligible: kind === 'reply' && identity !== null,
+      replyRetryIdentity: kind === 'reply' ? identity : null,
+    } : reads[run]);
+    const retryInitialRun = vi.fn(async () => { identity = null; return {}; });
+    const replyAction = vi.fn(async () => { identity = null; return {}; });
+    Object.assign(c, { retryInitialRun, replyAction });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.[kind === 'initial' ? 'initialRetryEligible' : 'replyRetryEligible']).toBe(true));
+    await act(async () => { await result.current.routes.onRetry!('r2', `${kind}:first`); });
+    await act(async () => { await result.current.routes.onRetry!('r2', `${kind}:first`); });
+    expect(kind === 'initial' ? retryInitialRun : replyAction).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBeNull();
+    identity = `${kind}:second`;
+    await act(async () => { result.current.retry(); });
+    await waitFor(() => expect(result.current.conversations.r2?.[kind === 'initial' ? 'initialRetryIdentity' : 'replyRetryIdentity']).toBe(`${kind}:second`));
+    await act(async () => { await result.current.routes.onRetry!('r2', `${kind}:second`); });
+    expect(kind === 'initial' ? retryInitialRun : replyAction).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a real solo retry failure visible after repeated clicks', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', initialRetryEligible: true }
+      : reads[run]);
+    let reject!: (error: Error) => void;
+    const retryInitialRun = vi.fn(() => new Promise<object>((_, fail) => { reject = fail; }));
+    Object.assign(c, { retryInitialRun });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    let first!: Promise<unknown>; let second!: Promise<unknown>;
+    act(() => {
+      first = Promise.resolve(result.current.routes.onRetry!('r2'));
+      second = Promise.resolve(result.current.routes.onRetry!('r2'));
+    });
+    expect(retryInitialRun).toHaveBeenCalledTimes(1);
+    await act(async () => { reject(new Error('Retry could not start')); await Promise.allSettled([first, second]); });
+    expect(result.current.error).toContain('Retry could not start');
+    retryInitialRun.mockResolvedValueOnce({});
+    await act(async () => { await result.current.routes.onRetry!('r2'); });
+    expect(retryInitialRun).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('allows retries for different tasks at the same time', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => ({ ...reads[run], status: 'Blocked', initialRetryEligible: true }));
+    const completions: Array<(value: object) => void> = [];
+    const retryInitialRun = vi.fn(() => new Promise<object>(resolve => { completions.push(resolve); }));
+    Object.assign(c, { retryInitialRun });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r1?.initialRetryEligible && result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    let first!: Promise<unknown>; let second!: Promise<unknown>;
+    act(() => {
+      first = Promise.resolve(result.current.routes.onRetry!('r1'));
+      second = Promise.resolve(result.current.routes.onRetry!('r2'));
+    });
+    expect(retryInitialRun).toHaveBeenCalledTimes(2);
+    await act(async () => { completions.forEach(resolve => resolve({})); await Promise.all([first, second]); });
+  });
+
+  it('retries the verified stopped follow-up rather than the original solo run', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', replyRetryEligible: true, initialRetryEligible: true }
+      : reads[run]);
+    const retryInitialRun = vi.fn(async () => ({}));
+    const replyAction = vi.fn(async () => ({}));
+    Object.assign(c, { retryInitialRun, replyAction });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.replyRetryEligible).toBe(true));
+    await act(async () => { await result.current.routes.onRetry!('r2'); });
+    expect(replyAction).toHaveBeenCalledWith('c2', { action: 'retry', model: 'Claude' });
+    expect(retryInitialRun).not.toHaveBeenCalled();
+  });
+
   it('reads each solo run by its own id into its own conversation and changes', async () => {
     const c = soloFake();
     const { result } = await live(c);
@@ -453,7 +649,7 @@ describe('solo tasks in the live source (audit #6)', () => {
     const { result } = await live(c);
     await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
     await act(() => result.current.routes.onSend!('r2', 'and the tests'));
-    expect(c.sendChat).toHaveBeenCalledWith('c2', expect.objectContaining({ text: 'and the tests', chat_model: 'Claude', run_model: 'Claude', mode: 'Build' }));
+    expect(c.sendChat).toHaveBeenCalledWith('c2', expect.objectContaining({ text: 'and the tests', chat_model: 'Claude', run_model: 'Claude', mode: 'Build', recovery_run_id: 'r2' }));
     expect(c.sendChat.mock.calls[0][1].request_id).toMatch(/^[0-9a-f]{32}$/);
     expect(c.input).not.toHaveBeenCalled();
   });
@@ -463,11 +659,11 @@ describe('solo tasks in the live source (audit #6)', () => {
     const { result } = await live(c);
     await waitFor(() => expect(result.current.conversations.r1).toBeDefined());
     await act(() => result.current.routes.onStop!('r1'));
-    expect(c.cancelRun).toHaveBeenCalledWith('r1');
+    expect(c.cancelRun).toHaveBeenCalledWith('r1', true);
     expect(c.stop).not.toHaveBeenCalled();
   });
 
-  it('stops the active native reply after its initial solo run has completed', async () => {
+  it('asks the server to decide how to stop a solo follow-up', async () => {
     const c = soloFake();
     c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
       ...reads[run], status: 'Completed', chatBusy: true, nativeSession: { projectId: 'pi-workbench', sessionId: 'solo-native' },
@@ -479,8 +675,93 @@ describe('solo tasks in the live source (audit #6)', () => {
     const { result } = await live(c);
     await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
     await act(() => result.current.routes.onStop!('r2'));
-    expect(c.stop).toHaveBeenCalledWith('pi-workbench', 'solo-native', 'solo-epoch');
+    expect(c.cancelRun).toHaveBeenCalledWith('r2', true);
+    expect(c.stop).not.toHaveBeenCalled();
+  });
+
+  it.each(['Queued', 'Checking', 'Delivering', 'Blocked', 'Paused', 'Ready to apply', 'Cancelled'])('asks the server to stop work when the original solo run is %s', async (status) => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
+      ...reads[run], status, chatBusy: true, nativeSession: { projectId: 'pi-workbench', sessionId: 'solo-native' },
+    } : reads[run]);
+    c.session.mockImplementation(async (_p, session) => ({
+      version: 1, session, revision: 'r', state: 'working', entries: [], owner: { surface: 'desktop', epoch: 'solo-epoch' },
+    }));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
+    await act(() => result.current.routes.onStop!('r2'));
+    expect(c.cancelRun).toHaveBeenCalledWith('r2', true);
+    expect(c.stop).not.toHaveBeenCalled();
+  });
+
+  it('requests stop only for the observed chat turn while the older run is running', async () => {
+    const c = soloFake();
+    c.liveReply = vi.fn(async () => ({ text: 'partial', activity: null, stopTurnId: 'turn-a' }));
+    c.stopChatTurn = vi.fn(async () => ({}));
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
+      ...reads[run], status: 'Running', chatBusy: true,
+    } : reads[run]);
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
+    await act(async () => { await result.current.routes.live('r2'); });
+    await act(async () => { await result.current.routes.onStop('r2'); });
+    expect(c.stopChatTurn).toHaveBeenCalledWith('c2', 'turn-a');
     expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('requests stop for the observed initial run generation and never falls back on refusal', async () => {
+    const c = soloFake();
+    c.liveReply = vi.fn(async () => ({ text: 'partial', activity: null,
+      stopRun: { runId: 'r2', generation: 'generation-a', turnId: 'operation-a' } }));
+    c.stopRunTurn = vi.fn(async () => { throw new Error('The run changed. No stop was sent.'); });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await result.current.routes.live('r2'); });
+    let failure: unknown;
+    await act(async () => { try { await result.current.routes.onStop('r2'); } catch (error) { failure = error; } });
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No stop was sent') }));
+    expect(c.stopRunTurn).toHaveBeenCalledWith('r2', 'generation-a', 'operation-a');
+    expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to cancelling a run when the observed turn is stale', async () => {
+    const c = soloFake();
+    c.liveReply = vi.fn(async () => ({ text: null, activity: null, stopTurnId: 'old-turn' }));
+    c.stopChatTurn = vi.fn(async () => { throw new Error('The reply changed. No stop was sent.'); });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await result.current.routes.live('r2'); });
+    let failure: unknown;
+    await act(async () => { try { await result.current.routes.onStop('r2'); } catch (error) { failure = error; } });
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No stop was sent') }));
+    expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('shows an honest stop failure rather than claiming a separate reply stopped', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? {
+      ...reads[run], status: 'Blocked', chatBusy: true, nativeSession: { projectId: 'pi-workbench', sessionId: 'solo-native' },
+    } : reads[run]);
+    c.cancelRun.mockRejectedValue(new Error('No work was stopped. The active reply cannot be stopped safely yet.'));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.running).toBe(true));
+    let failure: unknown;
+    await act(async () => { try { await result.current.routes.onStop!('r2'); } catch (error) { failure = error; } });
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No work was stopped') }));
+    expect(c.cancelRun).toHaveBeenCalledWith('r2', true);
+    expect(c.stop).not.toHaveBeenCalled();
+    await waitFor(() => expect(result.current.error).toContain('No work was stopped'));
+  });
+
+  it('does not stop a newer solo reply when a stale stalled turn is retried', async () => {
+    const c = soloFake();
+    c.replyAction = vi.fn(async () => ({}));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    let failure: unknown;
+    await act(async () => { try { await result.current.routes.onRetry!('r2'); } catch (error) { failure = error; } });
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No work was stopped or retried') }));
+    expect(c.replyAction).not.toHaveBeenCalled();
   });
 
   it('keeps a solo run last read and says so when its read fails', async () => {

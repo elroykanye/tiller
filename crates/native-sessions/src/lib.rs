@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -19,6 +19,63 @@ pub struct Session {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<ForkOrigin>,
+}
+
+#[cfg(test)]
+mod claim_decision_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn matching_cleanup_decision_survives_reopen_and_rejects_stale_evidence() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(root.path());
+        let session = uuid::Uuid::new_v4().to_string();
+        let claim = uuid::Uuid::new_v4().to_string();
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let attempt = uuid::Uuid::new_v4().to_string();
+        registry.ensure_session(&session, root.path()).unwrap();
+        let dir = registry.directory(&session).unwrap();
+        let mail = dir.join("mail");
+        let recovery = mail.join("recovery");
+        fs::create_dir_all(&recovery).unwrap();
+        let key = format!("peer:{claim}");
+        let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let envelope = serde_json::json!({"version":1,"key":key,"target":session}).to_string();
+        let admission = serde_json::json!({"version":1,"session":session,"key":key,"nonce":nonce,"attempt":attempt}).to_string();
+        let envelope_hash = format!("{:x}", Sha256::digest(envelope.as_bytes()));
+        let admission_hash = format!("{:x}", Sha256::digest(admission.as_bytes()));
+        fs::write(mail.join(format!("{key}.json")), &envelope).unwrap();
+        fs::write(recovery.join(format!("admission-{hash}.json")), &admission).unwrap();
+        fs::write(dir.join(format!("claim-attempt-{claim}.json")), serde_json::json!({
+            "version":1,"session":session,"claim":claim,"attempt":attempt,"envelopeSha256":envelope_hash
+        }).to_string()).unwrap();
+        fs::write(dir.join(format!("claim-cleanup-{claim}.json")), serde_json::json!({
+            "version":1,"session":session,"claim":claim,"attempt":attempt,"nonce":nonce,
+            "admissionSha256":admission_hash,"envelopeSha256":envelope_hash,"localDescendantsReaped":true
+        }).to_string()).unwrap();
+        let stale = uuid::Uuid::new_v4().to_string();
+        assert!(
+            registry
+                .record_claim_no_redelivery(&session, &key, &stale, &stale)
+                .is_err()
+        );
+        registry
+            .record_claim_no_redelivery(&session, &key, &nonce, &nonce)
+            .unwrap();
+        let reopened = Registry::at(root.path());
+        assert!(reopened.no_redelivery(&session, &key).unwrap());
+        reopened
+            .record_claim_no_redelivery(&session, &key, &nonce, &nonce)
+            .unwrap();
+        fs::write(
+            &mail.join(format!("{key}.json")),
+            serde_json::json!({"version":1,"key":key,"target":session,"text":"changed"})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(reopened.no_redelivery(&session, &key).is_err());
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -38,7 +95,307 @@ fn valid_id(id: &str) -> io::Result<()> {
     }
 }
 
+fn read_disposition_evidence(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Invalid delivery evidence"));
+    }
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(io::Error::other("Delivery evidence is too large"));
+    }
+    Ok(bytes)
+}
+
+fn evidence_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl Registry {
+    /// True only for a disposition bound to the unchanged original admission
+    /// and envelope. An invalid record is an error, never permission to send.
+    pub fn no_redelivery(&self, id: &str, key: &str) -> io::Result<bool> {
+        use sha2::{Digest, Sha256};
+        if key.is_empty()
+            || key.len() > 180
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_: .".contains(&b) && b != b' ')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid delivery key",
+            ));
+        }
+        let mail = self.directory(id)?.join("mail");
+        let recovery = mail.join("recovery");
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let path = recovery.join(format!("no-redelivery-{digest}.json"));
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        let bytes = read_disposition_evidence(&path)?;
+        let record: Value = serde_json::from_slice(&bytes)?;
+        let admission_bytes =
+            read_disposition_evidence(&recovery.join(format!("admission-{digest}.json")))?;
+        let admission: Value = serde_json::from_slice(&admission_bytes)?;
+        let envelope_bytes = read_disposition_evidence(&mail.join(format!("{key}.json")))?;
+        let envelope: Value = serde_json::from_slice(&envelope_bytes)?;
+        if record["version"] != 1
+            || record["kind"] != "no_redelivery"
+            || record["session"] != id
+            || record["key"] != key
+            || record["decision"]
+                .as_str()
+                .is_none_or(|decision| valid_id(decision).is_err())
+            || record["nonce"]
+                .as_str()
+                .is_none_or(|nonce| valid_id(nonce).is_err())
+            || admission["version"] != 1
+            || admission["session"] != id
+            || admission["key"] != key
+            || admission["nonce"] != record["nonce"]
+            || envelope["version"] != 1
+            || envelope["target"] != id
+            || envelope["key"] != key
+            || record["admissionSha256"] != format!("{:x}", Sha256::digest(&admission_bytes))
+            || record["envelopeSha256"] != format!("{:x}", Sha256::digest(&envelope_bytes))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Delivery disposition no longer matches its evidence",
+            ));
+        }
+        Ok(true)
+    }
+    /// Record a non-success decision for one exact saved admission. This does
+    /// not establish that the old process or its effects have stopped.
+    pub fn record_no_redelivery(
+        &self,
+        id: &str,
+        key: &str,
+        nonce: &str,
+        decision: &str,
+    ) -> io::Result<()> {
+        self.record_no_redelivery_inner(id, key, nonce, decision, false, false)
+    }
+    /// The caller must serialize and validate the corresponding team lane handoff.
+    pub fn record_team_no_redelivery(
+        &self,
+        id: &str,
+        key: &str,
+        nonce: &str,
+        decision: &str,
+    ) -> io::Result<()> {
+        self.record_no_redelivery_inner(id, key, nonce, decision, true, false)
+    }
+    /// The caller has checked the team claim and explicit operator choice.
+    /// Verify the exact supervisor evidence again while holding both locks.
+    pub fn record_claim_no_redelivery(
+        &self,
+        id: &str,
+        key: &str,
+        nonce: &str,
+        decision: &str,
+    ) -> io::Result<()> {
+        self.record_no_redelivery_inner(id, key, nonce, decision, true, true)
+    }
+    fn record_no_redelivery_inner(
+        &self,
+        id: &str,
+        key: &str,
+        nonce: &str,
+        decision: &str,
+        team_authorized: bool,
+        claim_cleanup: bool,
+    ) -> io::Result<()> {
+        use sha2::{Digest, Sha256};
+        valid_id(decision)?;
+        if key.is_empty()
+            || key.len() > 180
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_: .".contains(&b) && b != b' ')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid delivery key",
+            ));
+        }
+        let writer = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.directory(id)?.join("writer.lock"))?;
+        if !writer.metadata()?.is_file() {
+            return Err(io::Error::other("Invalid transcript writer lock"));
+        }
+        writer.try_lock().map_err(|problem| match problem {
+            std::fs::TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "Transcript has an active writer")
+            }
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        let _admission = self.lock_admission(id)?;
+        if !team_authorized && evidence_exists(&self.directory(id)?.join("team-binding.json"))? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "This team delivery needs lane recovery before it can be decided here",
+            ));
+        }
+        let directory = self.directory(id)?.join("mail");
+        let recovery = directory.join("recovery");
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let admission_bytes =
+            read_disposition_evidence(&recovery.join(format!("admission-{digest}.json")))?;
+        let admission: Value = serde_json::from_slice(&admission_bytes)?;
+        let envelope_bytes = read_disposition_evidence(&directory.join(format!("{key}.json")))?;
+        let envelope: Value = serde_json::from_slice(&envelope_bytes)?;
+        valid_id(nonce)?;
+        if admission["version"] != 1
+            || admission["session"] != id
+            || admission["key"] != key
+            || admission["nonce"] != nonce
+            || envelope["version"] != 1
+            || envelope["target"] != id
+            || envelope["key"] != key
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Delivery identity changed",
+            ));
+        }
+        if claim_cleanup {
+            let claim = key
+                .strip_prefix("peer:")
+                .ok_or_else(|| io::Error::other("Invalid claim key"))?;
+            valid_id(claim)?;
+            let session_dir = self.directory(id)?;
+            let intent: Value = serde_json::from_slice(&read_disposition_evidence(
+                &session_dir.join(format!("claim-attempt-{claim}.json")),
+            )?)?;
+            let proof: Value = serde_json::from_slice(&read_disposition_evidence(
+                &session_dir.join(format!("claim-cleanup-{claim}.json")),
+            )?)?;
+            if intent["version"] != 1
+                || intent["session"] != id
+                || intent["claim"] != claim
+                || proof["version"] != 1
+                || proof["session"] != id
+                || proof["claim"] != claim
+                || proof["attempt"] != intent["attempt"]
+                || admission["attempt"] != intent["attempt"]
+                || proof["nonce"] != nonce
+                || proof["localDescendantsReaped"] != true
+                || proof["admissionSha256"] != format!("{:x}", Sha256::digest(&admission_bytes))
+                || proof["envelopeSha256"] != format!("{:x}", Sha256::digest(&envelope_bytes))
+                || intent["envelopeSha256"] != proof["envelopeSha256"]
+            {
+                return Err(io::Error::other("Claim cleanup evidence changed"));
+            }
+        }
+        let decision_path = recovery.join(format!("no-redelivery-{digest}.json"));
+        if evidence_exists(&decision_path)? {
+            let saved: Value = serde_json::from_slice(&read_disposition_evidence(&decision_path)?)?;
+            if self.no_redelivery(id, key)?
+                && saved["decision"] == decision
+                && saved["nonce"] == nonce
+            {
+                return Ok(());
+            }
+            return Err(io::Error::other("Another delivery decision already exists"));
+        }
+        if !claim_cleanup && evidence_exists(&directory.join(format!("{key}.received")))? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The delivery was recorded in the session; inspect it before deciding",
+            ));
+        }
+        if let Some(path) = self.transcript(id)? {
+            use std::io::{Seek, SeekFrom};
+            let mut file = File::open(path)?;
+            if file.metadata()?.len() > 0 {
+                file.seek(SeekFrom::End(-1))?;
+                let mut last = [0];
+                file.read_exact(&mut last)?;
+                if last[0] != b'\n' {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "Transcript ends with an incomplete record",
+                    ));
+                }
+            }
+        }
+        if !claim_cleanup
+            && self.entries(id)?.iter().any(|entry| {
+                entry["type"] == "custom_message"
+                    && entry["customType"] == "tiller.delivery"
+                    && entry["details"]["key"] == key
+                    && entry["details"]["tillerMailNonce"] == nonce
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The delivery is present in the session; inspect it before deciding",
+            ));
+        }
+        if !claim_cleanup && evidence_exists(&recovery.join(format!("observed-{digest}.json")))? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The delivery has a settlement record; inspect it before deciding",
+            ));
+        }
+        for entry in fs::read_dir(&recovery)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if !name
+                .to_str()
+                .is_some_and(|name| name.starts_with("settlement-") && name.ends_with(".json"))
+            {
+                continue;
+            }
+            let saved: Value = serde_json::from_slice(&read_disposition_evidence(&entry.path())?)?;
+            if !claim_cleanup && saved["key"] == key && saved["nonce"] == nonce {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "The delivery has a settlement record; inspect it before deciding",
+                ));
+            }
+        }
+        let record = serde_json::json!({"version":1,"kind":"no_redelivery","session":id,"key":key,"nonce":nonce,
+            "decision":decision,"admissionSha256":format!("{:x}",Sha256::digest(&admission_bytes)),
+            "envelopeSha256":format!("{:x}",Sha256::digest(&envelope_bytes))});
+        let mut staged = tempfile::NamedTempFile::new_in(&recovery)?;
+        serde_json::to_writer(&mut staged, &record)?;
+        staged.as_file().sync_all()?;
+        match staged.persist_noclobber(recovery.join(format!("no-redelivery-{digest}.json"))) {
+            Ok(_) => File::open(recovery)?.sync_all(),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                let saved: Value = serde_json::from_slice(&read_disposition_evidence(
+                    &recovery.join(format!("no-redelivery-{digest}.json")),
+                )?)?;
+                if saved == record {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("Another delivery decision already exists"))
+                }
+            }
+            Err(error) => Err(error.error),
+        }
+    }
     pub fn at(profile: &Path) -> Self {
         Self(profile.join("native-v1"))
     }
@@ -46,6 +403,17 @@ impl Registry {
     pub fn directory(&self, id: &str) -> io::Result<PathBuf> {
         valid_id(id)?;
         Ok(self.0.join(id))
+    }
+
+    pub fn ensure_admission_resolved(&self, id: &str) -> io::Result<()> {
+        match fs::symlink_metadata(self.directory(id)?.join("admission-unresolved.json")) {
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Transcript has unresolved earlier work",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn create(&self, cwd: &Path) -> io::Result<Session> {
@@ -408,6 +776,46 @@ impl Registry {
         }
     }
 
+    /// Hold the outer reservation through a direct managed-history mutation.
+    pub fn lock_admission(&self, id: &str) -> io::Result<File> {
+        let dir = self.directory(id)?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join("admission.lock"))?;
+        if !lock.metadata()?.is_file() {
+            return Err(io::Error::other("Invalid transcript admission lock"));
+        }
+        lock.try_lock().map_err(|problem| match problem {
+            std::fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Transcript is completing other work",
+            ),
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        match fs::symlink_metadata(dir.join("admission-unresolved.json")) {
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Transcript has unresolved earlier work",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match fs::symlink_metadata(dir.join("claim-reservation.json")) {
+                    Ok(_) => Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "A lane launch requires recovery",
+                    )),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(lock),
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn owner(&self, id: &str) -> io::Result<Option<Value>> {
         let dir = self.directory(id)?;
         let lock = File::options()
@@ -418,7 +826,13 @@ impl Registry {
             .mode(0o600)
             .open(dir.join("writer.lock"))?;
         match lock.try_lock() {
-            Ok(()) => Ok(None),
+            Ok(()) => match self.lock_admission(id) {
+                Ok(_) => Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    Ok(Some(serde_json::json!({"surface":"cleanup", "busy":true})))
+                }
+                Err(error) => Err(error),
+            },
             Err(std::fs::TryLockError::WouldBlock) => Ok(Some(
                 fs::read(dir.join("owner.json"))
                     .ok()

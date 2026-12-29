@@ -3,6 +3,187 @@ use super::*;
 use tiller_teams::{Error, Request, Store};
 use tokio::process::Command;
 
+fn recorded_usage(entry: &Value) -> Option<u64> {
+    let usage = match entry["type"].as_str() {
+        Some("message") if entry["message"]["role"] == "assistant" => &entry["message"]["usage"],
+        Some("compaction") => &entry["usage"],
+        Some("usage") if entry["kind"] == "cache_warm" => &entry["usage"],
+        _ => return None,
+    };
+    usage.is_object().then(|| {
+        ["input", "output", "cacheRead", "cacheWrite"]
+            .into_iter()
+            .map(|key| usage[key].as_u64().unwrap_or(0))
+            .fold(0_u64, u64::saturating_add)
+    })
+}
+
+fn recorded_provider(entry: &Value) -> Option<String> {
+    let provider = match entry["type"].as_str() {
+        Some("message") if entry["message"]["role"] == "assistant" => &entry["message"]["provider"],
+        Some("usage") if entry["kind"] == "cache_warm" => &entry["provider"],
+        Some("compaction") => &entry["tillerProvider"],
+        _ => return None,
+    };
+    provider
+        .as_str()
+        .filter(|name| !name.is_empty() && name.len() <= 200)
+        .map(str::to_owned)
+}
+
+fn team_cache_warm_allowed(team: &Value, lane_id: Option<&str>) -> bool {
+    if team["state"] != "active" || tiller_teams::budget_exhausted(&team["budget"]) {
+        return false;
+    }
+    let Some(id) = lane_id else {
+        let provider = team["manager"]["model"]["provider"]
+            .as_str()
+            .or_else(|| team["managerModel"]["provider"].as_str())
+            .unwrap_or("");
+        return !tiller_teams::provider_budget_exhausted(team, provider);
+    };
+    team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|lane| lane["id"] == id)
+        .is_some_and(|lane| {
+            !tiller_teams::budget_exhausted(&lane["budget"])
+                && matches!(lane["state"].as_str(), Some("idle" | "queued" | "running"))
+                && !tiller_teams::provider_budget_exhausted(
+                    team,
+                    tiller_teams::lane_provider(lane).unwrap_or(""),
+                )
+        })
+}
+
+fn team_compaction_allowed(team: &Value, lane_id: Option<&str>, provider: &str) -> bool {
+    if !matches!(
+        team["state"].as_str(),
+        Some("active" | "planning" | "awaiting_approval")
+    ) || tiller_teams::budget_exhausted(&team["budget"])
+        || tiller_teams::provider_budget_exhausted(team, provider)
+    {
+        return false;
+    }
+    let Some(id) = lane_id else { return true };
+    team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|lane| lane["id"] == id)
+        .is_some_and(|lane| {
+            !tiller_teams::budget_exhausted(&lane["budget"])
+                && matches!(lane["state"].as_str(), Some("idle" | "queued" | "running"))
+        })
+}
+
+#[cfg(test)]
+mod usage_entry_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_pi_usage_records() {
+        let usage = json!({"input":4,"output":3,"cacheRead":2,"cacheWrite":1});
+        assert_eq!(
+            recorded_usage(&json!({"type":"message","message":{"role":"assistant","usage":usage}})),
+            Some(10)
+        );
+        assert_eq!(
+            recorded_usage(&json!({"type":"compaction","usage":usage})),
+            Some(10)
+        );
+        assert_eq!(
+            recorded_usage(&json!({"type":"usage","kind":"cache_warm","usage":usage})),
+            Some(10)
+        );
+        assert_eq!(
+            recorded_usage(&json!({"type":"message","message":{"role":"user","usage":usage}})),
+            None
+        );
+        assert_eq!(
+            recorded_usage(&json!({"type":"usage","kind":"other","usage":usage})),
+            None
+        );
+        assert_eq!(recorded_usage(&json!({"type":"compaction"})), None);
+        assert_eq!(
+            recorded_provider(
+                &json!({"type":"message","message":{"role":"assistant","provider":"openai-codex"}})
+            )
+            .as_deref(),
+            Some("openai-codex")
+        );
+        assert_eq!(
+            recorded_provider(
+                &json!({"type":"usage","kind":"cache_warm","provider":"claude-code-cli"})
+            )
+            .as_deref(),
+            Some("claude-code-cli")
+        );
+        assert_eq!(
+            recorded_provider(&json!({"type":"compaction","provider":"openai-codex"})),
+            None
+        );
+        assert_eq!(
+            recorded_provider(&json!({"type":"compaction","tillerProvider":"openai-codex"}))
+                .as_deref(),
+            Some("openai-codex")
+        );
+    }
+
+    #[test]
+    fn cache_warming_obeys_team_and_lane_holds_and_limits() {
+        let mut team = json!({"state":"active","budget":{"used":5,"limit":10},"lanes":[{"id":"l","state":"idle","budget":{"used":4,"limit":10}}]});
+        assert!(team_cache_warm_allowed(&team, None));
+        assert!(team_cache_warm_allowed(&team, Some("l")));
+        assert!(!team_cache_warm_allowed(&team, Some("missing")));
+        team["lanes"][0]["budget"]["used"] = json!(10);
+        assert!(!team_cache_warm_allowed(&team, Some("l")));
+        assert!(team_cache_warm_allowed(&team, None));
+        team["budget"]["used"] = json!(10);
+        assert!(!team_cache_warm_allowed(&team, None));
+        team["budget"]["limit"] = json!(0);
+        team["lanes"][0]["state"] = json!("paused");
+        assert!(!team_cache_warm_allowed(&team, Some("l")));
+        team["state"] = json!("paused");
+        assert!(!team_cache_warm_allowed(&team, None));
+    }
+
+    #[test]
+    fn gpt_cap_only_blocks_warming_for_gpt_sessions() {
+        let mut team = json!({"state":"active","limits":{"dailyGptTokens":100},"manager":{"model":{"provider":"openai-codex"}},
+            "budget":{"used":300,"limit":0,"providerUsage":{"providers":{"openai-codex":100}}},
+            "lanes":[{"id":"l","state":"idle","budget":{"used":0,"limit":0},"session":{"model":{"provider":"claude-code-cli"}}}]});
+        assert!(!team_cache_warm_allowed(&team, None));
+        assert!(team_cache_warm_allowed(&team, Some("l")));
+        team["lanes"][0]["session"]["model"]["provider"] = json!("openai-codex");
+        assert!(!team_cache_warm_allowed(&team, Some("l")));
+        team["manager"]["model"]["provider"] = json!("GPT");
+        team["lanes"][0]["session"]["model"]["provider"] = json!("GPT");
+        assert!(!team_cache_warm_allowed(&team, None));
+        assert!(!team_cache_warm_allowed(&team, Some("l")));
+    }
+
+    #[test]
+    fn compaction_checks_the_resolved_provider_and_the_lane_budget() {
+        let mut team = json!({"state":"active","limits":{"dailyGptTokens":100},
+            "budget":{"used":300,"limit":0,"providerUsage":{"providers":{"openai-codex":100}}},
+            "lanes":[{"id":"l","state":"running","budget":{"used":3,"limit":10}}]});
+        assert!(!team_compaction_allowed(&team, Some("l"), "openai-codex"));
+        assert!(!team_compaction_allowed(&team, Some("l"), "GPT"));
+        assert!(team_compaction_allowed(&team, Some("l"), "claude-code-cli"));
+        team["lanes"][0]["budget"]["used"] = json!(10);
+        assert!(!team_compaction_allowed(
+            &team,
+            Some("l"),
+            "claude-code-cli"
+        ));
+        team["state"] = json!("planning");
+        assert!(team_compaction_allowed(&team, None, "claude-code-cli"));
+        assert!(!team_compaction_allowed(&team, None, "openai-codex"));
+    }
+}
+
 fn failure(e: Error) -> (StatusCode, Json<Value>) {
     let (code, message) = match e {
         Error::Invalid(m) => (StatusCode::BAD_REQUEST, m),
@@ -198,7 +379,13 @@ pub(super) async fn snapshot(
     }
     let registry = app.engine.native_registry();
     let mut pending = Vec::new();
-    let wakes = app.native_wakes.lock().await.clone();
+    let wakes: std::collections::HashSet<_> = app
+        .native_wakes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .cloned()
+        .collect();
     let wake_processes = app.native_wake_processes.lock().await.clone();
     for team in board["teams"].as_array_mut().unwrap() {
         if team["planningStopped"] != true
@@ -671,6 +858,11 @@ pub(super) async fn command(
     Json(request): Json<Request>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let serial_lane_change = request.command["kind"] == "edit_lane"
+        && ["environment", "projectId"]
+            .iter()
+            .any(|key| request.command["changes"].get(*key).is_some());
+    let mut lane_handoff = None;
     if tiller_channel::private(&request.command.to_string()) {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -931,6 +1123,112 @@ pub(super) async fn command(
     } else {
         None
     };
+    // Keep the old transcript reserved until the team transaction has moved
+    // the lane. A parked worker must drain and acknowledge retirement first.
+    let mut handoff_session = None;
+    let _handoff_guards = if request.command["kind"] == "edit_lane"
+        && ["environment", "projectId"]
+            .iter()
+            .any(|key| request.command["changes"].get(*key).is_some())
+    {
+        let retry = request.clone();
+        let pid = project.clone();
+        let Json(replayed) = read(&app, &project, move |store| {
+            store
+                .replay(&pid, &retry)
+                .map(|receipt| json!({"receipt":receipt}))
+        })
+        .await?;
+        if !replayed["receipt"].is_null() {
+            return Ok(Json(replayed["receipt"].clone()));
+        }
+        let team_id = request
+            .team_id
+            .clone()
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a team."))?;
+        let lane_id = request.command["laneId"]
+            .as_str()
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Choose a lane."))?
+            .to_owned();
+        let pid = project.clone();
+        let Json(team) = read(&app, &project, move |store| store.team(&pid, &team_id)).await?;
+        if request.revision.is_none() || request.revision != team["revision"].as_u64() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Team changed; reload and retry.",
+            ));
+        }
+        let lane = team["lanes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|lane| lane["id"] == lane_id)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Lane not found."))?;
+        let changes = &request.command["changes"];
+        if ["environment", "projectId"]
+            .iter()
+            .any(|key| changes.get(*key).is_some_and(|value| value != &lane[*key]))
+        {
+            if let Some(session) = lane["session"]["id"].as_str() {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    app.engine.handoff_for_supervision(session),
+                )
+                .await
+                .map_err(|_| {
+                    error(
+                        StatusCode::CONFLICT,
+                        "The lane is still finishing mail. Try again when it finishes.",
+                    )
+                })?
+                .map_err(|_| {
+                    error(
+                        StatusCode::CONFLICT,
+                        "The lane session still has a writer. Try again when it finishes.",
+                    )
+                })?;
+                lane_handoff = Some(Arc::clone(&app.decision_update).lock_owned().await);
+                let registry = app.engine.native_registry();
+                let admission = registry
+                    .lock_admission(session)
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                let path = registry
+                    .directory(session)
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+                    .join("writer.lock");
+                use std::os::unix::fs::OpenOptionsExt;
+                let writer = fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(path)
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
+                if !writer
+                    .metadata()
+                    .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
+                    .is_file()
+                {
+                    return Err(error(StatusCode::CONFLICT, "Invalid lane writer lock."));
+                }
+                writer.try_lock().map_err(|_| {
+                    error(StatusCode::CONFLICT, "The lane session still has a writer.")
+                })?;
+                handoff_session = Some((lane_id, session.to_owned()));
+                Some((admission, writer))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if serial_lane_change && lane_handoff.is_none() {
+        lane_handoff = Some(Arc::clone(&app.decision_update).lock_owned().await);
+    }
     let target = if request.command["kind"] == "edit_lane"
         && request.command["changes"]["mode"].is_string()
     {
@@ -974,6 +1272,31 @@ pub(super) async fn command(
         None
     };
     let response = read(&app, &project, move |store| {
+        // The blocking transaction can outlive the HTTP request future.
+        let _handoff_guards = _handoff_guards;
+        let _lane_handoff = lane_handoff;
+        if let Some((lane_id, session)) = handoff_session {
+            if let Some(receipt) = store.replay(&id, &request)? {
+                return Ok(receipt);
+            }
+            let team = store.team(
+                &id,
+                request
+                    .team_id
+                    .as_deref()
+                    .ok_or_else(|| Error::Invalid("Choose a team".into()))?,
+            )?;
+            if !team["lanes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|lane| lane["id"] == lane_id && lane["session"]["id"] == session)
+            {
+                return Err(Error::Conflict(
+                    "The lane session changed while preparing the handoff".into(),
+                ));
+            }
+        }
         if let Some(session) = check_session {
             for (pid, tid) in store.team_keys()? {
                 let team = store.team(&pid, &tid)?;
@@ -1082,6 +1405,39 @@ struct Binding {
     project: String,
     team: String,
     lane: Option<String>,
+}
+
+/// Resolve the project whose connector policy governs a managed team session.
+/// A worktree's synthetic project identifies its filesystem, not its policy owner.
+pub(super) fn connector_project(app: &App, session: &str) -> Result<Option<String>, String> {
+    let registry = app.engine.native_registry();
+    let directory = registry.directory(session).map_err(|e| e.to_string())?;
+    let binding: Binding = match fs::File::open(directory.join("team-binding.json")) {
+        Ok(file) => serde_json::from_reader(file).map_err(|_| "Invalid team binding")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Could not read team binding".into()),
+    };
+    let Some(lane) = binding.lane.as_deref() else {
+        if binding.team != session {
+            return Err("Invalid team manager binding".into());
+        }
+        return Ok(Some(binding.project));
+    };
+    let store =
+        Store::open(&app.runtime.join("teams")).map_err(|_| "Could not read team settings")?;
+    let team = store
+        .team(&binding.project, &binding.team)
+        .map_err(|_| "Could not read team settings")?;
+    let lane = team["lanes"]
+        .as_array()
+        .and_then(|lanes| lanes.iter().find(|item| item["id"] == lane))
+        .ok_or("The team lane is no longer available")?;
+    Ok(Some(
+        lane["projectId"]
+            .as_str()
+            .unwrap_or(&binding.project)
+            .to_owned(),
+    ))
 }
 
 /// The engine's name for a team model's provider: the two subscriptions by family, every other provider by Pi's own id.
@@ -1355,6 +1711,7 @@ async fn bind(
         .ensure_session(id, &root)
         .map_err(|e| e.to_string())?;
     let dir = registry.directory(id).map_err(|e| e.to_string())?;
+    let _admission = registry.lock_admission(id).map_err(|e| e.to_string())?;
     let writer_guard = fs::File::options()
         .read(true)
         .write(true)
@@ -1608,8 +1965,410 @@ pub(super) fn start(app: &Arc<App>) {
     });
 }
 
-/// Startup only: requeue a received claim whose Pi writer was lost. The new
-/// claim uses the same session history and cannot be retried indefinitely.
+// Exclude both a server wake that is preparing a process and an independent
+// transcript writer until the team transition has been durably recorded.
+fn claim_recovery_guards<'a>(
+    app: &'a App,
+    registry: &tiller_native_sessions::Registry,
+    session: &str,
+) -> Option<(
+    std::sync::MutexGuard<'a, HashMap<String, bool>>,
+    fs::File,
+    fs::File,
+)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
+    if wakes.contains_key(session) {
+        return None;
+    }
+    // Recovery may inspect an unresolved marker, but must leave it in place.
+    // Holding the raw lock only permits recording an unknown outcome; it is
+    // never proof that a detached descendant has stopped.
+    let admission = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(registry.directory(session).ok()?.join("admission.lock"))
+        .ok()?;
+    if !admission.metadata().ok()?.is_file() || admission.try_lock().is_err() {
+        return None;
+    }
+    let writer = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(registry.directory(session).ok()?.join("writer.lock"))
+        .ok()?;
+    if !writer.metadata().ok()?.is_file() || writer.try_lock().is_err() {
+        return None;
+    }
+    Some((wakes, admission, writer))
+}
+
+// A prepared helper holds this exact lock across spawn. If the lock can be
+// acquired and the helper's fsynced start marker does not exist, that helper
+// could not have dispatched its provider. Later phases remain unresolved.
+#[cfg(target_os = "linux")]
+fn recover_unstarted_claim(app: &App, session: &str, claim: &str) -> Result<bool, String> {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    Uuid::parse_str(claim).map_err(|_| "Invalid claim")?;
+    let wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
+    if wakes.contains_key(session) {
+        return Ok(false);
+    }
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(session).map_err(|e| e.to_string())?;
+    let admission = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join("admission.lock"))
+        .map_err(|e| e.to_string())?;
+    if !admission.metadata().map_err(|e| e.to_string())?.is_file() || admission.try_lock().is_err()
+    {
+        return Ok(false);
+    }
+    let writer = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join("writer.lock"))
+        .map_err(|e| e.to_string())?;
+    if !writer.metadata().map_err(|e| e.to_string())?.is_file() || writer.try_lock().is_err() {
+        return Ok(false);
+    }
+    let path = dir.join("claim-reservation.json");
+    let file = match fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    let identity = file.metadata().map_err(|e| e.to_string())?;
+    if !identity.is_file() {
+        return Err("Invalid lane reservation".into());
+    }
+    let transfer: Value = serde_json::from_reader(file).map_err(|e| e.to_string())?;
+    let attempt = transfer["attempt"]
+        .as_str()
+        .ok_or("Missing launch identity")?;
+    Uuid::parse_str(attempt).map_err(|_| "Invalid launch identity")?;
+    if transfer["version"] != 1 || transfer["session"] != session || transfer["claim"] != claim {
+        return Ok(false);
+    }
+    let (binding, team) = member(app, session)?;
+    let valid = team["tasks"].as_array().into_iter().flatten().any(|task| {
+        task["claim"] == claim
+            && task["claimProtocol"] == "supervised-v1"
+            && task["state"] == "running"
+            && task["laneId"].as_str() == binding.lane.as_deref()
+    });
+    if !valid
+        || dir
+            .join(format!("claim-started-{attempt}.json"))
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        || dir
+            .join("admission-unresolved.json")
+            .try_exists()
+            .map_err(|e| e.to_string())?
+    {
+        return Ok(false);
+    }
+    let proof = json!({"version":1,"session":session,"claim":claim,"attempt":attempt,"outcome":"not_started"});
+    let proof_path = dir.join(format!("claim-not-started-{attempt}.json"));
+    let mut staged = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+    staged
+        .write_all(proof.to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+    match staged.persist_noclobber(&proof_path) {
+        Ok(_) => {}
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+            let prior: Value =
+                serde_json::from_reader(fs::File::open(&proof_path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            if prior != proof {
+                return Err("Launch proof changed".into());
+            }
+        }
+        Err(e) => return Err(e.error.to_string()),
+    }
+    fs::File::open(&dir)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())?;
+    let intent = dir.join(format!("claim-attempt-{claim}.json"));
+    if intent.try_exists().map_err(|e| e.to_string())? {
+        let saved: Value =
+            serde_json::from_reader(fs::File::open(&intent).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        if saved != transfer {
+            return Err("Lane launch identity changed".into());
+        }
+        let archive = dir.join(format!("claim-attempt-{claim}-{attempt}.json"));
+        match fs::hard_link(&intent, &archive) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let old: Value =
+                    serde_json::from_reader(fs::File::open(&archive).map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                if old != saved {
+                    return Err("Archived lane launch identity changed".into());
+                }
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        fs::remove_file(intent).map_err(|e| e.to_string())?;
+        fs::File::open(&dir)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+    }
+    let current = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if !current.is_file() || current.dev() != identity.dev() || current.ino() != identity.ino() {
+        return Err("Lane reservation changed".into());
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    let launch = dir.join(format!("unknown-launch-{claim}"));
+    match fs::remove_file(launch) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    fs::File::open(&dir)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn claim_has_admission(dir: &FsPath, key: &str) -> io::Result<bool> {
+    let path = dir.join("mail/recovery").join(format!(
+        "admission-{:x}.json",
+        Sha256::digest(key.as_bytes())
+    ));
+    // Even a damaged record is evidence of an uncertain admission. It must
+    // never be treated as permission to send the assignment a second time.
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn has_pending_settlement(dir: &FsPath, key: &str) -> io::Result<bool> {
+    match fs::read_dir(dir.join("mail/recovery")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                if !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("settlement-")
+                {
+                    continue;
+                }
+                let saved: Value = serde_json::from_reader(fs::File::open(entry.path())?)?;
+                if saved["key"] == key || saved["key"].as_str().is_none() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_claim_evidence(path: &FsPath) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= 1024 * 1024).then_some(bytes)
+}
+
+fn verified_claim_cleanup(app: &App, session: &str, claim: &str) -> Option<String> {
+    Uuid::parse_str(claim).ok()?;
+    let dir = app.engine.native_registry().directory(session).ok()?;
+    let key = format!("peer:{claim}");
+    let admission_bytes = read_claim_evidence(&dir.join("mail/recovery").join(format!(
+        "admission-{:x}.json",
+        Sha256::digest(key.as_bytes())
+    )))?;
+    let admission: Value = serde_json::from_slice(&admission_bytes).ok()?;
+    let nonce = admission["nonce"].as_str()?;
+    Uuid::parse_str(nonce).ok()?;
+    let envelope_bytes = read_claim_evidence(&dir.join("mail").join(format!("{key}.json")))?;
+    let intent: Value = serde_json::from_slice(&read_claim_evidence(
+        &dir.join(format!("claim-attempt-{claim}.json")),
+    )?)
+    .ok()?;
+    let proof: Value = serde_json::from_slice(&read_claim_evidence(
+        &dir.join(format!("claim-cleanup-{claim}.json")),
+    )?)
+    .ok()?;
+    if admission["version"] != 1
+        || admission["session"] != session
+        || admission["key"] != key
+        || intent["version"] != 1
+        || intent["session"] != session
+        || intent["claim"] != claim
+        || intent["attempt"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_none()
+        || proof["version"] != 1
+        || proof["session"] != session
+        || proof["claim"] != claim
+        || proof["attempt"] != intent["attempt"]
+        || admission["attempt"] != intent["attempt"]
+        || proof["nonce"] != nonce
+        || proof["localDescendantsReaped"] != true
+        || proof["admissionSha256"] != format!("{:x}", Sha256::digest(&admission_bytes))
+        || proof["envelopeSha256"] != format!("{:x}", Sha256::digest(&envelope_bytes))
+        || proof["envelopeSha256"] != intent["envelopeSha256"]
+    {
+        return None;
+    }
+    Some(nonce.to_owned())
+}
+
+// Only an existing lane claim with its original admission may use the
+// recovery-only writer. The writer is prohibited from admitting new mail.
+pub(super) fn pending_claim_settlement(app: &App, session: &str) -> Option<String> {
+    matching_claim_settlement(app, session, false)
+}
+
+fn matching_claim_settlement(app: &App, session: &str, allow_undecided: bool) -> Option<String> {
+    let (binding, team) = member(app, session).ok()?;
+    let lane_id = binding.lane?;
+    let lane = team["lanes"]
+        .as_array()?
+        .iter()
+        .find(|lane| lane["id"] == lane_id && lane["session"]["id"] == session)?;
+    let task = team["tasks"]
+        .as_array()?
+        .iter()
+        .find(|task| task["id"] == lane["taskId"])?;
+    let claim = task["claim"].as_str()?;
+    Uuid::parse_str(claim).ok()?;
+    let key = format!("peer:{claim}");
+    let dir = app
+        .engine
+        .native_registry()
+        .directory(session)
+        .ok()?
+        .join("mail/recovery");
+    let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let nonce = verified_claim_cleanup(app, session, claim)?;
+    let observed: Value = serde_json::from_slice(&read_claim_evidence(
+        &dir.join(format!("observed-{hash}.json")),
+    )?)
+    .ok()?;
+    if observed["version"] != 1
+        || observed["session"] != session
+        || observed["key"] != key
+        || observed["nonce"] != nonce
+        || observed["operationId"].as_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    for entry in fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with("settlement-") || !name.ends_with(".json") {
+            continue;
+        }
+        let saved: Value = serde_json::from_slice(&read_claim_evidence(&entry.path())?).ok()?;
+        let Some(request) = saved["request"].as_str() else {
+            continue;
+        };
+        if name == format!("settlement-{:x}.json", Sha256::digest(request.as_bytes()))
+            && saved["version"] == 1
+            && saved["session"] == session
+            && saved["key"] == key
+            && saved["nonce"] == nonce
+            && saved["operation"] == "delivery_settled"
+        {
+            if saved["args"]["aborted"] != false
+                && !allow_undecided
+                && !app
+                    .engine
+                    .native_registry()
+                    .no_redelivery(session, &key)
+                    .ok()?
+            {
+                return None;
+            }
+            return Some(key);
+        }
+    }
+    None
+}
+
+pub(super) fn active_lane_claim(app: &App, session: &str) -> Result<Option<String>, String> {
+    let dir = app
+        .engine
+        .native_registry()
+        .directory(session)
+        .map_err(|e| e.to_string())?;
+    if !dir
+        .join("team-binding.json")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(None);
+    }
+    let (binding, team) = member(app, session)?;
+    let Some(lane_id) = binding.lane else {
+        return Ok(None);
+    };
+    let Some(lane) = team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|lane| lane["id"] == lane_id && lane["session"]["id"] == session)
+    else {
+        return Err("Lane session changed".into());
+    };
+    let Some(task) = team["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|task| task["id"] == lane["taskId"] && task["state"] == "running")
+    else {
+        return Ok(None);
+    };
+    if task["claimProtocol"] != "supervised-v1" {
+        return Ok(None);
+    }
+    let claim = task["claim"].as_str().ok_or("Missing lane claim")?;
+    Uuid::parse_str(claim).map_err(|_| "Invalid lane claim")?;
+    Ok(Some(claim.to_owned()))
+}
+
+/// Startup only: preserve a received claim whose writer was lost as unknown.
+/// A missing owner alone cannot prove that the writer's descendants have exited.
 async fn recover_interrupted(app: &App) {
     let Ok(store) = Store::open(&app.runtime.join("teams")) else {
         return;
@@ -1654,9 +2413,13 @@ async fn recover_interrupted(app: &App) {
             ) else {
                 continue;
             };
-            if !open_chats.contains(session) || !matches!(registry.owner(session), Ok(None)) {
+            if !open_chats.contains(session) {
                 continue;
             }
+            let _decision = app.decision_update.lock().await;
+            let Some(_guards) = claim_recovery_guards(app, &registry, session) else {
+                continue;
+            };
             let Some(task) = team["tasks"]
                 .as_array()
                 .into_iter()
@@ -1674,26 +2437,44 @@ async fn recover_interrupted(app: &App) {
             let Ok(dir) = registry.directory(session) else {
                 continue;
             };
+            // Let settlement reconciliation run first. A saved terminal
+            // result must not be replaced by an inferred interruption.
             let key = format!("peer:{claim}");
-            let Ok(history) = registry.entries(session) else {
+            if has_pending_settlement(&dir, &key).unwrap_or(true)
+                && matching_claim_settlement(app, session, true).as_deref() == Some(key.as_str())
+            {
                 continue;
-            };
-            let Some(delivery) = history
+            }
+            let history = registry.entries(session).ok();
+            let entry = history
+                .as_deref()
+                .unwrap_or_default()
                 .iter()
                 .rev()
                 .find(|row| row["customType"] == "tiller.delivery" && row["details"]["key"] == key)
-            else {
+                .and_then(|delivery| delivery["id"].as_str());
+            let launch_unknown = dir
+                .join(format!("claim-attempt-{claim}.json"))
+                .try_exists()
+                .unwrap_or(true)
+                || dir
+                    .join(format!("unknown-launch-{claim}"))
+                    .try_exists()
+                    .unwrap_or(true);
+            if entry.is_none()
+                && !launch_unknown
+                && !claim_has_admission(&dir, &key).unwrap_or(true)
+            {
                 continue;
-            };
-            let Some(entry) = delivery["id"].as_str() else {
-                continue;
-            };
+            }
             match fs::read(dir.join("mail").join(format!("{key}.received"))) {
                 Ok(bytes) => {
                     let Ok(receipt) = serde_json::from_slice::<Value>(&bytes) else {
                         continue;
                     };
-                    if receipt["session"] != session || receipt["entry"] != entry {
+                    if receipt["session"] != session
+                        || entry.is_some_and(|id| receipt["entry"] != id)
+                    {
                         continue;
                     }
                 }
@@ -1703,12 +2484,13 @@ async fn recover_interrupted(app: &App) {
             let _ = store.record(
                 &project,
                 &id,
-                &format!("crash-recovery-{claim}"),
-                tiller_teams::RuntimeEvent::CrashRecovery {
+                &format!("crash-interrupted-{claim}"),
+                tiller_teams::RuntimeEvent::ClaimOutcomeUnknown {
                     lane_id: lane_id.into(),
+                    session_id: session.into(),
                     task_id: task_id.into(),
                     claim: claim.into(),
-                    received_entry: entry.into(),
+                    received_entry: entry.map(str::to_owned),
                 },
                 evidence_now() as i64,
             );
@@ -1719,10 +2501,27 @@ async fn recover_interrupted(app: &App) {
 /// Native mail is append-only. Reconciliation after a restart uses the same
 /// delivery key and Pi receipt, including when enqueue succeeded before a crash.
 async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> {
+    let _mail_decisions = app.decision_update.lock().await;
+    let project = team["projectId"].as_str().ok_or("Missing team project")?;
+    let team_id = team["id"].as_str().ok_or("Missing team identity")?;
+    let latest = Store::open(&app.runtime.join("teams"))
+        .and_then(|store| store.team(project, team_id))
+        .map_err(|e| format!("{e:?}"))?;
+    let team = &latest;
     let registry = app.engine.native_registry();
+    let mut wakes = HashSet::new();
+    for lane in team["lanes"].as_array().into_iter().flatten() {
+        for old in lane["previousSessions"].as_array().into_iter().flatten() {
+            if let Some(session) = old["id"].as_str() {
+                if let Err(problem) = reconcile_historical_mail(app, session) {
+                    eprintln!("Historical mail recovery remains pending for {session}: {problem}");
+                }
+            }
+        }
+    }
     let manager = team["manager"]["id"].as_str();
     for (kind, records) in [("letter", &team["channel"]), ("decision", &team["inbox"])] {
-        for item in records.as_array().into_iter().flatten() {
+        'item: for item in records.as_array().into_iter().flatten() {
             let (recipient, source, text) = if kind == "letter" {
                 let from = item["from"].as_str().unwrap_or("service");
                 if from == "service" {
@@ -1790,12 +2589,31 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
             let key = format!("team-{kind}-{id}");
             // Mail addressed to a stable lane follows it only if a prior Pi session
             // did not already acknowledge this envelope.
+            let mut previous_guards = Vec::new();
             if let Some(l) = lane {
                 let mut acknowledged = false;
                 for old in l["previousSessions"].as_array().into_iter().flatten() {
-                    let dir = registry
-                        .directory(old["id"].as_str().ok_or("Missing prior session ID")?)
+                    let old_id = old["id"].as_str().ok_or("Missing prior session ID")?;
+                    let dir = registry.directory(old_id).map_err(|e| e.to_string())?;
+                    if registry
+                        .no_redelivery(old_id, &key)
+                        .map_err(|e| e.to_string())?
+                    {
+                        let prior: Value = serde_json::from_slice(
+                            &fs::read(dir.join("mail").join(format!("{key}.json")))
+                                .map_err(|e| e.to_string())?,
+                        )
                         .map_err(|e| e.to_string())?;
+                        if prior["source"] == source
+                            && prior["origin_entry"] == item["entryId"]
+                            && prior["delivery"]["teamId"] == team["id"]
+                            && prior["delivery"]["boardItem"] == id
+                            && prior["delivery"]["boardKind"] == kind
+                        {
+                            acknowledged = true;
+                            break;
+                        }
+                    }
                     if dir
                         .join("mail")
                         .join(format!("{key}.received"))
@@ -1805,6 +2623,23 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                         acknowledged = true;
                         break;
                     }
+                    // Keep each old writer fenced through enqueue into its
+                    // replacement. An unresolved admission is never replayed.
+                    let guard = match registry.lock_admission(old_id) {
+                        Ok(guard) => guard,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue 'item,
+                        Err(error) => return Err(error.to_string()),
+                    };
+                    let admission = dir.join("mail/recovery").join(format!(
+                        "admission-{:x}.json",
+                        Sha256::digest(key.as_bytes())
+                    ));
+                    match fs::symlink_metadata(admission) {
+                        Ok(_) => continue 'item,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
+                    previous_guards.push(guard);
                 }
                 if acknowledged {
                     continue;
@@ -1815,6 +2650,23 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                 .map_err(|e| e.to_string())?
                 .join("mail")
                 .join(format!("{key}.json"));
+            if registry
+                .no_redelivery(target, &key)
+                .map_err(|e| e.to_string())?
+            {
+                let prior: Value =
+                    serde_json::from_slice(&fs::read(&file).map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                if prior["source"] == source
+                    && prior["origin_entry"] == item["entryId"]
+                    && prior["delivery"]["teamId"] == team["id"]
+                    && prior["delivery"]["boardItem"] == id
+                    && prior["delivery"]["boardKind"] == kind
+                {
+                    continue;
+                }
+                return Err("A delivery disposition does not match the current board item".into());
+            }
             if file.with_extension("received").exists() {
                 continue;
             }
@@ -1841,8 +2693,157 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                 continuity::atomic(&file.with_file_name(".wake"), b"ready")
                     .map_err(|e| e.to_string())?;
             } else {
-                native_sessions::wake_addressed(app, target).await;
+                wakes.insert(target.to_owned());
             }
+        }
+    }
+    drop(_mail_decisions);
+    for target in wakes {
+        native_sessions::wake_addressed(app, &target).await;
+    }
+    Ok(())
+}
+
+/// Recover only a previously committed team event. Keep original evidence in
+/// place so an interrupted reconciliation can be repeated without replaying it.
+fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(session).map_err(|e| e.to_string())?;
+    let _admission = match registry.lock_admission(session) {
+        Ok(guard) => guard,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let writer = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join("writer.lock"))
+        .map_err(|e| e.to_string())?;
+    if !writer.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Invalid session writer lock".into());
+    }
+    if writer.try_lock().is_err() {
+        return Ok(());
+    }
+    let recovery = dir.join("mail/recovery");
+    let files = match fs::read_dir(&recovery) {
+        Ok(files) => files,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let read = |path: &FsPath| -> Result<Value, String> {
+        let file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("Invalid saved mail evidence".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("Saved mail evidence is too large".into());
+        }
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    };
+    let history = registry.entries(session).map_err(|e| e.to_string())?;
+    let entries: HashMap<&str, &Value> = history
+        .iter()
+        .filter_map(|e| Some((e["id"].as_str()?, e)))
+        .collect();
+    for file in files {
+        let file = file.map_err(|e| e.to_string())?;
+        let name = file.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with("settlement-") || !name.ends_with(".json") {
+            continue;
+        }
+        let result = (|| -> Result<(), String> {
+            let saved = read(&file.path())?;
+            if !matches!(
+                saved["operation"].as_str(),
+                Some("board_settled" | "team_plan_settled")
+            ) {
+                return Ok(());
+            }
+            let request = saved["request"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .ok_or("Invalid settlement identity")?;
+            if name != format!("settlement-{:x}.json", Sha256::digest(request.as_bytes())) {
+                return Err("Settlement filename changed".into());
+            }
+            let key = saved["key"].as_str().ok_or("Missing delivery identity")?;
+            let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+            let admission = read(&recovery.join(format!("admission-{hash}.json")))?;
+            let observed = read(&recovery.join(format!("observed-{hash}.json")))?;
+            if admission["version"] != 1
+                || observed["version"] != 1
+                || admission["session"] != session
+                || observed["session"] != session
+                || admission["key"] != key
+                || observed["key"] != key
+                || admission["nonce"] != saved["nonce"]
+                || observed["nonce"] != saved["nonce"]
+                || observed["operationId"].as_str().is_none_or(str::is_empty)
+            {
+                return Err("Saved delivery evidence does not match".into());
+            }
+            let Some(delivery_id) = saved["deliveryEntry"].as_str() else {
+                return Err("Missing saved delivery entry".into());
+            };
+            let mut cursor = saved["entry"].as_str();
+            let mut delivery = None;
+            for _ in 0..entries.len() {
+                let Some(entry) = cursor.and_then(|id| entries.get(id)) else {
+                    break;
+                };
+                if entry["id"] == delivery_id {
+                    delivery = Some(*entry);
+                    break;
+                }
+                cursor = entry["parentId"].as_str();
+            }
+            let Some(delivery) = delivery else {
+                return Err("Saved delivery is not in its history".into());
+            };
+            if !saved_mail_settlement_receipt(app, session, &saved, delivery)? {
+                return Ok(());
+            }
+            let completed = json!({"version":1,"session":session,"request":request,"key":key,"nonce":saved["nonce"]});
+            let target = recovery.join(format!(
+                "completed-{:x}.json",
+                Sha256::digest(request.as_bytes())
+            ));
+            let mut staged =
+                tempfile::NamedTempFile::new_in(&recovery).map_err(|e| e.to_string())?;
+            staged
+                .write_all(completed.to_string().as_bytes())
+                .map_err(|e| e.to_string())?;
+            staged.as_file().sync_all().map_err(|e| e.to_string())?;
+            match staged.persist_noclobber(&target) {
+                Ok(_) => fs::File::open(&recovery)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|e| e.to_string())?,
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                    if read(&target)? != completed {
+                        return Err("Saved settlement completion changed".into());
+                    }
+                }
+                Err(e) => return Err(e.error.to_string()),
+            }
+            Ok(())
+        })();
+        if let Err(problem) = result {
+            eprintln!("Historical mail record {name} remains pending: {problem}");
         }
     }
     Ok(())
@@ -2098,6 +3099,76 @@ fn deadline_reminders(team: &Value, now: i64) -> Vec<(String, String)> {
 
 async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), String> {
     let team = t["id"].as_str().ok_or("Missing team id")?;
+    #[cfg(target_os = "linux")]
+    for task in t["tasks"].as_array().into_iter().flatten() {
+        let (Some(claim), Some(lane_id)) = (task["claim"].as_str(), task["laneId"].as_str()) else {
+            continue;
+        };
+        let Some(session) = t["lanes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|lane| lane["id"] == lane_id)
+            .and_then(|lane| lane["session"]["id"].as_str())
+        else {
+            continue;
+        };
+        let recovered = {
+            let _decision = app.decision_update.lock().await;
+            recover_unstarted_claim(app, session, claim)?
+        };
+        if recovered {
+            native_sessions::wake_addressed(app, session).await;
+            return Ok(());
+        }
+    }
+    for task in t["tasks"].as_array().into_iter().flatten() {
+        let (Some(claim), Some(lane_id), Some(task_id)) = (
+            task["unknownClaim"].as_str(),
+            task["laneId"].as_str(),
+            task["id"].as_str(),
+        ) else {
+            continue;
+        };
+        let Some(session) = t["lanes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|lane| lane["id"] == lane_id)
+            .and_then(|lane| lane["session"]["id"].as_str())
+        else {
+            continue;
+        };
+        let key = format!("peer:{claim}");
+        if verified_claim_cleanup(app, session, claim).is_some()
+            && app
+                .engine
+                .native_registry()
+                .no_redelivery(session, &key)
+                .unwrap_or(false)
+        {
+            record(
+                app,
+                &project.id,
+                team,
+                &format!("claim-no-redelivery-{claim}"),
+                tiller_teams::RuntimeEvent::ClaimResolvedWithoutReplay {
+                    lane_id: lane_id.into(),
+                    session_id: session.into(),
+                    task_id: task_id.into(),
+                    claim: claim.into(),
+                },
+            )?;
+            return Ok(());
+        }
+    }
+    for lane in t["lanes"].as_array().into_iter().flatten() {
+        if let Some(session) = lane["session"]["id"].as_str()
+            && pending_claim_settlement(app, session).is_some()
+        {
+            native_sessions::wake_addressed(app, session).await;
+        }
+    }
     if matches!(t["state"].as_str(), Some("active" | "paused"))
         && let Some(manager) = t["manager"]["id"].as_str()
     {
@@ -2222,9 +3293,14 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             Some(owner) => request_model_reload(&registry, team, &owner)?,
         }
     }
+    let manager_provider = t["manager"]["model"]["provider"]
+        .as_str()
+        .or_else(|| t["managerModel"]["provider"].as_str())
+        .unwrap_or("");
     if !changing_manager
         && t["state"] == "active"
-        && t["budget"]["used"].as_u64() < t["budget"]["limit"].as_u64()
+        && !tiller_teams::budget_exhausted(&t["budget"])
+        && !tiller_teams::provider_budget_exhausted(t, manager_provider)
     {
         let registry = app.engine.native_registry();
         let dir = registry
@@ -2302,7 +3378,7 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
             if !mail.with_extension("received").exists() {
                 native_sessions::wake_addressed(app, team).await;
             } else if registry.owner(team).map_err(|e| e.to_string())?.is_none()
-                && !app.native_wakes.lock().await.contains(team)
+                && !super::native_wake_active(app, team)
             {
                 record(
                     app,
@@ -2378,6 +3454,185 @@ fn member(app: &App, session: &str) -> Result<(Binding, Value), String> {
         return Err("This manager is no longer registered with the team".into());
     }
     Ok((binding, team))
+}
+
+/// Called under decision_update, which also serializes board delivery.
+pub(super) fn decide_team_mail(
+    app: &App,
+    session: &str,
+    key: &str,
+    nonce: &str,
+) -> Result<(), String> {
+    if key.len() > 180
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_: .".contains(&b) && b != b' ')
+    {
+        return Err("Invalid delivery identity".into());
+    }
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(session).map_err(|e| e.to_string())?;
+    let binding: Binding = serde_json::from_reader(
+        fs::File::open(dir.join("team-binding.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|_| "Invalid team binding")?;
+    if key.starts_with("peer:") {
+        let claim = key.strip_prefix("peer:").ok_or("Invalid claim")?;
+        let lane_id = binding.lane.as_deref().ok_or("Missing lane")?;
+        if verified_claim_cleanup(app, session, claim).as_deref() != Some(nonce) {
+            return Err("This assignment has no matching confirmed cleanup. Inspect the lane before continuing.".into());
+        }
+        if matching_claim_settlement(app, session, true).as_deref() == Some(key) {
+            return registry
+                .record_claim_no_redelivery(session, key, nonce, nonce)
+                .map_err(|e| e.to_string());
+        }
+        let team = Store::open(&app.runtime.join("teams"))
+            .and_then(|store| store.team(&binding.project, &binding.team))
+            .map_err(|e| format!("{e:?}"))?;
+        let task = team["tasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|task| {
+                task["laneId"] == lane_id
+                    && task["unknownClaim"] == claim
+                    && task["claim"].is_null()
+            })
+            .ok_or("The assignment no longer matches this decision")?;
+        let task_id = task["id"].as_str().ok_or("Missing task")?.to_owned();
+        registry
+            .record_claim_no_redelivery(session, key, nonce, nonce)
+            .map_err(|e| e.to_string())?;
+        return record(
+            app,
+            &binding.project,
+            &binding.team,
+            &format!("claim-no-redelivery-{claim}"),
+            tiller_teams::RuntimeEvent::ClaimResolvedWithoutReplay {
+                lane_id: lane_id.into(),
+                session_id: session.into(),
+                task_id,
+                claim: claim.into(),
+            },
+        )
+        .map(|_| ());
+    }
+    let (kind, item_id) = key
+        .strip_prefix("team-letter-")
+        .map(|id| ("letter", id))
+        .or_else(|| {
+            key.strip_prefix("team-decision-")
+                .map(|id| ("decision", id))
+        })
+        .ok_or("This team delivery needs separate recovery")?;
+    let team = Store::open(&app.runtime.join("teams"))
+        .and_then(|store| store.team(&binding.project, &binding.team))
+        .map_err(|e| format!("{e:?}"))?;
+    if binding.lane.is_none() {
+        if binding.team != session || team["manager"]["id"] != session {
+            return Err("Manager delivery needs separate recovery".into());
+        }
+        let item = team[if kind == "letter" { "channel" } else { "inbox" }]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == item_id)
+            .ok_or("Original team message is unavailable")?;
+        let envelope: Value = serde_json::from_reader(
+            fs::File::open(dir.join("mail").join(format!("{key}.json")))
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|_| "Invalid original delivery")?;
+        let source = if kind == "letter" {
+            item["from"].as_str().unwrap_or("service")
+        } else {
+            "human"
+        };
+        let addressed = if kind == "letter" {
+            item["to"] == session
+                || source == "human" && matches!(item["to"].as_str(), Some("team" | "manager"))
+        } else {
+            item["status"] == "answered"
+                && (item["sessionId"] == session
+                    || item["sessionId"].is_null() && item["laneId"].is_null())
+        };
+        if source == "service"
+            || !addressed
+            || envelope["source"] != source
+            || envelope["origin_entry"] != item["entryId"]
+            || envelope["target"] != session
+            || envelope["delivery"]["teamId"] != binding.team
+            || envelope["delivery"]["boardItem"] != item_id
+            || envelope["delivery"]["boardKind"] != kind
+        {
+            return Err("Original delivery no longer matches this team message".into());
+        }
+        return registry
+            .record_team_no_redelivery(session, key, nonce, nonce)
+            .map_err(|e| e.to_string());
+    }
+    let lane_id = binding.lane.as_ref().ok_or("Missing team lane")?;
+    let lane = team["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|lane| lane["id"] == *lane_id)
+        .ok_or("Lane is unavailable")?;
+    let sessions: Vec<&str> = lane["previousSessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|old| old["id"].as_str())
+        .chain(lane["session"]["id"].as_str())
+        .collect();
+    let position = sessions
+        .iter()
+        .position(|id| *id == session)
+        .ok_or("Session is no longer part of this lane")?;
+    for successor in &sessions[position + 1..] {
+        let path = registry
+            .directory(successor)
+            .map_err(|e| e.to_string())?
+            .join("mail")
+            .join(format!("{key}.json"));
+        match fs::symlink_metadata(path) {
+            Ok(_) => return Err("This message already reached a replacement session. Inspect that session before deciding.".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let item = team[if kind == "letter" { "channel" } else { "inbox" }]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == item_id)
+        .ok_or("Original team message is unavailable")?;
+    let envelope: Value = serde_json::from_reader(
+        fs::File::open(dir.join("mail").join(format!("{key}.json"))).map_err(|e| e.to_string())?,
+    )
+    .map_err(|_| "Invalid original delivery")?;
+    let source = if kind == "letter" {
+        item["from"].as_str().unwrap_or("service")
+    } else {
+        "human"
+    };
+    if envelope["source"] != source
+        || envelope["origin_entry"] != item["entryId"]
+        || envelope["target"] != session
+        || envelope["delivery"]["teamId"] != binding.team
+        || envelope["delivery"]["boardItem"] != item_id
+        || envelope["delivery"]["boardKind"] != kind
+        || (item["to"] != *lane_id
+            && item["to"] != session
+            && item["laneId"] != *lane_id
+            && item["sessionId"] != session)
+    {
+        return Err("Original delivery no longer matches this team message".into());
+    }
+    registry
+        .record_team_no_redelivery(session, key, nonce, nonce)
+        .map_err(|e| e.to_string())
 }
 
 /// Prepare an explicit, task-scoped grant for a phone approval. The live effect
@@ -2667,6 +3922,16 @@ fn team_git_review(mode: &str, command_rule: &str) -> Result<bool, String> {
     }
 }
 
+// MCP servers do not declare which team action a tool performs. Require the
+// human decision for every call and conservatively reject it if any applicable
+// action is prohibited or the policy is missing or invalid.
+fn team_mcp_permitted(rules: &Value) -> bool {
+    rules["live"] == "ask"
+        && ["cmd", "pr", "merge", "msg", "product", "ticket"]
+            .iter()
+            .all(|key| matches!(rules[*key].as_str(), Some("manager" | "ask")))
+}
+
 pub(super) async fn effect(
     app: &App,
     session: &str,
@@ -2695,6 +3960,7 @@ pub(super) async fn effect(
     if !allowed.iter().any(|s| s == tool)
         && !(matches!(tool, "script_list" | "script_run")
             && allowed.iter().any(|s| s == "team_status"))
+        && !(tool.starts_with("mcp__") && allowed.iter().any(|s| s == "team_status"))
     {
         return Err("Tool is disabled for this team session".into());
     }
@@ -2733,6 +3999,15 @@ pub(super) async fn effect(
             })
         {
             return Err("The team assignment is paused or stale".into());
+        }
+        if tool.starts_with("mcp__") {
+            if lane["mode"] == "plan_first" || !team_mcp_permitted(&team["rules"]) {
+                return Err(
+                    "This team does not permit connector actions in its current mode or policy."
+                        .into(),
+                );
+            }
+            return Ok(Some(json!({"allowed":true})));
         }
         if tool == "script_run" {
             if binding.environment.as_deref() == Some("docker")
@@ -2877,6 +4152,15 @@ pub(super) async fn effect(
             ));
         }
     }
+    if manager && tool.starts_with("mcp__") {
+        if team["state"] != "active" || !team_mcp_permitted(&team["rules"]) {
+            return Err(
+                "This team does not permit connector actions in its current state or policy."
+                    .into(),
+            );
+        }
+        return Ok(Some(json!({"allowed":true})));
+    }
     if manager && tool == "script_run" {
         if team["state"] != "active"
             || !matches!(team["rules"]["cmd"].as_str(), Some("manager" | "ask"))
@@ -2893,7 +4177,12 @@ pub(super) async fn effect(
 
 /// Called only for unattended native writers. A human-owned terminal selects
 /// its own narrower edit mode. The tool gate always rechecks the live claim.
-pub(super) fn launch_failed(app: &App, session: &str, reason: &str) -> Result<(), String> {
+pub(super) fn launch_failed(
+    app: &App,
+    session: &str,
+    reason: &str,
+    _started: bool,
+) -> Result<(), String> {
     let dir = app
         .engine
         .native_registry()
@@ -2915,19 +4204,12 @@ pub(super) fn launch_failed(app: &App, session: &str, reason: &str) -> Result<()
             .find(|task| task["laneId"] == *lane && task["claim"].is_string())
     {
         let claim = task["claim"].as_str().unwrap();
-        record(
-            app,
-            &binding.project,
-            &binding.team,
-            &format!("launch-failed-{claim}"),
-            tiller_teams::RuntimeEvent::ClaimInterrupted {
-                lane_id: lane.clone(),
-                task_id: task["id"].as_str().unwrap().into(),
-                claim: claim.into(),
-                detail: reason.into(),
-                received_entry: None,
-            },
-        )?;
+        Uuid::parse_str(claim).map_err(|_| "Invalid lane claim")?;
+        // The wake reservation still belongs to this caller. Defer the team
+        // transition until the scheduler can fence that reservation and all
+        // transcript writers, rather than revoking a concurrently live claim.
+        continuity::atomic(&dir.join(format!("unknown-launch-{claim}")), b"unknown")
+            .map_err(|e| e.to_string())?;
     } else {
         record(
             app,
@@ -3083,6 +4365,109 @@ fn release_board_slot(
     )?;
     Ok(())
 }
+
+/// Confirm an earlier writer's settlement only when its exact team event was committed.
+pub(super) fn saved_mail_settlement_receipt(
+    app: &App,
+    session: &str,
+    saved: &Value,
+    delivery: &Value,
+) -> Result<bool, String> {
+    let registry = app.engine.native_registry();
+    let binding: Binding = serde_json::from_reader(
+        fs::File::open(
+            registry
+                .directory(session)
+                .map_err(|e| e.to_string())?
+                .join("team-binding.json"),
+        )
+        .map_err(|_| "Saved session has no team binding")?,
+    )
+    .map_err(|_| "Invalid saved team binding")?;
+    let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
+    let team = store
+        .team(&binding.project, &binding.team)
+        .map_err(|e| format!("{e:?}"))?;
+    let member = if let Some(lane_id) = binding.lane.as_ref() {
+        team["lanes"].as_array().into_iter().flatten().any(|lane| {
+            lane["id"] == *lane_id
+                && (lane["session"]["id"] == session
+                    || lane["previousSessions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|old| old["id"] == session))
+        })
+    } else {
+        binding.team == session && team["manager"]["id"] == session
+    };
+    if !member {
+        return Err("Saved session is no longer part of this team history".into());
+    }
+    let key = saved["key"].as_str().ok_or("Missing saved delivery key")?;
+    let nonce = saved["nonce"]
+        .as_str()
+        .ok_or("Missing saved delivery nonce")?;
+    let epoch = saved["epoch"]
+        .as_str()
+        .ok_or("Missing saved writer epoch")?;
+    if saved["version"] != 1
+        || saved["session"] != session
+        || Uuid::parse_str(nonce).is_err()
+        || Uuid::parse_str(epoch).is_err()
+        || delivery["type"] != "custom_message"
+        || delivery["customType"] != "tiller.delivery"
+        || delivery["id"] != saved["deliveryEntry"]
+        || delivery["details"]["key"] != key
+        || delivery["details"]["tillerMailNonce"] != nonce
+    {
+        return Err("Saved settlement does not match its delivery".into());
+    }
+    let (receipt_key, event) = match saved["operation"].as_str() {
+        Some("board_settled")
+            if key.starts_with("team-letter-") || key.starts_with("team-decision-") =>
+        {
+            let lane = binding
+                .lane
+                .as_ref()
+                .ok_or("Saved board settlement has no lane")?;
+            let digest = format!("{:x}", Sha256::digest(format!("{lane}/{epoch}/{key}")));
+            (
+                format!("end-board-{digest}"),
+                tiller_teams::RuntimeEvent::MailEnded {
+                    lane_id: lane.clone(),
+                    key: key.into(),
+                    epoch: epoch.into(),
+                },
+            )
+        }
+        Some("team_plan_settled")
+            if binding.lane.is_none() && delivery["details"]["source"] == "service" =>
+        {
+            let generation = if key == "team-plan" {
+                0
+            } else {
+                key.strip_prefix("team-plan-")
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .filter(|n| *n > 0 && key == format!("team-plan-{n}"))
+                    .ok_or("Invalid saved planning generation")?
+            };
+            (
+                format!("planning-failed-{key}"),
+                tiller_teams::RuntimeEvent::PlanningFailed {
+                    generation,
+                    session_id: session.into(),
+                    key: key.into(),
+                },
+            )
+        }
+        _ => return Err("Saved settlement cannot be reconciled this way".into()),
+    };
+    store
+        .runtime_receipt(&binding.project, &binding.team, &receipt_key, event)
+        .map(|receipt| receipt.is_some())
+        .map_err(|e| format!("{e:?}"))
+}
 pub(super) fn board_settled(
     app: &App,
     session: &str,
@@ -3095,7 +4480,12 @@ pub(super) fn board_settled(
     }
     Ok(Value::Null)
 }
-pub(super) fn assignment_gate(app: &App, session: &str, key: &str) -> Result<Value, String> {
+pub(super) fn assignment_gate(
+    app: &App,
+    session: &str,
+    key: &str,
+    epoch: &str,
+) -> Result<Value, String> {
     let (binding, team) = member(app, session)?;
     let Some(lane) = team["lanes"]
         .as_array()
@@ -3105,13 +4495,88 @@ pub(super) fn assignment_gate(app: &App, session: &str, key: &str) -> Result<Val
     else {
         return Err("Missing team lane".into());
     };
-    let valid = team["tasks"].as_array().unwrap().iter().any(|t| {
+    let task = team["tasks"].as_array().unwrap().iter().find(|t| {
         t["id"] == lane["taskId"]
             && t["claim"].as_str() == key.strip_prefix("peer:")
             && t["state"] == "running"
     });
-    if !valid || lane["stopRequested"] == "immediate" {
+    if task.is_none() || lane["stopRequested"] == "immediate" {
         return Ok(json!({"allowed":false,"expired":true}));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let registry = app.engine.native_registry();
+        let owner = registry.owner(session).map_err(|e| e.to_string())?;
+        if !owner.as_ref().is_some_and(|owner| owner["epoch"] == epoch) {
+            return Ok(json!({"allowed":false,"waiting_for_slot":true}));
+        }
+        if let Some(previous_epoch) = task
+            .and_then(|task| task["claimProtocol"].as_str())
+            .and_then(|protocol| protocol.strip_prefix("existing-writer:"))
+        {
+            if previous_epoch != epoch {
+                let current_task = task.ok_or("Missing task")?;
+                let lane_id = binding.lane.as_deref().ok_or("Missing lane")?;
+                let claim = key.strip_prefix("peer:").ok_or("Invalid claim")?;
+                record(
+                    app,
+                    &binding.project,
+                    &binding.team,
+                    &format!("claim-owner-changed-{claim}"),
+                    tiller_teams::RuntimeEvent::ClaimOutcomeUnknown {
+                        lane_id: lane_id.into(),
+                        session_id: session.into(),
+                        task_id: current_task["id"].as_str().ok_or("Missing task ID")?.into(),
+                        claim: claim.into(),
+                        received_entry: None,
+                    },
+                )?;
+                return Ok(json!({"allowed":false,"waiting_for_slot":true}));
+            }
+        }
+        if task.is_some_and(|task| task["claimProtocol"] == "supervised-v1") {
+            let transfer: Option<Value> = registry
+                .directory(session)
+                .ok()
+                .and_then(|dir| fs::File::open(dir.join("claim-reservation.json")).ok())
+                .and_then(|file| serde_json::from_reader(file).ok());
+            if !transfer.as_ref().is_some_and(|transfer| {
+                transfer["version"] == 1
+                    && transfer["session"] == session
+                    && transfer["claim"].as_str() == key.strip_prefix("peer:")
+                    && transfer["attempt"].as_str().is_some_and(|attempt| {
+                        owner
+                            .as_ref()
+                            .is_some_and(|owner| owner["attempt"] == attempt)
+                    })
+            }) {
+                if transfer.is_none()
+                    && owner.as_ref().is_some_and(|owner| {
+                        matches!(
+                            owner["surface"].as_str(),
+                            Some("desktop" | "terminal" | "headless")
+                        ) && owner["attempt"].is_null()
+                    })
+                {
+                    let lane_id = binding.lane.as_deref().ok_or("Missing lane")?;
+                    let claim = key.strip_prefix("peer:").ok_or("Invalid claim")?;
+                    record(
+                        app,
+                        &binding.project,
+                        &binding.team,
+                        &format!("claim-existing-writer-{claim}"),
+                        tiller_teams::RuntimeEvent::ClaimUnsupervisedOwner {
+                            lane_id: lane_id.into(),
+                            session_id: session.into(),
+                            claim: claim.into(),
+                            epoch: epoch.into(),
+                        },
+                    )?;
+                } else {
+                    return Ok(json!({"allowed":false,"waiting_for_slot":true}));
+                }
+            }
+        }
     }
     Ok(json!({"allowed":team["state"]=="active" && lane["state"]=="running"}))
 }
@@ -3224,6 +4689,8 @@ pub(super) async fn native(
             | "team_finish"
             | "team_boundary"
             | "team_request"
+            | "team_cache_warm"
+            | "team_compaction_gate"
             | "team_reply"
             | "team_stream"
             | "team_plan_settled"
@@ -3236,6 +4703,18 @@ pub(super) async fn native(
         }
     }
     match operation {
+        "team_compaction_gate" => {
+            let provider = args["provider"]
+                .as_str()
+                .filter(|provider| !provider.is_empty() && provider.len() <= 200)
+                .ok_or("Pi did not report the compaction provider")?;
+            Ok(
+                json!({"allowed": operations::held(app).is_none() && team_compaction_allowed(&team, binding.lane.as_deref(), provider)}),
+            )
+        }
+        "team_cache_warm" => Ok(
+            json!({"allowed": operations::held(app).is_none() && team_cache_warm_allowed(&team, binding.lane.as_deref())}),
+        ),
         "team_contact" if binding.lane.is_none() => {
             team_links::send(
                 app,
@@ -3531,20 +5010,12 @@ pub(super) async fn native(
         }
         "team_usage" => {
             let history = reg.entries(session).map_err(|e| e.to_string())?;
-            let Some(turn) = history
-                .iter()
-                .find(|v| v["id"] == entry && v["message"]["role"] == "assistant")
-            else {
+            let Some(turn) = history.iter().find(|v| v["id"] == entry) else {
                 return Ok(Value::Null);
             };
-            let usage = &turn["message"]["usage"];
-            if !usage.is_object() {
+            let Some(tokens) = recorded_usage(turn) else {
                 return Ok(Value::Null);
-            }
-            let tokens = ["input", "output", "cacheRead", "cacheWrite"]
-                .into_iter()
-                .map(|k| usage[k].as_u64().unwrap_or(0))
-                .fold(0_u64, u64::saturating_add);
+            };
             let ms = turn["timestamp"]
                 .as_str()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
@@ -3583,6 +5054,7 @@ pub(super) async fn native(
                         entry_id: entry.into(),
                         tokens,
                         estimated: false,
+                        provider: recorded_provider(turn),
                     },
                     ms,
                 )
@@ -3724,10 +5196,32 @@ pub(super) async fn native(
                     json!({"allowed":false,"reason":"Pi's selected model differs from the team session. Reopen the session with its assigned model."}),
                 );
             }
+            if tiller_teams::provider_budget_exhausted(&team, &actual.provider) {
+                if let Some(lane_id) = binding.lane.as_deref()
+                    && let Some(claim) = active_delivery
+                        .and_then(|d| d["details"]["key"].as_str())
+                        .and_then(|key| key.strip_prefix("peer:"))
+                {
+                    record(
+                        app,
+                        &binding.project,
+                        &binding.team,
+                        &format!("gpt-budget-interrupted-{claim}"),
+                        tiller_teams::RuntimeEvent::GptBudgetInterrupted {
+                            lane_id: lane_id.into(),
+                            session_id: session.into(),
+                            claim: claim.into(),
+                        },
+                    )?;
+                }
+                return Ok(
+                    json!({"allowed":false,"reason":"The team’s ChatGPT daily limit was reached. Raise it in Team settings or wait for the next budget day."}),
+                );
+            }
             if let Some(reason) = operations::held(app) {
                 return Ok(json!({"allowed":false,"reason":reason}));
             }
-            let full = team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64();
+            let full = tiller_teams::budget_exhausted(&team["budget"]);
             let Some(id) = binding.lane.as_deref() else {
                 let allowed =
                     !full && !matches!(team["state"].as_str(), Some("paused" | "stopped"));
@@ -3741,7 +5235,7 @@ pub(super) async fn native(
                 .iter()
                 .find(|l| l["id"] == id)
                 .ok_or("Lane removed")?;
-            if full || lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64() {
+            if full || tiller_teams::budget_exhausted(&lane["budget"]) {
                 return Ok(json!({"allowed":false,"reason":"The daily token budget was reached"}));
             }
             let key = active_delivery.and_then(|d| d["details"]["key"].as_str());
@@ -3821,9 +5315,31 @@ pub(super) async fn native(
             {
                 return Ok(json!({"continue":false}));
             }
-            let limit_reached = lane["budget"]["used"].as_u64() >= lane["budget"]["limit"].as_u64()
-                || team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64();
+            let limit_reached = tiller_teams::budget_exhausted(&lane["budget"])
+                || tiller_teams::budget_exhausted(&team["budget"])
+                || tiller_teams::provider_budget_exhausted(
+                    &team,
+                    tiller_teams::lane_provider(lane).unwrap_or(""),
+                );
             let handover = task["handoverRequested"] == true || lane["stopRequested"] == "handover";
+            if tiller_teams::provider_budget_exhausted(
+                &team,
+                tiller_teams::lane_provider(lane).unwrap_or(""),
+            ) && let (Some(lane_id), Some(claim)) =
+                (binding.lane.as_deref(), task["claim"].as_str())
+            {
+                record(
+                    app,
+                    &binding.project,
+                    &binding.team,
+                    &format!("gpt-budget-interrupted-{claim}"),
+                    tiller_teams::RuntimeEvent::GptBudgetInterrupted {
+                        lane_id: lane_id.into(),
+                        session_id: session.into(),
+                        claim: claim.into(),
+                    },
+                )?;
+            }
             Ok(
                 json!({"continue":!limit_reached && team["state"]=="active" && lane["state"]=="running" && !handover,
                 "handover":handover && !limit_reached && task["report"]["outcome"]!="handover","key":key,"taskId":task["id"]}),
@@ -4064,11 +5580,77 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         let receipt = mail.with_extension("received");
         let writer = reg.owner(session).map_err(|e| e.to_string())?;
         let received = receipt.try_exists().map_err(|e| e.to_string())?;
+        let admitted = claim_has_admission(&dir, &key).unwrap_or(true);
+        let launch_unknown = dir
+            .join(format!("claim-attempt-{claim}.json"))
+            .try_exists()
+            .unwrap_or(true)
+            || dir
+                .join(format!("unknown-launch-{claim}"))
+                .try_exists()
+                .unwrap_or(true);
         let stopping = l["stopRequested"].is_string();
-        if writer.is_none()
-            && !app.native_wakes.lock().await.contains(session)
-            && (received || stopping || l["state"] == "pausing")
+        if (writer.is_none()
+            || writer
+                .as_ref()
+                .is_some_and(|owner| owner["surface"] == "cleanup"))
+            && !super::native_wake_active(app, session)
+            && (received || admitted || launch_unknown || stopping || l["state"] == "pausing")
         {
+            let _decision = app.decision_update.lock().await;
+            let Some(_guards) = claim_recovery_guards(app, &reg, session) else {
+                continue;
+            };
+            if has_pending_settlement(&dir, &key).unwrap_or(true)
+                && matching_claim_settlement(app, session, true).as_deref() == Some(key.as_str())
+            {
+                continue;
+            }
+            let current = Store::open(&app.runtime.join("teams"))
+                .and_then(|store| store.team(&p.id, team_id))
+                .map_err(|e| format!("{e:?}"))?;
+            let current_lane =
+                current["lanes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|current_lane| {
+                        current_lane["id"] == lane
+                            && current_lane["session"]["id"] == session
+                            && current_lane["taskId"] == task["id"]
+                    });
+            let still_owned = current_lane.is_some()
+                && current["tasks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|current_task| {
+                        current_task["id"] == task["id"]
+                            && current_task["claim"] == claim
+                            && current_task["state"] == "running"
+                    });
+            if !still_owned {
+                continue;
+            }
+            let received = receipt.try_exists().map_err(|e| e.to_string())?;
+            let admitted = claim_has_admission(&dir, &key).unwrap_or(true);
+            let launch_unknown = dir
+                .join(format!("claim-attempt-{claim}.json"))
+                .try_exists()
+                .unwrap_or(true)
+                || dir
+                    .join(format!("unknown-launch-{claim}"))
+                    .try_exists()
+                    .unwrap_or(true);
+            let current_lane = current_lane.expect("validated lane");
+            if !received
+                && !admitted
+                && !launch_unknown
+                && !current_lane["stopRequested"].is_string()
+                && current_lane["state"] != "pausing"
+            {
+                continue;
+            }
             let entry = if received {
                 fs::read(&receipt)
                     .ok()
@@ -4077,21 +5659,16 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
             } else {
                 None
             };
-            let detail = if received {
-                "Writer exited before a verified settlement. Inspect the Pi session before retrying."
-            } else {
-                "Assignment stopped before Pi received it."
-            };
             record(
                 app,
                 &p.id,
                 team_id,
                 &format!("interruption-{claim}"),
-                tiller_teams::RuntimeEvent::ClaimInterrupted {
+                tiller_teams::RuntimeEvent::ClaimOutcomeUnknown {
                     lane_id: lane.into(),
+                    session_id: session.into(),
                     task_id: task["id"].as_str().unwrap().into(),
                     claim: claim.into(),
-                    detail: detail.into(),
                     received_entry: entry,
                 },
             )?;
@@ -4671,6 +6248,25 @@ mod outbound_policy_tests {
     use super::*;
 
     #[test]
+    fn unclassified_mcp_calls_obey_each_applicable_team_rule() {
+        let original = json!({"live":"ask","cmd":"manager","pr":"manager","merge":"ask","msg":"ask","product":"ask","ticket":"ask"});
+        assert!(team_mcp_permitted(&original));
+        for rule in ["cmd", "pr", "merge", "msg", "product", "ticket", "live"] {
+            let mut rules = original.clone();
+            rules[rule] = json!("never");
+            assert!(!team_mcp_permitted(&rules), "{rule} must not be bypassed");
+            rules.as_object_mut().unwrap().remove(rule);
+            assert!(
+                !team_mcp_permitted(&rules),
+                "missing {rule} must fail closed"
+            );
+        }
+        let mut rules = original;
+        rules["live"] = json!("manager");
+        assert!(!team_mcp_permitted(&rules));
+    }
+
+    #[test]
     fn every_connector_write_requires_both_live_approval_and_its_action_rule() {
         for (action, rule) in [
             ("slack_post", "msg"),
@@ -4785,6 +6381,74 @@ mod manager_pulse_tests {
 #[cfg(test)]
 mod manager_defect_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepared_claim_recovers_only_after_exclusive_non_start_proof() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let project = "project";
+        let team_id = Uuid::new_v4().to_string();
+        let session = Uuid::new_v4().to_string();
+        let claim = Uuid::new_v4().to_string();
+        let attempt = Uuid::new_v4().to_string();
+        let store_dir = app.runtime.join("teams");
+        Store::open(&store_dir).unwrap();
+        let team = json!({"id":team_id,"projectId":project,"state":"active","revision":1,
+            "lanes":[{"id":"lane","taskId":"task","state":"running","session":{"id":session}}],
+            "tasks":[{"id":"task","laneId":"lane","state":"running","claim":claim,"claimProtocol":"supervised-v1"}]});
+        rusqlite::Connection::open(store_dir.join("teams-v1.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                rusqlite::params![project, team_id, team.to_string()],
+            )
+            .unwrap();
+        let registry = app.engine.native_registry();
+        registry.ensure_session(&session, runtime.path()).unwrap();
+        let dir = registry.directory(&session).unwrap();
+        fs::write(
+            dir.join("team-binding.json"),
+            json!({"project":project,"team":team_id,"lane":"lane"}).to_string(),
+        )
+        .unwrap();
+        let transfer = json!({"version":1,"session":session,"claim":claim,"attempt":attempt,"envelopeSha256":"hash"});
+        fs::write(dir.join("claim-reservation.json"), transfer.to_string()).unwrap();
+        fs::write(
+            dir.join(format!("claim-attempt-{claim}.json")),
+            transfer.to_string(),
+        )
+        .unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("admission.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(!recover_unstarted_claim(app, &session, &claim).unwrap());
+        drop(lock);
+        fs::write(
+            dir.join(format!("claim-started-{attempt}.json")),
+            b"started",
+        )
+        .unwrap();
+        assert!(!recover_unstarted_claim(app, &session, &claim).unwrap());
+        fs::remove_file(dir.join(format!("claim-started-{attempt}.json"))).unwrap();
+        assert!(recover_unstarted_claim(app, &session, &claim).unwrap());
+        assert!(
+            dir.join(format!("claim-not-started-{attempt}.json"))
+                .is_file()
+        );
+        assert!(
+            dir.join(format!("claim-attempt-{claim}-{attempt}.json"))
+                .is_file()
+        );
+        assert!(!dir.join("claim-reservation.json").exists());
+        assert!(!recover_unstarted_claim(app, &session, &claim).unwrap());
+    }
 
     #[tokio::test]
     async fn lane_can_report_with_a_long_provider_tool_call_id() {

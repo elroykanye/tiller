@@ -463,6 +463,7 @@ mod tests {
             Json(RunAction {
                 action: "resume".into(),
                 model: None,
+                guarded_solo_stop: false,
             }),
         )
         .await
@@ -516,6 +517,7 @@ mod tests {
             Json(RunAction {
                 action: "cancel".into(),
                 model: None,
+                guarded_solo_stop: false,
             }),
         )
         .await

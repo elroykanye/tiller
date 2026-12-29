@@ -30,10 +30,20 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev bubblewrap poppler-utils xvfb xauth dbus-x11 gnome-keyring
       - name: Install frontend dependencies
         run: npm ci --prefix web
+      - name: Build the desktop and expose its exact Pi archive to tests
+        run: |
+          cargo build --locked -p tiller-desktop
+          target/debug/tiller --print-pi-archive > "$RUNNER_TEMP/tiller-pi-archive.tar.gz"
+          mkdir -p "$RUNNER_TEMP/tiller-pi-archive"
+          tar -xzf "$RUNNER_TEMP/tiller-pi-archive.tar.gz" -C "$RUNNER_TEMP/tiller-pi-archive"
+          test ! -e crates/desktop/pi/node_modules
+          ln -s "$RUNNER_TEMP/tiller-pi-archive/node_modules" crates/desktop/pi/node_modules
       - name: Check formatting and types
         run: |
           cargo fmt --all --check
           npm run check --prefix web
+      - name: Verify draft send and recovery
+        run: npm test --prefix web -- app/ui/wizard.test.tsx app/ui/board.test.tsx app/ui/chat-drafts-hydration.test.tsx app/ui/chat-pending-draft.test.tsx app/ui/chat.test.tsx app/ui/chat-working.test.tsx app/ui/frame-chat.test.tsx app/ui/frame-sessions.test.tsx app/ui/home.test.tsx
       # Pi's tool sandbox gives each command its own network namespace. Ubuntu 24.04 runners refuse that to
       # unprivileged users, so every shell call in the team tests failed with "Failed RTM_NEWADDR".
       - name: Let the tool sandbox create namespaces
@@ -52,6 +62,7 @@ jobs:
         run: |
           cargo test --locked --workspace
           node --test tests/*.test.mjs
+          TILLER_PROOF_BUNDLED=1 node --test tests/claude-stream.test.mjs
       - name: Exercise browser OAuth with a real Linux keyring
         run: scripts/check-integration-keyring
       - name: Verify the connector sandbox on the hosted runner

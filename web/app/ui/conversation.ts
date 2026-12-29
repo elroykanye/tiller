@@ -36,6 +36,14 @@ export type Policy = { mode: PermissionMode; lane: string; laneId: string; teamI
 
 export interface Conversation {
   running: boolean;
+  unknownRecovery?: { chatId: string; dispatchId: string } | null;
+  initialRetryEligible?: boolean;
+  initialRetryIdentity?: string | null;
+  replyRetryEligible?: boolean;
+  replyRetryIdentity?: string | null;
+  replyRetryNotStarted?: boolean;
+  mailRecovery?: { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; unknownDeliveries?: { key: string; source: string | null; nonce?: string | null; canDecide?: boolean }[] } | null;
+  initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
   /** Null or absent when no lane reports one (sample data, a solo run): never assumed. */
   policy?: Policy | null;
   /** Share of the context window in use, or null when the run reported no usage: never estimated. */
@@ -149,7 +157,7 @@ export function conversationFromRun(chat: Chat, runs: Run[]): Conversation {
   const usage = latest?.context_usage?.at(-1);
   const contextPercent = usage && usage.context_window && usage.context_tokens != null
     ? Math.round((usage.context_tokens / usage.context_window) * 100) : null;
-  return { running: chat.busy || (!!latest && ACTIVE.includes(latest.status)), contextPercent, entries, model: latest?.model ?? null };
+  return { running: chat.busy || (!!latest && ACTIVE.includes(latest.status)), unknownRecovery: !chat.busy && chat.pending_attempt?.local_cleanup_verified ? { chatId: chat.id, dispatchId: chat.pending_attempt.dispatch_id } : null, contextPercent, entries, model: latest?.model ?? null };
 }
 
 // The figure on a tool row's right (prototype .tool .rt), only from what Pi's result reported: the lines a Read returned
@@ -257,5 +265,5 @@ export function conversationFromNative(native: NativeConversation, pendingEdits:
   const percent = native.context?.percent;
   // The live context names the model running now; otherwise the newest assistant entry, which follows a handoff.
   const model = native.context?.model ?? [...(native.entries ?? [])].reverse().find((n) => n.role === 'assistant' && n.model)?.model ?? null;
-  return { running: native.state === 'working' || native.state === 'starting', contextPercent: percent == null ? null : Math.round(percent), entries, model };
+  return { running: native.state === 'working' || native.state === 'starting', contextPercent: percent == null ? null : Math.round(percent), entries, model, mailRecovery: native.mailRecovery };
 }

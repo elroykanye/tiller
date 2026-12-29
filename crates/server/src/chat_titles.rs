@@ -21,6 +21,23 @@ pub(super) fn shown_view(view: &mut Value) {
             }
         }
     }
+    for run in view["runs"].as_array_mut().into_iter().flatten() {
+        if let Some(terminal) = run.get_mut("initial_terminal")
+            && let Some(goal) = terminal["original_goal"].as_str()
+        {
+            terminal["original_goal"] = json!(shown(goal));
+        }
+        for receipt in run
+            .get_mut("stop_receipts")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(goal) = receipt["original_goal"].as_str() {
+                receipt["original_goal"] = json!(shown(goal));
+            }
+        }
+    }
 }
 
 fn start(text: &str) -> String {
@@ -411,6 +428,36 @@ mod tests {
             "goal: source.goal.clone()",
             "copied into the retried run, stored",
         ),
+        (
+            "lib.rs",
+            "receipt.original_goal == run.goal",
+            "compares the saved retry identity, never sent",
+        ),
+        (
+            "lib.rs",
+            "receipt.original_goal.as_deref() == Some(run.goal.as_str())",
+            "compares the saved Stop receipt, never sent",
+        ),
+        (
+            "lib.rs",
+            "text: run.goal.clone()",
+            "retries the same user's original instruction in its own chat",
+        ),
+        (
+            "lib.rs",
+            "run.goal == input.text",
+            "checks the retry against its saved instruction, never sent",
+        ),
+        (
+            "lib.rs",
+            "original_goal: run.goal.clone()",
+            "stores the instruction with the exact run receipt",
+        ),
+        (
+            "lib.rs",
+            ".then(|| run.goal.clone())",
+            "stores the instruction with the exact Stop receipt",
+        ),
         // The run's own model gets the task in the user's own words, as it gets the chat message they came from.
         ("lib.rs", "run.goal, context", "the run's own prompt"),
         (
@@ -527,9 +574,28 @@ mod tests {
             ..Run::default()
         });
         let mut view = serde_json::to_value(&data).unwrap();
+        view["runs"][0]["initial_terminal"] = json!({"original_goal":format!("Use {key} now")});
+        view["runs"][0]["stop_receipts"] = json!([{"original_goal":format!("Use {key} now")}]);
+        let stored = view.clone();
         shown_view(&mut view);
         assert_eq!(view["chats"][0]["title"], "Deploy with [hidden] today");
         assert_eq!(view["runs"][0]["goal"], "Use [hidden] now");
+        assert_eq!(
+            view["runs"][0]["initial_terminal"]["original_goal"],
+            "Use [hidden] now"
+        );
+        assert_eq!(
+            view["runs"][0]["stop_receipts"][0]["original_goal"],
+            "Use [hidden] now"
+        );
+        assert_eq!(
+            stored["runs"][0]["initial_terminal"]["original_goal"],
+            format!("Use {key} now")
+        );
+        assert_eq!(
+            stored["runs"][0]["stop_receipts"][0]["original_goal"],
+            format!("Use {key} now")
+        );
         assert!(!view.to_string().contains("0123456789abcdef"));
     }
 

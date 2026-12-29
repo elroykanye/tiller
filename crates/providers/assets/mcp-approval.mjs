@@ -18,7 +18,7 @@ export function approver(directory, revocable) {
       if (Buffer.byteLength(payload) > 16384) return {reason:"Connector arguments exceed the 16 KiB approval limit."};
       await writeFile(request + ".tmp", connector ? JSON.stringify({ nonce, tool, input, connector }) : payload, { mode: 0o600 });
       await rename(request + ".tmp", request);
-      const deadline = Date.now() + 75000;
+      const deadline = Date.now() + 600000;
       while (Date.now() < deadline) {
         if (revoked()) return stopped;
         try {
@@ -33,7 +33,7 @@ export function approver(directory, revocable) {
         }
         await delay(250);
       }
-      return {reason:"Connector approval expired after 75 seconds."};
+      return {reason:"Connector approval expired after 10 minutes. Ask to run it again to receive a new request."};
     } catch {
       return {reason:"Tiller could not create the connector approval request."};
     } finally {

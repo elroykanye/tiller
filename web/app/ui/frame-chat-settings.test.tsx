@@ -45,8 +45,35 @@ describe('an open chat of its own', () => {
     await openExplain(user);
     expect(modelButton()).toHaveAccessibleName(/gpt-5-codex/);
     pickModel('sonnet', 'Claude');
-    expect(onChatModel).toHaveBeenCalledWith('explain', { provider: 'claude-code-cli', id: 'sonnet' });
+    await waitFor(() => expect(onChatModel).toHaveBeenCalledWith('explain', { provider: 'claude-code-cli', id: 'sonnet' }));
     expect(await screen.findByText('The new model answers from the next message.')).toBeInTheDocument();
+  });
+
+  it('keeps model progress and completion with the chat that requested the change', async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    const onChatModel = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={team}
+      routes={{ chatPick: () => ({ provider: 'openai-codex', id: 'gpt-5-codex' }), onChatModel }} />);
+    await openExplain(user);
+    pickModel('sonnet', 'Claude');
+    expect(await screen.findByText('Changing model…')).toBeInTheDocument();
+    expect(modelButton()).toBeDisabled();
+    await user.click(within(screen.getByRole('navigation', { name: 'Tasks' })).getByRole('button', { name: /Fix session restore/ }));
+    finish();
+    await waitFor(() => expect(onChatModel).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('The new model answers from the next message.')).not.toBeInTheDocument();
+    await openExplain(user);
+    expect(await screen.findByText('The new model answers from the next message.')).toBeInTheDocument();
+  });
+
+  it('shows a model change failure on the affected chat', async () => {
+    const user = userEvent.setup();
+    render(<CalmFrame workspace={sampleWorkspace} conversations={conversations} team={team}
+      routes={{ chatPick: () => ({ provider: 'openai-codex', id: 'gpt-5-codex' }), onChatModel: vi.fn().mockRejectedValue(new Error('Provider unavailable')) }} />);
+    await openExplain(user);
+    pickModel('sonnet', 'Claude');
+    expect(await screen.findByText('Could not change model: Provider unavailable')).toBeInTheDocument();
   });
 
   it('drops the model notice once that next message is sent', async () => {

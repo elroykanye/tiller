@@ -3,8 +3,7 @@
 // - Gaming mode throttles heavy local work (builds and tests) so the PC stays smooth. The throttle comes after 0.1.0, so
 //   the page says so in a row, with no switch: a switch that can never switch read as broken (sweep c5363ff S8).
 // - Updates sits under Diagnostics (which names the running versions) and shows the check disabled: the update check comes after 0.1.0.
-import { Button } from '@mantine/core';
-import { Actions, Field, Sub } from './settings-parts';
+import { Field, Sub } from './settings-parts';
 
 export function GamingMode() {
   return (
@@ -21,8 +20,7 @@ export function Updates() {
   return (
     <section aria-labelledby="c-updates-h">
       <Sub id="c-updates-h">Updates</Sub>
-      <p id="c-updates-why" className="c-meta">Tiller will tell you when a new version exists, and you click to install it. The update check comes in a later version.</p>
-      <Actions><Button variant="default" type="button" disabled aria-describedby="c-updates-why">Check for updates</Button></Actions>
+      <p className="c-meta">This version does not check for updates. Install an update using your usual package method.</p>
     </section>
   );
 }

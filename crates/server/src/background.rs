@@ -265,6 +265,7 @@ async fn wake(app: &Arc<App>, e: &CompletionEvent) -> bool {
         resume_live_input: false,
         delivery: None,
         context_version: None,
+        recovery_run_id: None,
     };
     let delivered = deliver_message(app.clone(), e.chat_id.clone(), input, true)
         .await

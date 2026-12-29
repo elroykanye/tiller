@@ -75,6 +75,18 @@ describe('workspaceFromSnapshot', () => {
     expect(workspaceFromSnapshot(snap(t), { project: 'p', sample: true }).spendToday).toBe('~439k of 2M team budget');
   });
 
+  it('does not present a finite combined budget when a team has no local limit', () => {
+    const limited = team();
+    const unlimited = structuredClone(limited);
+    unlimited.id = 'unlimited';
+    unlimited.budget.limit = 0;
+    const snapshot = snap(limited);
+    snapshot.teams.push(unlimited);
+    const ws = workspaceFromSnapshot(snapshot, { project: 'p', sample: true });
+    expect(ws.budget?.limit).toBe(0);
+    expect(ws.spendToday).toMatch(/at least one team has no overall cap/);
+  });
+
   it('carries the measured budget numbers for the title-bar meter, and none without a team', () => {
     const t = team();
     t.budget = { day: '2026-12-06', used: 439_000, limit: 2_000_000, estimated: false };
@@ -298,6 +310,36 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     // The chat's id is how an approval says who asks.
     expect(tasks.map((t) => t.chatId)).toEqual(['chat-a', 'chat-b']);
     expect(tasks.map((t) => [t.state, t.note])).toEqual([['running', 'Solo · working'], ['done', 'Solo · Completed']]);
+  });
+
+  it('shows a recovered follow-up while retaining the original blocked run outcome', () => {
+    const snap = snapshot(solo('a', { status: 'Blocked' }));
+    const result = { ...read('a', 'recovered', 'a.txt'), status: 'Blocked', chatBusy: false, recoveryEntry: 'u2',
+      nativeEvents: [
+        { entry: 'u1', role: 'user' }, { role: 'assistant', stopReason: 'error' },
+        { entry: 'u2', role: 'user' }, { role: 'assistant', stopReason: 'stop' },
+      ] };
+    const { tasks } = workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: result });
+    expect(tasks[0]).toMatchObject({ state: 'idle', note: 'Solo · reply completed · original run blocked' });
+    const failed = { ...result, nativeEvents: [...result.nativeEvents.slice(0, 3), { role: 'assistant', stopReason: 'error' }] };
+    expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: failed }).tasks[0].state).toBe('blocked');
+    const steering = { ...result, recoveryEntry: null };
+    expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: steering }).tasks[0].state).toBe('blocked');
+  });
+
+  it('uses the receipt for the specific run when two runs share a chat', () => {
+    const snap = snapshot(solo('a', { chatId: 'shared', status: 'Blocked' }), solo('b', { chatId: 'shared', status: 'Blocked' }));
+    const a = { ...read('a', 'recovered', 'a.txt'), chatId: 'shared', status: 'Blocked', chatBusy: false, recoveryCompleted: true };
+    const b = { ...read('b', 'failed', 'b.txt'), chatId: 'shared', status: 'Blocked', chatBusy: false, recoveryCompleted: false };
+    const tasks = workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a, b }).tasks;
+    expect(tasks[0]).toMatchObject({ state: 'idle', note: 'Solo · reply completed · original run blocked' });
+    expect(tasks[1]).toMatchObject({ state: 'blocked', note: 'Solo · Blocked' });
+    const active = workspaceFromSnapshot(snap, { project: 'p', sample: false }, {
+      a: { ...a, chatBusy: true, activeRecoveryRunId: 'a' },
+      b: { ...b, chatBusy: true, activeRecoveryRunId: 'a' },
+    }).tasks;
+    expect(active[0].state).toBe('running');
+    expect(active[1].state).toBe('blocked');
   });
 
   it('shows each solo run only its own messages', () => {

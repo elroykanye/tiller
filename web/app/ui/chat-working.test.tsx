@@ -11,6 +11,31 @@ const you: ChatEntry = { kind: 'you', id: 'm0', text: 'Check the readme links.' 
 const conv = (entries: ChatEntry[], running: boolean): Conversation => ({ running, model: 'GPT-5.5', contextPercent: null, entries });
 const working = () => screen.queryByRole('status', { name: 'Agent working' });
 
+it('keeps the draft and confirms the exact unknown attempt without replay', async () => {
+  const recover = vi.fn(async () => {});
+  const conversation = { ...conv([], false), unknownRecovery: { chatId: 'chat-a', dispatchId: 'attempt-a' } };
+  render(<ChatView conversation={conversation} onContinueUnknown={recover} onAnswer={() => {}} />);
+  const input = screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(input, { target: { value: 'keep this draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue without replay' }));
+  expect(recover).not.toHaveBeenCalled();
+  expect(screen.getByRole('dialog', { name: 'Continue without replay' })).toHaveTextContent('will not be sent again');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Continue$/ })); });
+  expect(recover).toHaveBeenCalledWith({ chatId: 'chat-a', dispatchId: 'attempt-a' });
+  expect(input).toHaveValue('keep this draft');
+});
+
+it('dismisses a recovery confirmation when the attempt changes', () => {
+  const recover = vi.fn();
+  const conversation = { ...conv([], false), unknownRecovery: { chatId: 'chat-a', dispatchId: 'attempt-a' } };
+  const view = render(<ChatView conversation={conversation} onContinueUnknown={recover} onAnswer={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Continue without replay' }));
+  expect(screen.getByRole('dialog', { name: 'Continue without replay' })).toBeInTheDocument();
+  view.rerender(<ChatView conversation={{ ...conversation, unknownRecovery: { chatId: 'chat-a', dispatchId: 'attempt-b' } }} onContinueUnknown={recover} onAnswer={() => {}} />);
+  expect(screen.queryByRole('dialog', { name: 'Continue without replay' })).not.toBeInTheDocument();
+  expect(recover).not.toHaveBeenCalled();
+});
+
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -22,6 +47,25 @@ async function sendFirst(onSend = vi.fn(async () => {}), props: Partial<Paramete
 }
 
 describe('the agent row while a reply is awaited', () => {
+  it('distinguishes active mail from an uncertain saved delivery', () => {
+    const openHistory = vi.fn();
+    const openSeparateChat = vi.fn();
+    const view = render(<ChatView conversation={{ ...conv([], false), mailRecovery: {
+      pendingAdmissions: 1, activeAdmissions: 1, unknownAdmissions: 0, pendingSettlements: 0,
+    } }} onAnswer={() => {}} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    view.rerender(<ChatView conversation={{ ...conv([], false), mailRecovery: {
+      pendingAdmissions: 1, activeAdmissions: 0, unknownAdmissions: 1, pendingSettlements: 0,
+      unknownDeliveries: [{ key: 'team-letter-1', source: 'human' }],
+    } }} onAnswer={() => {}} onOpenHistory={openHistory} onOpenSeparateChat={openSeparateChat} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('has not yet confirmed');
+    expect(screen.getByRole('alert')).toHaveTextContent('Tiller has not resent it');
+    expect(screen.getByText(/Source: human/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open session history' }));
+    expect(openHistory).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Open new chat composer' }));
+    expect(openSeparateChat).toHaveBeenCalledTimes(1);
+  });
   it('shows sending immediately while the engine is still accepting the message', async () => {
     let reject!: (error: Error) => void;
     const onSend = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));

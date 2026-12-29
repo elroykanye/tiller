@@ -1,3 +1,4 @@
+pub mod attempt_supervisor;
 mod harness_settings;
 pub mod live_steps;
 pub use harness_settings::{HarnessSettings, RoutingMode};
@@ -5,7 +6,7 @@ pub use harness_settings::{HarnessSettings, RoutingMode};
 mod pi_runtime_controls;
 pub use pi_runtime_controls::{
     LivePiInput, PackageAction, PiCacheActivity, PiInventory, PiPendingInput, PiRetryStatus, PiRpc,
-    ProjectTrust, RuntimeOptions,
+    PiStopError, PiStopFailure, ProjectTrust, RuntimeOptions,
 };
 
 mod pi_settings;
@@ -19,7 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
     env, fs,
     io::{BufRead, Read},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -32,6 +33,9 @@ use tokio::{
 /// How long a model catalog read from Pi is reused before it is read again.
 const MODEL_CATALOG_FRESH: Duration = Duration::from_secs(60);
 
+#[cfg(all(feature = "test-supervisor", not(debug_assertions)))]
+compile_error!("The test supervisor feature requires debug assertions");
+
 pub struct Engine {
     sessions: PathBuf,
     assets: PathBuf,
@@ -42,7 +46,7 @@ pub struct Engine {
     runtime_options: std::sync::Mutex<RuntimeOptions>,
     pi_inventories: std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, PiInventory>>>,
     pi_cache_updates: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
-    pi_workers: std::sync::Mutex<pi_worker::WorkerPool>,
+    pi_workers: std::sync::Arc<std::sync::Mutex<pi_worker::WorkerPool>>,
     pi_project_trust: std::sync::Mutex<HashMap<PathBuf, ProjectTrust>>,
     live_pi: std::sync::Mutex<HashMap<String, pi_runtime_controls::LivePiSlot>>,
     pi_package_jobs: tokio::sync::Mutex<()>,
@@ -55,6 +59,8 @@ pub struct Engine {
     provider_keys: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     /// Opens the pipe those keys travel through; tests replace it to make delivery fail.
     key_pipe: fn() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)>,
+    #[cfg(feature = "test-supervisor")]
+    test_supervisor: std::sync::Mutex<Option<PathBuf>>,
     settings: std::sync::Mutex<PiSettings>,
     harness: std::sync::Mutex<HarnessSettings>,
 }
@@ -164,6 +170,35 @@ pub struct McpSession<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TurnError {
+    NotStarted {
+        message: String,
+    },
+    CleanupUnknown {
+        metered_tokens: Option<u64>,
+    },
+    /// Local descendants exited, but the provider's terminal outcome is unknown.
+    CleanedUnknown {
+        message: String,
+        metered_tokens: Option<u64>,
+    },
+    TerminalFailure {
+        message: String,
+        operation_id: String,
+        entry_id: String,
+        metered_tokens: Option<u64>,
+        local_cleanup_verified: Option<bool>,
+    },
+    StopUnknown {
+        metered_tokens: Option<u64>,
+    },
+    Aborted {
+        metered_tokens: Option<u64>,
+        partial: String,
+        operation_id: String,
+        entry_id: String,
+        provider_group_exited: bool,
+        local_cleanup_verified: Option<bool>,
+    },
     Limit {
         connector_started: bool,
         metered_tokens: Option<u64>,
@@ -177,6 +212,12 @@ pub enum TurnError {
 impl std::fmt::Display for TurnError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NotStarted { message } => out.write_str(message),
+            Self::CleanupUnknown { .. } => out.write_str("Pi finished but local cleanup is not confirmed. Check the saved session before continuing."),
+            Self::CleanedUnknown { message, .. } => out.write_str(message),
+            Self::TerminalFailure { message, .. } => out.write_str(message),
+            Self::StopUnknown { .. } => out.write_str("Pi did not establish the Stop outcome. Inspect the saved session before continuing."),
+            Self::Aborted { .. } => out.write_str("Pi reported that the reply was aborted."),
             Self::Limit { .. } => {
                 out.write_str("The subscription provider reported a usage limit.")
             }
@@ -205,9 +246,14 @@ impl From<String> for TurnError {
 impl TurnError {
     pub fn metered_tokens(&self) -> Option<u64> {
         match self {
-            Self::Limit { metered_tokens, .. } | Self::Other { metered_tokens, .. } => {
-                *metered_tokens
-            }
+            Self::NotStarted { .. } => None,
+            Self::CleanupUnknown { metered_tokens } => *metered_tokens,
+            Self::CleanedUnknown { metered_tokens, .. } => *metered_tokens,
+            Self::TerminalFailure { metered_tokens, .. } => *metered_tokens,
+            Self::StopUnknown { metered_tokens } => *metered_tokens,
+            Self::Aborted { metered_tokens, .. }
+            | Self::Limit { metered_tokens, .. }
+            | Self::Other { metered_tokens, .. } => *metered_tokens,
         }
     }
 }
@@ -221,10 +267,17 @@ pub struct ImageAttachment {
 
 pub struct Response {
     pub text: String,
+    /// Present only for a provider-owned, persisted and settled Pi operation.
+    pub terminal: Option<ProviderTerminal>,
     pub events: Vec<String>,
     pub context: Option<ContextUsage>,
     pub metered_tokens: Option<u64>,
     pub assembly: Vec<PiRequest>,
+}
+
+pub struct ProviderTerminal {
+    pub operation_id: String,
+    pub entry_id: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -600,6 +653,36 @@ const SESSION_PROJECT_TOOLS: &[&str] = &[
 ];
 
 impl Engine {
+    /// Explicit per-engine test hook; feature-gated and requiring debug assertions.
+    #[cfg(feature = "test-supervisor")]
+    pub fn set_test_supervisor(&self, path: &Path) -> std::io::Result<()> {
+        let path = fs::canonicalize(path)?;
+        if path.file_name().and_then(|name| name.to_str()) != Some("tiller") || !path.is_file() {
+            return Err(std::io::Error::other("Invalid test supervisor executable"));
+        }
+        *self
+            .test_supervisor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(path);
+        Ok(())
+    }
+
+    /// The real desktop executable, or an explicitly supplied test executable.
+    pub fn supervisor_executable(&self) -> Option<PathBuf> {
+        #[cfg(feature = "test-supervisor")]
+        if let Some(path) = self
+            .test_supervisor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+        {
+            return Some(path);
+        }
+        std::env::current_exe()
+            .ok()
+            .filter(|path| path.file_name().is_some_and(|name| name == "tiller"))
+    }
+
     /// Prepare bundled helpers in a caller-owned private state directory.
     pub fn new(state: PathBuf, claude: PathBuf, claude_bridge: PathBuf) -> std::io::Result<Self> {
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -618,6 +701,10 @@ impl Engine {
                 include_str!("../assets/native-owner.mjs"),
             ),
             ("native-mail.mjs", include_str!("../assets/native-mail.mjs")),
+            (
+                "pi-compaction-usage.mjs",
+                include_str!("../assets/pi-compaction-usage.mjs"),
+            ),
             (
                 "native-shell.mjs",
                 include_str!("../assets/native-shell.mjs"),
@@ -712,7 +799,7 @@ impl Engine {
                 pi_runtime_controls::restore_inventories(&assets),
             )),
             pi_cache_updates: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
-            pi_workers: std::sync::Mutex::default(),
+            pi_workers: std::sync::Arc::default(),
             live_pi: std::sync::Mutex::default(),
             pi_package_jobs: tokio::sync::Mutex::default(),
             model_cache: std::sync::Mutex::default(),
@@ -720,6 +807,8 @@ impl Engine {
             model_generation: std::sync::atomic::AtomicU64::new(0),
             provider_keys: Default::default(),
             key_pipe: std::io::pipe,
+            #[cfg(feature = "test-supervisor")]
+            test_supervisor: std::sync::Mutex::new(None),
             pi_project_trust: std::sync::Mutex::new(
                 match fs::read(assets.join("tiller-pi-project-trust.json")) {
                     Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -1313,7 +1402,7 @@ impl Engine {
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
     ) -> Result<Command, String> {
-        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, None)
+        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, None, None)
     }
 
     pub async fn terminal_session_resolved(
@@ -1349,7 +1438,64 @@ impl Engine {
                 profile.or(general),
             )
             .await?;
-        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, Some(&model))
+        self.terminal_session_with_model(
+            cwd,
+            id,
+            provider,
+            allow_edits,
+            connectors,
+            Some(&model),
+            None,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub async fn terminal_session_resolved_for_claim(
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+        attempt: &str,
+    ) -> Result<(Command, attempt_supervisor::ParentReceipt), String> {
+        let directory = self
+            .managed_directory(id, cwd)?
+            .ok_or("Unknown managed session")?;
+        let settings = self.settings();
+        let (profile, general) = if provider == "Claude" {
+            (
+                settings.profiles.chat.claude_model.as_deref(),
+                settings.claude_model.as_deref(),
+            )
+        } else if provider == "GPT" || provider == "openai-codex" {
+            (
+                settings.profiles.chat.gpt_model.as_deref(),
+                settings.gpt_model.as_deref(),
+            )
+        } else {
+            (None, None)
+        };
+        let exact = agent_model(&directory, provider)?;
+        let model = self
+            .resolve_subscription_model(
+                provider,
+                exact.as_deref().or(profile).or(general),
+                profile.or(general),
+            )
+            .await?;
+        let mut command = self.terminal_session_with_model(
+            cwd,
+            id,
+            provider,
+            allow_edits,
+            connectors,
+            Some(&model),
+            Some(attempt),
+        )?;
+        let receipt = attempt_supervisor::attach_receipt(&mut command, attempt)
+            .map_err(|_| "Could not prepare the claim supervisor channel.")?;
+        Ok((command, receipt))
     }
 
     fn terminal_session_with_model(
@@ -1360,11 +1506,16 @@ impl Engine {
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
         resolved: Option<&str>,
+        attempt: Option<&str>,
     ) -> Result<Command, String> {
         let directory = self
             .managed_directory(id, cwd)?
             .ok_or("Unknown managed session")?;
-        let mut command = self.prepare_runtime(false, &self.runtime_options())?;
+        let mut command = self.prepare_runtime_for_attempt(
+            false,
+            &self.runtime_options(),
+            attempt.map(|attempt| (attempt, directory.as_path())),
+        )?;
         self.bind_managed(&mut command, &directory, "terminal");
         let settings = self.settings();
         if let Some(flag) = self.project_resource_flag(cwd, settings.project_resources) {
@@ -1784,6 +1935,86 @@ impl Engine {
         .await
     }
 
+    /// A chat-owned turn whose cancellation token is allocated by its server job.
+    pub async fn call_with_chat_tools_tagged(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        turn_id: &str,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        let model = chat_tools.as_ref().and_then(|tools| tools.model);
+        self.call_on_model(
+            provider,
+            dir,
+            session,
+            session,
+            prompt,
+            access,
+            mcp,
+            images,
+            chat_tools,
+            model,
+            Some(turn_id),
+            None,
+            observe,
+            delta,
+        )
+        .await
+    }
+
+    /// Use the per-attempt supervisor for an eligible solo chat, retaining the
+    /// existing tagged path for sessions whose writer cannot be handed over.
+    pub async fn call_with_chat_tools_tagged_owned(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        turn_id: &str,
+        supervise: bool,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        if supervise {
+            if !cfg!(target_os = "linux") || self.supervisor_executable().is_none() {
+                return Err(TurnError::NotStarted { message: "This session cannot verify local cleanup on this installation. No reply was started.".into() });
+            }
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.handoff_for_supervision(session),
+            )
+            .await
+            .map_err(|_| TurnError::NotStarted {
+                message:
+                    "This session is still completing background work. Try again when it finishes."
+                        .into(),
+            })??;
+            self.call_with_transcript_supervised(
+                provider, dir, session, session, prompt, access, mcp, images, chat_tools, turn_id,
+                observe, delta,
+            )
+            .await
+        } else {
+            self.call_with_chat_tools_tagged(
+                provider, dir, session, prompt, access, mcp, images, chat_tools, turn_id, observe,
+                delta,
+            )
+            .await
+        }
+    }
+
     /// One short question to a provider: no tools, no saved session, no thinking. Uses the provider's small model where
     /// Pi offers one, else `model`, else its default.
     pub async fn ask_once(
@@ -1815,6 +2046,8 @@ impl Engine {
             &[],
             None,
             model,
+            None,
+            None,
             |_, _| {},
             |_| {},
         )
@@ -1841,9 +2074,89 @@ impl Engine {
         let model = chat_tools.as_ref().and_then(|tools| tools.model);
         self.call_on_model(
             provider, dir, session, transcript, prompt, access, mcp, images, chat_tools, model,
-            observe, delta,
+            None, None, observe, delta,
         )
         .await
+    }
+
+    /// Bind a run generation to the registration that owns this transcript turn.
+    pub async fn call_with_transcript_tagged(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        transcript: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        turn_id: &str,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        let model = chat_tools.as_ref().and_then(|tools| tools.model);
+        self.call_on_model(
+            provider,
+            dir,
+            session,
+            transcript,
+            prompt,
+            access,
+            mcp,
+            images,
+            chat_tools,
+            model,
+            Some(turn_id),
+            None,
+            observe,
+            delta,
+        )
+        .await
+    }
+
+    /// A solo run whose managed transcript is guarded until local cleanup.
+    pub async fn call_with_transcript_supervised(
+        &self,
+        provider: &str,
+        dir: &Path,
+        session: &str,
+        transcript: &str,
+        prompt: &str,
+        access: ToolAccess,
+        mcp: Option<McpSession<'_>>,
+        images: &[ImageAttachment],
+        chat_tools: Option<ChatTools<'_>>,
+        turn_id: &str,
+        observe: impl FnMut(Option<&str>, Option<ToolEvent>),
+        delta: impl FnMut(Option<&str>),
+    ) -> Result<Response, TurnError> {
+        let model = chat_tools.as_ref().and_then(|tools| tools.model);
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let result = self
+            .call_on_model(
+                provider,
+                dir,
+                session,
+                transcript,
+                prompt,
+                access,
+                mcp,
+                images,
+                chat_tools,
+                model,
+                Some(turn_id),
+                Some(&started),
+                observe,
+                delta,
+            )
+            .await;
+        if !started.load(std::sync::atomic::Ordering::Acquire) {
+            return result.map_err(|problem| TurnError::NotStarted {
+                message: problem.to_string(),
+            });
+        }
+        result
     }
 
     async fn call_on_model(
@@ -1858,6 +2171,8 @@ impl Engine {
         images: &[ImageAttachment],
         chat_tools: Option<ChatTools<'_>>,
         model_override: Option<&str>,
+        turn_id: Option<&str>,
+        supervised_start: Option<&std::sync::atomic::AtomicBool>,
         mut observe: impl FnMut(Option<&str>, Option<ToolEvent>),
         mut delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
@@ -1887,13 +2202,44 @@ impl Engine {
         let managed = self.managed_directory(transcript, dir)?;
         let use_rpc = self.has_native_runtime()
             && !matches!(access, ToolAccess::Fixture | ToolAccess::Routing);
-        let keep_worker = use_rpc && mcp.is_none() && images.is_empty();
+        if prompt.starts_with("\0tiller:turn:") && (!use_rpc || managed.is_none()) {
+            return Err(
+                "Could not verify the managed Pi runtime for this tracked instruction.".into(),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        let supervised_attempt = turn_id
+            .filter(|id| supervised_start.is_some() && uuid::Uuid::parse_str(id).is_ok())
+            .filter(|_| {
+                use_rpc
+                    && managed.is_some()
+                    && self.supervisor_executable().is_some()
+                    && matches!(self.native_registry().owner(transcript), Ok(None))
+            });
+        #[cfg(not(target_os = "linux"))]
+        let supervised_attempt: Option<&str> = None;
+        if supervised_start.is_some() && supervised_attempt.is_none() {
+            return Err(TurnError::CleanupUnknown {
+                metered_tokens: None,
+            });
+        }
+        let keep_worker =
+            supervised_attempt.is_none() && use_rpc && mcp.is_none() && images.is_empty();
         let activity_root = dir.canonicalize().ok();
         let runtime_options = self.runtime_options();
         let idle_warming = inventory
             && keep_worker
             && runtime_options.cache_warming == Some(pi_runtime_controls::CacheWarming::Idle);
-        let mut command = self.prepare_runtime(inventory || keep_worker, &runtime_options)?;
+        let mut command = self.prepare_runtime_for_attempt(
+            inventory || keep_worker,
+            &runtime_options,
+            supervised_attempt.zip(managed.as_deref()),
+        )?;
+        #[cfg(target_os = "linux")]
+        let supervisor_receipt = supervised_attempt
+            .map(|attempt| attempt_supervisor::attach_receipt(&mut command, attempt))
+            .transpose()
+            .map_err(|_| "Could not prepare the attempt supervisor channel.")?;
         if let Some(directory) = managed.as_ref() {
             self.bind_managed(&mut command, directory, "desktop");
         }
@@ -2260,54 +2606,86 @@ impl Engine {
         let initial_sources = worker_key
             .as_ref()
             .and_then(|_| pi_worker::WorkerSources::capture(dir, None));
-        let parked = self
-            .take_parked_pi(&lease, transcript, worker_key.as_ref())
-            .await;
+        let parked = if supervised_attempt.is_some() {
+            None
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.take_parked_pi(&lease, transcript, worker_key.as_ref()),
+            ).await.map_err(|_| TurnError::NotStarted {
+                message: "The previous session is still completing background work. Try again when it finishes.".into(),
+            })?
+        };
         let reused = parked.is_some();
-        let (mut child, stdout, stderr, stdin, binding, initial_inventory, loaded_sources) =
-            if let Some(mut worker) = parked {
-                if let (Some(snapshot), Some(path)) = (&mut worker.inventory, &activity_root) {
-                    snapshot.cache_owner = Some(lease.epoch.number);
-                    self.store_pi_inventory(path.clone(), snapshot.clone());
+        let (
+            mut child,
+            stdout,
+            stderr,
+            stdin,
+            binding,
+            initial_inventory,
+            loaded_sources,
+            mail_fence,
+        ) = if let Some(mut worker) = parked {
+            if let (Some(snapshot), Some(path)) = (&mut worker.inventory, &activity_root) {
+                snapshot.cache_owner = Some(lease.epoch.number);
+                self.store_pi_inventory(path.clone(), snapshot.clone());
+            }
+            worker
+                .set_workflow(workflow_socket)
+                .map_err(|_| "Could not renew the Pi chat workflow.")?;
+            (
+                worker.child,
+                worker.output,
+                worker.diagnostics,
+                Some(worker.input),
+                worker.binding,
+                worker.inventory,
+                Some(worker.loaded_sources),
+                worker.mail_fence,
+            )
+        } else {
+            let binding = workflow_socket
+                .filter(|_| keep_worker)
+                .map(|socket| self.new_turn_binding(socket))
+                .transpose()
+                .map_err(|_| "Could not bind the Pi chat workflow.")?;
+            if let Some(file) = &binding {
+                command.env(WORKFLOW_FILE, file.path());
+            }
+            let mut child = command.spawn().map_err(|e| TurnError::NotStarted {
+                message: format!("Provider process could not start ({:?}).", e.kind()),
+            })?;
+            if let Some(started) = supervised_start {
+                started.store(true, std::sync::atomic::Ordering::Release);
+            }
+            let stdout =
+                BufReader::new(child.stdout.take().ok_or("Could not read Pi output.")?).lines();
+            let stderr = BufReader::new(
+                child
+                    .stderr
+                    .take()
+                    .ok_or("Could not read Pi diagnostics.")?,
+            )
+            .lines();
+            let stdin = child.stdin.take();
+            (child, stdout, stderr, stdin, binding, None, None, None)
+        };
+        drop(command);
+        let mut child = Some(child);
+        #[cfg(target_os = "linux")]
+        let mut supervisor_observer = supervisor_receipt.map(|receipt| {
+            let mut helper = child.take().expect("supervised helper exists");
+            tokio::spawn(async move {
+                let status = helper.wait().await?;
+                if !status.success() {
+                    return Err(std::io::Error::other("attempt supervisor failed"));
                 }
-                worker
-                    .set_workflow(workflow_socket)
-                    .map_err(|_| "Could not renew the Pi chat workflow.")?;
-                (
-                    worker.child,
-                    worker.output,
-                    worker.diagnostics,
-                    Some(worker.input),
-                    worker.binding,
-                    worker.inventory,
-                    Some(worker.loaded_sources),
-                )
-            } else {
-                let binding = workflow_socket
-                    .filter(|_| keep_worker)
-                    .map(|socket| self.new_turn_binding(socket))
-                    .transpose()
-                    .map_err(|_| "Could not bind the Pi chat workflow.")?;
-                if let Some(file) = &binding {
-                    command.env(WORKFLOW_FILE, file.path());
-                }
-                let mut child = command
-                    .spawn()
-                    .map_err(|e| format!("Provider process could not start ({:?}).", e.kind()))?;
-                let stdout =
-                    BufReader::new(child.stdout.take().ok_or("Could not read Pi output.")?).lines();
-                let stderr = BufReader::new(
-                    child
-                        .stderr
-                        .take()
-                        .ok_or("Could not read Pi diagnostics.")?,
-                )
-                .lines();
-                let stdin = child.stdin.take();
-                (child, stdout, stderr, stdin, binding, None, None)
-            };
+                receipt.validate().await
+            })
+        });
         let (live_registration, mut live_inputs) = if use_rpc {
-            let (registration, inputs) = self.register_live_pi(session);
+            let (registration, inputs) = self.register_live_pi(session, turn_id);
             (Some(registration), Some(inputs))
         } else {
             (None, None)
@@ -2324,13 +2702,20 @@ impl Engine {
         let live_steps = live_registration
             .as_ref()
             .map(|registration| registration.steps.clone());
-        let _live_registration = live_registration;
+        let _live_registration = &live_registration;
         let prompt_id = format!("tiller-turn-{}", lease.epoch.number);
         let input_prefix = format!("tiller-live-{}-", lease.epoch.number);
-        let turn = async {
+        let turn = Box::pin(async {
             let (finished, mut draining) = tokio::sync::watch::channel(false);
             let mut close_input = draining.clone();
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum PendingInputKind {
+                Queued,
+                RetryCancel,
+                AbortTurn,
+            }
             let pending_input = std::sync::Mutex::new(HashMap::new());
+            let abort_written = std::sync::atomic::AtomicBool::new(false);
             let send_prompt = async {
                 let mut stdin = stdin;
                 if let Some(input) = &mut stdin {
@@ -2367,7 +2752,7 @@ impl Engine {
                                         .lock()
                                         .unwrap_or_else(|error| error.into_inner())
                                         .values()
-                                        .any(|(_, require_queue)| !require_queue)
+                                        .any(|(_, kind)| *kind == PendingInputKind::RetryCancel)
                                     {
                                         let _ = update
                                             .result
@@ -2389,9 +2774,20 @@ impl Engine {
                                         request_id,
                                         (
                                             update.result,
-                                            !matches!(update.input, LivePiInput::AbortRetry),
+                                            match &update.input {
+                                                LivePiInput::AbortRetry => {
+                                                    PendingInputKind::RetryCancel
+                                                }
+                                                LivePiInput::AbortTurn { .. } => {
+                                                    PendingInputKind::AbortTurn
+                                                }
+                                                _ => PendingInputKind::Queued,
+                                            },
                                         ),
                                     );
+                                if matches!(update.input, LivePiInput::AbortTurn { .. }) {
+                                    abort_written.store(true, std::sync::atomic::Ordering::Release);
+                                }
                                 if input.write_all(line.as_bytes()).await.is_err() {
                                     break;
                                 }
@@ -2409,12 +2805,101 @@ impl Engine {
                 let mut lines = stdout;
                 let mut result = PiEvents::default();
                 let mut handled_command = false;
-                while let Some(line) = lines
-                    .next_line()
-                    .await
-                    .map_err(|_| "Could not read Pi output.")?
-                {
+                let mut completed_prompt: Option<Value> = None;
+                let mut abort_drain_deadline = None;
+                loop {
+                    let next = if let Some(deadline) = abort_drain_deadline {
+                        match tokio::time::timeout_at(deadline, lines.next_line()).await {
+                            Ok(Ok(line)) => line,
+                            Ok(Err(_)) => {
+                                let _ = finished.send(true);
+                                return Err("Could not read Pi output.".into());
+                            }
+                            Err(_) => {
+                                let mut pending = pending_input
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner());
+                                let abort = pending.iter().find_map(|(number, (_, kind))| {
+                                    (*kind == PendingInputKind::AbortTurn).then_some(*number)
+                                });
+                                if let Some((ack, _)) =
+                                    abort.and_then(|number| pending.remove(&number))
+                                {
+                                    let _ = ack.send(Err("Pi did not confirm the stop request; the outcome is unknown."));
+                                }
+                                let _ = finished.send(true);
+                                let success = completed_prompt
+                                    .as_ref()
+                                    .is_some_and(|value| value["success"] == true);
+                                return Ok((result, success, None));
+                            }
+                        }
+                    } else {
+                        match lines.next_line().await {
+                            Ok(line) => line,
+                            Err(_) => {
+                                let _ = finished.send(true);
+                                return Err("Could not read Pi output.".into());
+                            }
+                        }
+                    };
+                    let Some(line) = next else { break };
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if let Some(registration) = _live_registration.as_ref() {
+                            match value["type"].as_str() {
+                                Some("operation_started") => {
+                                    result.success_entry = None;
+                                    result.failure_entry = None;
+                                    registration.operation_event(&value, &prompt_id);
+                                }
+                                Some("operation_message_persisted") => {
+                                    result.success_entry = None;
+                                    result.failure_entry = None;
+                                    if let (Some(operation), Some(entry)) =
+                                        (value["operationId"].as_str(), value["entryId"].as_str())
+                                        && !entry.is_empty()
+                                        && registration.owns_current_operation(operation)
+                                    {
+                                        if value["stopReason"] == "stop" {
+                                            result.success_entry =
+                                                Some((operation.to_owned(), entry.to_owned()));
+                                        } else if value["stopReason"] == "error" {
+                                            result.failure_entry =
+                                                Some((operation.to_owned(), entry.to_owned()));
+                                        }
+                                    }
+                                }
+                                Some("operation_stop_requested") => {
+                                    if let Some(id) = value["operationId"]
+                                        .as_str()
+                                        .filter(|id| registration.owns_operation(id))
+                                    {
+                                        result.owned_stop_id = Some(id.to_owned());
+                                    }
+                                }
+                                Some(
+                                    "operation_queued"
+                                    | "operation_scope_unavailable"
+                                    | "operation_failed",
+                                ) => {
+                                    result.success_entry = None;
+                                    result.failure_entry = None;
+                                    registration.clear_operation();
+                                }
+                                Some("agent_settled") => {
+                                    if value["aborted"] == true
+                                        || !value["operationId"].as_str().is_some_and(|op| {
+                                            registration.owns_current_operation(op)
+                                        })
+                                    {
+                                        result.success_entry = None;
+                                        result.failure_entry = None;
+                                    }
+                                    registration.clear_operation();
+                                }
+                                _ => {}
+                            }
+                        }
                         if let Some(steps) = &live_steps {
                             steps
                                 .lock()
@@ -2455,10 +2940,9 @@ impl Engine {
                                 let mut pending = pending_input
                                     .lock()
                                     .unwrap_or_else(|error| error.into_inner());
-                                let cancel =
-                                    pending.iter().find_map(|(number, (_, require_queue))| {
-                                        (!require_queue).then_some(*number)
-                                    });
+                                let cancel = pending.iter().find_map(|(number, (_, kind))| {
+                                    (*kind == PendingInputKind::RetryCancel).then_some(*number)
+                                });
                                 if let Some((ack, _)) =
                                     cancel.and_then(|number| pending.remove(&number))
                                 {
@@ -2519,23 +3003,48 @@ impl Engine {
                             if value["success"] == true
                                 && pending
                                     .get(&number)
-                                    .is_some_and(|(_, require_queue)| !require_queue)
+                                    .is_some_and(|(_, kind)| *kind == PendingInputKind::RetryCancel)
                             {
                                 continue;
                             }
-                            let Some((ack, requires_queue)) = pending.remove(&number) else {
+                            let Some((ack, kind)) = pending.remove(&number) else {
                                 continue;
                             };
                             drop(pending);
                             let success = value["success"] == true
-                                && (!requires_queue || value["data"]["disposition"] == "queued");
-                            let note = match (success, requires_queue) {
-                                (true, true) => "Pi queued the live instruction.",
-                                (_, false) => "Pi rejected the retry cancellation request.",
-                                (false, _) if value["data"]["disposition"] == "handled" => {
+                                && (kind != PendingInputKind::Queued
+                                    || value["data"]["disposition"] == "queued");
+                            if kind == PendingInputKind::AbortTurn
+                                && value["success"] == false
+                                && let Some(registration) = _live_registration.as_ref()
+                            {
+                                registration.abort_rejected();
+                            }
+                            let note = match (success, kind) {
+                                (true, PendingInputKind::AbortTurn) => {
+                                    "Pi acknowledged the stop request; the reply outcome is still being checked."
+                                }
+                                (false, PendingInputKind::AbortTurn) => {
+                                    if value["success"] == false {
+                                        "Pi rejected the stop request."
+                                    } else {
+                                        "Pi returned an unclear stop response; the outcome is unknown."
+                                    }
+                                }
+                                (true, PendingInputKind::Queued) => {
+                                    "Pi queued the live instruction."
+                                }
+                                (_, PendingInputKind::RetryCancel) => {
+                                    "Pi rejected the retry cancellation request."
+                                }
+                                (false, PendingInputKind::Queued)
+                                    if value["data"]["disposition"] == "handled" =>
+                                {
                                     "A Pi extension consumed the instruction before it could be queued."
                                 }
-                                (false, _) => "Pi did not queue the live instruction.",
+                                (false, PendingInputKind::Queued) => {
+                                    "Pi did not queue the live instruction."
+                                }
                             };
                             let _ = ack.send(if success { Ok(()) } else { Err(note) });
                             result.events.push(note.into());
@@ -2556,8 +3065,21 @@ impl Engine {
                             if let Some(ready) = &live_ready {
                                 ready.store(false, std::sync::atomic::Ordering::Release);
                             }
+                            let abort_pending = pending_input
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .values()
+                                .any(|(_, kind)| *kind == PendingInputKind::AbortTurn);
+                            if abort_pending {
+                                completed_prompt = Some(value);
+                                abort_drain_deadline =
+                                    Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                                continue;
+                            }
                             let _ = finished.send(true);
+                            // An abort reply may arrive after prompt completion. Never park this worker with unread RPC output.
                             let can_reuse = !handled_command
+                                && !abort_written.load(std::sync::atomic::Ordering::Acquire)
                                 && value["session"] == transcript
                                 && value["provider"] == namespace
                                 && value["model"] == selected_model
@@ -2565,15 +3087,32 @@ impl Engine {
                             return Ok((
                                 result,
                                 value["success"] == true,
-                                can_reuse.then_some(lines),
+                                (can_reuse || supervised_attempt.is_some()).then_some(lines),
                             ));
+                        }
+                        if let Some(complete) = &completed_prompt {
+                            let abort_pending = pending_input
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .values()
+                                .any(|(_, kind)| *kind == PendingInputKind::AbortTurn);
+                            if !abort_pending {
+                                let _ = finished.send(true);
+                                return Ok((result, complete["success"] == true, None));
+                            }
                         }
                     }
                 }
                 let _ = finished.send(true);
-                let success = child
-                    .wait()
+                if let Some(complete) = &completed_prompt {
+                    return Ok((result, complete["success"] == true, None));
+                }
+                let Some(child) = child.as_mut() else {
+                    return Err("Pi ended before its supervised turn completed.".into());
+                };
+                let success = tokio::time::timeout(Duration::from_secs(2), child.wait())
                     .await
+                    .map_err(|_| "Pi closed its output but did not exit.")?
                     .map_err(|_| "Pi process did not exit cleanly.")?
                     .success();
                 Ok::<_, TurnError>((result, success && !use_rpc, None))
@@ -2796,18 +3335,111 @@ impl Engine {
                     eprintln!("Could not save Pi resource inventory: {error}");
                 }
             }
-            let (mut turn, success, stdout) = turn?;
+            let (mut turn, success, stdout) = match turn {
+                Ok(turn) => turn,
+                Err(problem) => {
+                    #[cfg(target_os = "linux")]
+                    if let Some(mut observer) = supervisor_observer.take() {
+                        let mut diagnostics = stderr;
+                        tokio::spawn(async move {
+                            while let Ok(Some(_)) = diagnostics.next_line().await {}
+                        });
+                        if matches!(
+                            tokio::time::timeout(Duration::from_secs(12), &mut observer).await,
+                            Ok(Ok(Ok(())))
+                        ) {
+                            return Err(TurnError::CleanedUnknown {
+                                message: problem.to_string(),
+                                metered_tokens: problem.metered_tokens(),
+                            });
+                        }
+                        return Err(TurnError::CleanupUnknown {
+                            metered_tokens: problem.metered_tokens(),
+                        });
+                    }
+                    return Err(problem);
+                }
+            };
+            if turn.owned_stop_id.is_some()
+                || turn.success_entry.is_some()
+                || turn.failure_entry.is_some()
+            {
+                let entries = if managed.is_some() {
+                    self.native_registry().entries(transcript).ok()
+                } else {
+                    private_transcript_entries(&self.sessions, dir, transcript)
+                };
+                if let Some(entries) = entries {
+                    turn.verify_owned_abort(&entries);
+                    turn.verify_owned_success(&entries);
+                    turn.verify_owned_failure(&entries);
+                }
+            }
             turn.cache_warm_usage = warming_usage;
-            if unavailable_model {
-                return Err("The selected model is no longer available. Choose another model in Pi settings.".into());
-            }
-            if attached != images.len() {
-                return Err("Pi did not confirm the approved images. Choose an image-capable model and retry.".into());
-            }
             if !matches!(access, ToolAccess::Proposal) {
                 turn.output_truncated = false;
             }
-            let mut response = turn.finish(success, context)?;
+            let mut outcome = if unavailable_model {
+                Err("The selected model is no longer available. Choose another model in Pi settings.".into())
+            } else if attached != images.len() {
+                Err("Pi did not confirm the approved images. Choose an image-capable model and retry.".into())
+            } else {
+                turn.finish(success, context)
+            };
+            #[cfg(target_os = "linux")]
+            if let Some(mut observer) = supervisor_observer.take() {
+                // Keep draining the provider output while the independently
+                // owned helper waits for all adopted descendants.
+                if let Some(mut output) = stdout {
+                    tokio::spawn(
+                        async move { while let Ok(Some(_)) = output.next_line().await {} },
+                    );
+                }
+                let mut diagnostics = stderr;
+                tokio::spawn(
+                    async move { while let Ok(Some(_)) = diagnostics.next_line().await {} },
+                );
+                let verified = matches!(
+                    tokio::time::timeout(Duration::from_secs(12), &mut observer).await,
+                    Ok(Ok(Ok(())))
+                );
+                match &mut outcome {
+                    Err(TurnError::Aborted {
+                        local_cleanup_verified,
+                        ..
+                    })
+                    | Err(TurnError::TerminalFailure {
+                        local_cleanup_verified,
+                        ..
+                    }) => *local_cleanup_verified = Some(verified),
+                    _ => {}
+                }
+                if !verified
+                    && !matches!(
+                        &outcome,
+                        Err(TurnError::Aborted { .. } | TurnError::TerminalFailure { .. })
+                    )
+                {
+                    return Err(TurnError::CleanupUnknown {
+                        metered_tokens: outcome.as_ref().err().and_then(TurnError::metered_tokens),
+                    });
+                }
+                outcome = match outcome {
+                    Err(TurnError::Other {
+                        message,
+                        metered_tokens,
+                    }) if verified => Err(TurnError::CleanedUnknown {
+                        message,
+                        metered_tokens,
+                    }),
+                    other => other,
+                };
+                let mut response = outcome?;
+                sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
+                response.assembly = assembly;
+                return Ok(response);
+            }
+            let mut response = outcome?;
             let stdin = sent.map_err(|_| "Could not send the complete prompt to Pi.")?;
             // An input hook can outlive the primary prompt. Retire this worker if
             // any steering frame was sent and has yet to be consumed or rejected.
@@ -2830,20 +3462,21 @@ impl Engine {
                     transcript,
                     key,
                     PiWorker {
-                        child,
+                        child: child.expect("unsupervised worker exists"),
                         input,
                         output,
                         diagnostics: stderr,
                         inventory,
                         loaded_sources,
                         binding,
+                        mail_fence,
                     },
                     inventory_lease,
                 );
             }
             response.assembly = assembly;
             Ok(response)
-        };
+        });
         if matches!(access, ToolAccess::Routing) {
             tokio::time::timeout(Duration::from_secs(35), turn)
                 .await
@@ -2852,6 +3485,63 @@ impl Engine {
             turn.await
         }
     }
+}
+
+// Read only a uniquely named transcript in Pi's private session directory. Missing,
+// ambiguous, oversized or malformed history cannot establish a cancellation receipt.
+fn private_transcript_entries(sessions: &Path, dir: &Path, session: &str) -> Option<Vec<Value>> {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    if session.is_empty()
+        || session.len() > 200
+        || !session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    let suffix = format!("_{session}.jsonl");
+    let mut matches = fs::read_dir(sessions)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(&suffix))
+        });
+    let path = matches.next()?.path();
+    if matches.next().is_some() {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    let mut entries = Vec::new();
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if !line.ends_with(b"\n") {
+            break;
+        }
+        entries.push(serde_json::from_slice::<Value>(line).ok()?);
+    }
+    let header = entries.first()?;
+    if header["type"] != "session"
+        || header["id"] != session
+        || fs::canonicalize(header["cwd"].as_str()?).ok()? != dir.canonicalize().ok()?
+    {
+        return None;
+    }
+    Some(entries)
 }
 
 fn saved_tool_activity(
@@ -2991,6 +3681,18 @@ struct PiEvents {
     final_text: Option<String>,
     settled: bool,
     provider_failure: bool,
+    provider_aborted: bool,
+    settlement_aborted: bool,
+    owned_stop_id: Option<String>,
+    persisted_abort_id: Option<String>,
+    persisted_abort_entry: Option<String>,
+    verified_abort_partial: Option<String>,
+    verified_abort_provider_group_exited: bool,
+    settled_operation_id: Option<String>,
+    success_entry: Option<(String, String)>,
+    verified_success: bool,
+    failure_entry: Option<(String, String)>,
+    verified_failure: bool,
     network_failure: bool,
     key_refusal: Option<&'static str>,
     claude_safety_rejection: bool,
@@ -3041,6 +3743,7 @@ impl PiEvents {
                 {
                     self.provider_failure =
                         matches!(message["stopReason"].as_str(), Some("error" | "aborted"));
+                    self.provider_aborted = message["stopReason"] == "aborted";
                     self.network_failure = message["stopReason"] == "error"
                         && message["errorMessage"]
                             .as_str()
@@ -3087,7 +3790,18 @@ impl PiEvents {
                 self.events.push(format!("Pi retry {outcome}."));
                 return self.events.last().map(String::as_str);
             }
-            Some("agent_settled") => self.settled = value["aborted"] != true,
+            Some("operation_message_persisted")
+                if value["stopReason"] == "aborted"
+                    && value["entryId"].as_str().is_some_and(|id| !id.is_empty()) =>
+            {
+                self.persisted_abort_id = value["operationId"].as_str().map(str::to_owned);
+                self.persisted_abort_entry = value["entryId"].as_str().map(str::to_owned);
+            }
+            Some("agent_settled") => {
+                self.settlement_aborted = value["aborted"] == true;
+                self.settled_operation_id = value["operationId"].as_str().map(str::to_owned);
+                self.settled = value["aborted"] != true;
+            }
             Some("compaction_end") if value["aborted"] != true && !value["result"].is_null() => {
                 self.compactions += 1;
                 if let Some(usage) = ResponseUsage::parse(&value["result"]) {
@@ -3100,6 +3814,85 @@ impl PiEvents {
         }
         None
     }
+    fn verify_owned_abort(&mut self, entries: &[Value]) {
+        let Some(entry_id) = self.persisted_abort_entry.as_deref() else {
+            return;
+        };
+        let mut matching = entries
+            .iter()
+            .filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some(entry) = matching.next() else { return };
+        if matching.next().is_some()
+            || entry["message"]["role"] != "assistant"
+            || entry["message"]["stopReason"] != "aborted"
+        {
+            return;
+        }
+        self.verified_abort_provider_group_exited = entry["message"]["provider"]
+            == "claude-code-cli"
+            && entry["message"]["errorMessage"]
+                == "claude-code-pi: Request aborted after provider process group exited.";
+        let content = &entry["message"]["content"];
+        self.verified_abort_partial =
+            Some(content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "text")
+                    .filter_map(|block| block["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }));
+    }
+
+    fn verify_owned_success(&mut self, entries: &[Value]) {
+        let Some((operation, entry_id)) = self.success_entry.as_ref() else {
+            return;
+        };
+        if !self.settled
+            || self.settlement_aborted
+            || self.settled_operation_id.as_ref() != Some(operation)
+        {
+            return;
+        }
+        let mut matching = entries
+            .iter()
+            .filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some(entry) = matching.next() else { return };
+        let saved_text = entry["message"]["content"].as_array().map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        self.verified_success = matching.next().is_none()
+            && entry["message"]["role"] == "assistant"
+            && entry["message"]["stopReason"] == "stop"
+            && saved_text == self.final_text;
+    }
+
+    fn verify_owned_failure(&mut self, entries: &[Value]) {
+        let Some((operation, entry_id)) = self.failure_entry.as_ref() else {
+            return;
+        };
+        if !self.settled
+            || !self.provider_failure
+            || self.provider_aborted
+            || self.settled_operation_id.as_ref() != Some(operation)
+        {
+            return;
+        }
+        let mut matching = entries
+            .iter()
+            .filter(|entry| entry["id"].as_str() == Some(entry_id));
+        let Some(entry) = matching.next() else { return };
+        self.verified_failure = matching.next().is_none()
+            && entry["message"]["role"] == "assistant"
+            && entry["message"]["stopReason"] == "error";
+    }
+
     fn finish(
         self,
         success: bool,
@@ -3115,6 +3908,24 @@ impl PiEvents {
                 .add(usage);
         }
         let metered_tokens = token_use.as_ref().map(ResponseUsage::total);
+        if self.provider_aborted
+            && self.settlement_aborted
+            && self.owned_stop_id.is_some()
+            && self.owned_stop_id == self.persisted_abort_id
+            && self.owned_stop_id == self.settled_operation_id
+            && let Some(partial) = self.verified_abort_partial
+            && let Some(operation_id) = self.owned_stop_id
+            && let Some(entry_id) = self.persisted_abort_entry
+        {
+            return Err(TurnError::Aborted {
+                metered_tokens,
+                partial,
+                operation_id,
+                entry_id,
+                provider_group_exited: self.verified_abort_provider_group_exited,
+                local_cleanup_verified: None,
+            });
+        }
         if self.retry_cancelled {
             return Err(TurnError::Other {
                 message: "Pi retry cancelled.".into(),
@@ -3134,16 +3945,28 @@ impl PiEvents {
             });
         }
         if !success || !self.settled || self.provider_failure {
+            let message = if self.network_failure {
+                "Tiller could not reach the provider. Check your network connection and retry from this chat."
+            } else if let Some(refusal) = self.key_refusal {
+                refusal
+            } else if self.claude_safety_rejection {
+                "Claude stopped the reply after its safety checks flagged it. Review any edits that were already saved before continuing."
+            } else {
+                "Pi did not complete the provider turn. Check the provider's sign-in or key and the chosen model, then send again."
+            };
+            if self.verified_failure
+                && let Some((operation_id, entry_id)) = self.failure_entry
+            {
+                return Err(TurnError::TerminalFailure {
+                    message: message.into(),
+                    operation_id,
+                    entry_id,
+                    metered_tokens,
+                    local_cleanup_verified: None,
+                });
+            }
             return Err(TurnError::Other {
-                message: if self.network_failure {
-                    "Tiller could not reach the provider. Check your network connection and retry from this chat."
-                } else if let Some(refusal) = self.key_refusal {
-                    refusal
-                } else if self.claude_safety_rejection {
-                    "Claude stopped the reply after its safety checks flagged it. Review any edits that were already saved before continuing."
-                } else {
-                    "Pi did not complete the provider turn. Check the provider's sign-in or key and the chosen model, then send again."
-                }.into(),
+                message: message.into(),
                 metered_tokens,
             });
         }
@@ -3160,6 +3983,15 @@ impl PiEvents {
         }
         Ok(Response {
             text,
+            terminal: if self.verified_success {
+                self.success_entry
+                    .map(|(operation_id, entry_id)| ProviderTerminal {
+                        operation_id,
+                        entry_id,
+                    })
+            } else {
+                None
+            },
             events: self.events,
             context,
             metered_tokens,
@@ -3184,9 +4016,27 @@ fn parse_pi_response(output: &[u8], success: bool) -> Result<Response, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextUsage, PiEvents, ToolEvent, assistant_delta, parse_pi_response, saved_tool_activity,
+        ContextUsage, PiEvents, ToolEvent, TurnError, assistant_delta, parse_pi_response,
+        saved_tool_activity,
     };
     use std::path::Path;
+
+    #[cfg(feature = "test-supervisor")]
+    #[test]
+    fn test_supervisor_is_never_selected_without_explicit_configuration() {
+        let state = tempfile::tempdir().unwrap();
+        let engine = super::Engine::new(
+            state.path().into(),
+            "/bin/false".into(),
+            state.path().join("absent"),
+        )
+        .unwrap();
+        assert_ne!(
+            std::env::current_exe().unwrap().file_name().unwrap(),
+            "tiller"
+        );
+        assert!(engine.supervisor_executable().is_none());
+    }
 
     // Elroy, 15 Dec: Settings "didn't load". Every open started a fresh Pi to list models (about 2 s each), once per
     // section that asked. The catalog is now read once and shared until it is cleared or goes stale.
@@ -3936,6 +4786,36 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
     }
 
     #[test]
+    fn private_abort_history_requires_one_regular_matching_transcript() {
+        use std::os::unix::fs::symlink;
+        let sessions = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let header = serde_json::json!({"type":"session","id":"one","cwd":project.path()});
+        let entry = serde_json::json!({"type":"message","id":"partial","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"saved"}]}});
+        let path = sessions.path().join("first_one.jsonl");
+        std::fs::write(&path, format!("{header}\n{entry}\n")).unwrap();
+        let entries =
+            super::private_transcript_entries(sessions.path(), project.path(), "one").unwrap();
+        assert_eq!(entries[1]["id"], "partial");
+        assert!(super::private_transcript_entries(sessions.path(), other.path(), "one").is_none());
+        std::fs::write(
+            sessions.path().join("second_one.jsonl"),
+            format!("{header}\n"),
+        )
+        .unwrap();
+        assert!(
+            super::private_transcript_entries(sessions.path(), project.path(), "one").is_none()
+        );
+        std::fs::remove_file(sessions.path().join("second_one.jsonl")).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        symlink(other.path(), &path).unwrap();
+        assert!(
+            super::private_transcript_entries(sessions.path(), project.path(), "one").is_none()
+        );
+    }
+
+    #[test]
     fn live_reply_selects_assistant_text_deltas_only() {
         let mut event = serde_json::json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"part"}});
         assert_eq!(assistant_delta(&event), Some("part"));
@@ -4002,6 +4882,100 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
                 "{provider}: {message}"
             );
         }
+    }
+
+    #[test]
+    fn an_abort_ack_is_not_a_provider_cancellation_receipt() {
+        let mut events = PiEvents::default();
+        events.record(
+            &serde_json::json!({"type":"response","id":"stop","command":"abort","success":true}),
+        );
+        assert!(!matches!(
+            events.finish(true, None),
+            Err(TurnError::Aborted { .. })
+        ));
+    }
+
+    #[test]
+    fn group_exit_evidence_requires_the_verified_claude_marker() {
+        for (provider, message, safe) in [
+            (
+                "claude-code-cli",
+                "claude-code-pi: Request aborted after provider process group exited.",
+                true,
+            ),
+            (
+                "claude-code-cli",
+                "claude-code-pi: Request was aborted",
+                false,
+            ),
+            (
+                "other",
+                "claude-code-pi: Request aborted after provider process group exited.",
+                false,
+            ),
+        ] {
+            let mut events = PiEvents::default();
+            events.owned_stop_id = Some("op".into());
+            events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted"}]}));
+            events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"op","entryId":"entry","stopReason":"aborted"}));
+            events.record(
+                &serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"op"}),
+            );
+            events.verify_owned_abort(&[serde_json::json!({"id":"entry","message":{"role":"assistant","provider":provider,"stopReason":"aborted","errorMessage":message,"content":[]}})]);
+            assert!(
+                matches!(events.finish(false, None), Err(TurnError::Aborted { provider_group_exited, .. }) if provider_group_exited == safe)
+            );
+        }
+    }
+
+    #[test]
+    fn a_settled_aborted_assistant_is_distinct_from_completion_or_error() {
+        let mut events = PiEvents::default();
+        events.owned_stop_id = Some("request-a".into());
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}]}));
+        events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"request-a","entryId":"entry-a","stopReason":"aborted"}));
+        events.record(
+            &serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"request-a"}),
+        );
+        events.verify_owned_abort(&[serde_json::json!({"id":"entry-a","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}})]);
+        assert!(matches!(
+            events.finish(false, None),
+            Err(TurnError::Aborted { .. })
+        ));
+        let mut completed = PiEvents::default();
+        completed.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}]}]}));
+        completed.record(&serde_json::json!({"type":"agent_settled","aborted":false}));
+        assert!(!matches!(
+            completed.finish(true, None),
+            Err(TurnError::Aborted { .. })
+        ));
+    }
+
+    #[test]
+    fn a_different_operations_abort_receipt_is_not_the_owned_stop() {
+        let mut events = PiEvents::default();
+        events.owned_stop_id = Some("request-a".into());
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted"}]}));
+        events.record(&serde_json::json!({"type":"operation_message_persisted","operationId":"request-b","entryId":"entry-b","stopReason":"aborted"}));
+        events.record(
+            &serde_json::json!({"type":"agent_settled","aborted":true,"operationId":"request-b"}),
+        );
+        assert!(!matches!(
+            events.finish(false, None),
+            Err(TurnError::Aborted { .. })
+        ));
+    }
+
+    #[test]
+    fn contradictory_abort_and_normal_settlement_are_not_a_confirmed_stop() {
+        let mut events = PiEvents::default();
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted"}]}));
+        events.record(&serde_json::json!({"type":"agent_settled","aborted":false}));
+        assert!(!matches!(
+            events.finish(true, None),
+            Err(TurnError::Aborted { .. })
+        ));
     }
 
     #[test]

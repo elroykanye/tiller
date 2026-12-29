@@ -3,9 +3,12 @@
 // fallback note, then Save closing the rows it saves. Models show under Pi's display name; the page title and intro
 // come from Settings, so there is no second heading or "global" tag here (sweep c5363ff S10, S11).
 import { useEffect, useState } from 'react';
-import { request } from '../../lib/runner';
 import { Button } from '@mantine/core';
 import { Actions, Choice, modelName, providerName, type Catalog } from './settings-parts';
+import { usePiSettingsDraft } from './pi-settings-draft';
+import { PiDraftNotice, PiDraftStatus } from './pi-draft-notice';
+import { useTrackedSettingsSave } from './tracked-settings-save';
+import { boundedSettingsRead } from './settings-read';
 
 type Profile = { gpt_model?: string | null; claude_model?: string | null; thinking: string };
 type PiSettings = Record<string, unknown> & { profiles: Record<'chat' | 'build' | 'review', Profile> };
@@ -14,32 +17,39 @@ const PI_DEFAULT = '__pi_default__';
 const THINKING = ['inherit', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 export function PiModelProfiles({ catalog }: { catalog?: Catalog } = {}) {
-  const [settings, setSettings] = useState<PiSettings | null>(null);
+  const draft = usePiSettingsDraft('models');
+  const settings = draft.value as PiSettings | null;
   const [models, setModels] = useState<Catalog | null>(catalog ?? null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [round, setRound] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const tracked = useTrackedSettingsSave('model-profiles', () => { setRefreshing(true); setRound((value) => value + 1); });
+  const busy = tracked.operation.pending || refreshing || checking || refreshFailed;
+  const load = draft.load;
   useEffect(() => {
     let active = true;
-    void Promise.all([request<{ settings: PiSettings }>('settings/pi'), catalog ? Promise.resolve(catalog) : request<Catalog>('settings/pi/models')])
-      .then(([data, list]) => { if (active) { setSettings(data.settings); setModels(list); } })
-      .catch((problem: unknown) => { if (active) setError(problem instanceof Error ? problem.message : String(problem)); });
+    setError(null);
+    void Promise.all([boundedSettingsRead<{ settings: PiSettings }>('settings/pi'), catalog ? Promise.resolve(catalog) : boundedSettingsRead<Catalog>('settings/pi/models')])
+      .then(([data, list]) => { if (active) { load(data.settings); setModels(list); setRefreshFailed(false); } })
+      .catch((problem: unknown) => { if (active) { setError(problem instanceof Error ? problem.message : String(problem)); if (refreshing || checking) setRefreshFailed(true); } })
+      .finally(() => { if (active) { setRefreshing(false); setChecking(false); } });
     return () => { active = false; };
-  }, [catalog]);
+  }, [catalog, load, round]);
   const change = (role: typeof roles[number], field: keyof Profile, value: string) => {
-    setSaved(false);
+    tracked.clear(); setError(null);
     const next = value === PI_DEFAULT ? null : value || null;
-    setSettings((current) => current && { ...current, profiles: { ...current.profiles, [role]: { ...current.profiles[role], [field]: next } } });
+    draft.change(['profiles', role, field], next);
   };
   const save = async () => {
-    if (!settings || busy) return;
-    setBusy(true); setError(null); setSaved(false);
-    try { await request('settings/pi', settings); setSaved(true); }
-    catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
-    finally { setBusy(false); }
+    if (!settings || busy || !draft.dirty || draft.conflicts.length) return;
+    setError(null); await tracked.run(draft.save);
   };
-  if (!settings || !models) return <p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading model profiles…'}</p>;
+  if (!settings || !models) return <div>{busy && <p role="status" className="c-meta">Saving model profiles…</p>}<p className="c-meta" role={error ? 'alert' : undefined}>{error ?? 'Reading model profiles…'}</p>
+    {error && <Button variant="default" type="button" onClick={() => setRound((n) => n + 1)}>Retry model profiles</Button>}</div>;
   return <section className="c-controls" aria-label="Model profiles">
+    <PiDraftStatus dirty={draft.dirty} conflicts={draft.conflicts} />
     <p className="c-meta">The model each kind of work starts with, in every project. Only ChatGPT and Claude can be a default; pick any other model in the chat or lane itself. A team lane uses its own Team settings.</p>
     {roles.map((role) => {
       const title = role[0].toUpperCase() + role.slice(1);
@@ -62,9 +72,12 @@ export function PiModelProfiles({ catalog }: { catalog?: Catalog } = {}) {
     {/* The engine keeps the fallback per team (limits.exhaustion and smallerModels), so this row says where it is set. */}
     <div className="c-srow" role="group" aria-label="Fallback">
       <div><b>Fallback when a subscription limit is hit</b>
-        <p className="c-meta">Each team sets this in Team settings: pause the team, or switch to a smaller model.</p></div>
+        <p className="c-meta">Automatic switching to a smaller model is not available yet. Local team budget limits are set in Team settings.</p></div>
     </div>
-    {error && <p className="c-meta" role="alert">{error}</p>}{saved && <p className="c-meta" role="status">Model profiles saved.</p>}
-    <Actions><Button variant="filled" type="button" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save model profiles'}</Button></Actions>
+    {(error || tracked.operation.error) && <p className="c-meta" role="alert">{refreshFailed ? `${tracked.operation.error ? `The save returned an error: ${tracked.operation.error}. ` : tracked.operation.outcome === 'saved' ? 'The save was accepted. ' : ''}Current model profiles could not be checked: ${error}. Retry before changing them.` : error ?? tracked.operation.error}</p>}
+    {refreshFailed && <Button variant="default" type="button" onClick={() => { setRefreshing(true); setRound((value) => value + 1); }}>Retry model profiles</Button>}
+    {tracked.operation.pending ? <p className="c-meta" role="status">Saving model profiles…</p> : refreshing || checking ? <p className="c-meta" role="status">Refreshing model profiles…</p> : tracked.operation.outcome === 'saved' && <p className="c-meta" role="status">Model profiles saved.</p>}
+    <PiDraftNotice dirty={draft.dirty} conflicts={draft.conflicts} busy={busy} onDiscard={() => { tracked.clear(); draft.discard(); setError(null); }} onRebase={() => { tracked.clear(); draft.rebase(); }} onCheck={() => { tracked.clear(); setError(null); setChecking(true); setRound((value) => value + 1); }} />
+    <Actions><Button variant="filled" type="button" disabled={busy || !draft.dirty || draft.conflicts.length > 0} onClick={() => void save()}>{tracked.operation.pending ? 'Saving…' : 'Save model profiles'}</Button></Actions>
   </section>;
 }

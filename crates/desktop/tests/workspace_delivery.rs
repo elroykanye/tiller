@@ -350,6 +350,14 @@ fn team_lane_runs_approved_script_connector_through_real_pi() {
 }
 
 #[test]
+fn worktree_lane_respects_owning_project_script_restriction() {
+    run_managed_chat_fixture(
+        "worktree_lane_respects_owning_project_script_restriction",
+        ManagedFixture::TeamScript,
+    );
+}
+
+#[test]
 fn team_manager_requests_script_approval_and_resumes() {
     run_managed_chat_fixture(
         "team_manager_requests_script_approval_and_resumes",
@@ -622,6 +630,9 @@ fn run_managed_chat_fixture(test_name: &str, scenario: ManagedFixture) {
     if test_name == "team_manager_requests_script_approval_and_resumes" {
         fs::write(root.path().join("manager-script-case"), "1").unwrap();
     }
+    if test_name == "worktree_lane_respects_owning_project_script_restriction" {
+        fs::write(root.path().join("worktree-script-case"), "1").unwrap();
+    }
     if test_name == "a_denied_review_write_cannot_complete_a_team_task" {
         fs::write(root.path().join("denied-review-case"), "1").unwrap();
     }
@@ -771,6 +782,7 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                 if messages.last().is_some_and(|message| message["content"].to_string().contains("Write a title for a chat")) {
                     return fixture_completion(0, None, "NONE").into_response();
                 }
+                let _ = fs::write(dossier.join("fixture-provider-non-title"), b"yes");
                 if matches!(scenario,ManagedFixture::Script|ManagedFixture::ScriptDeny) {
                     let invoked=messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]=="script_run");
                     if !invoked {return fixture_completion(messages.len(),Some(("script_run",json!({"name":"fixture","arguments":[]}))),"").into_response();}
@@ -1192,7 +1204,7 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
     let mut bundled = tiller_desktop::install_pi(&state).unwrap();
     // Inject a provider extension into this disposable bundle before either
     // provider can make an API request. The real Pi CLI still runs every turn.
-    let barrier = if root.join("planning-chat-case").exists() {
+    let mut barrier = if root.join("planning-chat-case").exists() {
         format!(
             r#"
 import {{existsSync,readdirSync,writeFileSync}} from 'node:fs';
@@ -1230,6 +1242,47 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
     } else {
         String::new()
     };
+    if root.join("expired-edit-case").exists() || root.join("expired-review-case").exists() {
+        // Only this disposable Pi fixture advances the approval timer. The payload
+        // still carries the actual production deadline, which the test asserts.
+        barrier.push_str(
+            r#"
+const realTimeout = globalThis.setTimeout;
+globalThis.setTimeout = function(callback, delay, ...args) {
+  const approvalTimer = typeof delay === 'number' && delay >= 590000 && delay <= 600000
+    && new Error().stack?.includes('/native-owner.mjs:');
+  return realTimeout(callback, approvalTimer ? 30000 : delay, ...args);
+};
+"#,
+        );
+    }
+    if scenario == ManagedFixture::TeamAutoReview {
+        // Record only bounded, allowlisted error categories in this fixture.
+        // Never copy raw process output or its inherited environment.
+        barrier.push_str(&format!(r#"
+import * as tillerDiagFs from 'node:fs';
+const tillerDiagBase = {};
+const tillerSessionArg = process.argv.indexOf('--session-id');
+const tillerDiagSession = process.argv[tillerSessionArg+1] ?? '';
+const tillerDiagPath = /^[0-9a-f-]{{36}}$/.test(tillerDiagSession) ? `${{tillerDiagBase}}/fixture-stderr-${{tillerDiagSession}}-${{process.pid}}.log` : undefined;
+const tillerOriginalStderr = process.stderr.write.bind(process.stderr);
+process.stderr.write = function(chunk, ...args) {{
+  try {{
+    const text = String(chunk);
+    const category = /This Pi session has another writer/.test(text) ? 'writer_busy'
+      : /Earlier session work needs recovery|lane launch needs recovery/.test(text) ? 'recovery_blocked'
+      : /ERR_MODULE_NOT_FOUND|Cannot find module/.test(text) ? 'module_missing'
+      : /ENOENT/.test(text) ? 'file_missing'
+      : /Error|Exception|fatal/i.test(text) ? 'other_error' : 'other_output';
+    if (tillerDiagPath) {{
+      const size = tillerDiagFs.existsSync(tillerDiagPath) ? tillerDiagFs.statSync(tillerDiagPath).size : 0;
+      if (size < 4096) tillerDiagFs.appendFileSync(tillerDiagPath, category+'\n');
+    }}
+  }} catch {{}}
+  return tillerOriginalStderr(chunk, ...args);
+}};
+"#, json!(root)));
+    }
     fixture_pi::wrap_cli(&mut bundled, &provider, &barrier);
     let assets = state.join("provider-assets");
     fixture_pi::write_launch(&state, scenario == ManagedFixture::SkillToggle);
@@ -1240,6 +1293,9 @@ if (process.argv.some(arg=>arg.endsWith('/native-owner.mjs')) && existsSync({}) 
         claude_bridge: bundled.claude_bridge.clone(),
     };
     let runner = Runner::open_with_pi(&state, ORIGIN.into(), Some(bundled)).unwrap();
+    runner
+        .set_test_supervisor(std::path::Path::new(env!("CARGO_BIN_EXE_tiller")))
+        .unwrap();
     fs::write(assets.join("connect.mjs"),
         "if(process.argv[2]!=='status')process.exit(42);console.log(JSON.stringify({connected:true}));\n").unwrap();
     runner.start_queued().await;
@@ -2789,15 +2845,53 @@ async fn interrupted_live_input_fixture(
         call(router, &live, Some(conflicting)).await.0,
         StatusCode::CONFLICT
     );
+    let independent = json!({
+        "text":"Complete the independent session fixture","chat_model":"GPT","run_model":"GPT",
+        "mode":"Build","delivery":"direct","auto":true,"manual":false
+    });
+    assert_eq!(
+        call(router, &messages, Some(independent.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    let dispatch = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let state = request(router, "/api/state", None).await;
+            let row = state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == chat)
+                .unwrap();
+            if row["pending_attempt"]["local_cleanup_verified"] == true {
+                assert!(row["messages"].as_array().unwrap().iter().any(|message| {
+                    message["speaker"] == "Tiller"
+                        && message["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("outcome is unknown"))
+                }));
+                break row["pending_attempt"]["dispatch_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the supervisor did not confirm cleanup for the killed writer");
     request(
         router,
-        &messages,
+        &format!("/api/chats/{chat}/reply"),
         Some(json!({
-            "text":"Complete the independent session fixture","chat_model":"GPT","run_model":"GPT",
-            "mode":"Build","delivery":"direct","auto":true,"manual":false
+            "action":"continue_without_replay", "expected_dispatch_id":dispatch
         })),
     )
     .await;
+    let (status, _) = call(router, &messages, Some(independent)).await;
+    assert!(
+        status.is_success(),
+        "independent follow-up after the first recovery: {status}"
+    );
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let history = request(router, &session, None).await;
@@ -2833,10 +2927,12 @@ async fn interrupted_live_input_fixture(
         "text":input["text"],"request_id":input["request_id"],"resume_live_input":true,
         "chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","auto":true,"manual":false
     });
-    assert_eq!(
-        request(router, &messages, Some(resume.clone())).await["accepted"],
-        true
+    let (status, first_resume) = call(router, &messages, Some(resume.clone())).await;
+    assert!(
+        status.is_success(),
+        "first explicit live-input resume: {status}"
     );
+    assert_eq!(first_resume["accepted"], true);
     let ready = root.join("resume-ready");
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -2874,11 +2970,41 @@ async fn interrupted_live_input_fixture(
     })
     .await
     .unwrap();
+    let second_dispatch = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let state = request(router, "/api/state", None).await;
+            let row = state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == chat)
+                .unwrap();
+            if row["pending_attempt"]["local_cleanup_verified"] == true {
+                break row["pending_attempt"]["dispatch_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the supervisor did not confirm cleanup for the second interrupted writer");
+    request(
+        router,
+        &format!("/api/chats/{chat}/reply"),
+        Some(json!({
+            "action":"continue_without_replay", "expected_dispatch_id":second_dispatch
+        })),
+    )
+    .await;
     fs::write(root.join("resume-go"), "go").unwrap();
-    assert_eq!(
-        request(router, &messages, Some(resume.clone())).await["accepted"],
-        true
+    let (status, second_resume) = call(router, &messages, Some(resume.clone())).await;
+    assert!(
+        status.is_success(),
+        "second explicit live-input resume: {status}"
     );
+    assert_eq!(second_resume["accepted"], true);
     assert_eq!(
         request(router, &messages, Some(resume)).await["accepted"],
         true
@@ -4141,8 +4267,13 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
     spec["lanes"][0]["environment"] = json!("project");
     let created=request(router,&commands,Some(json!({"requestId":"crash-team","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team_id = created["teamId"].as_str().unwrap();
-    async fn wait_team(router: &Router, url: &str, predicate: impl Fn(&Value) -> bool) -> Value {
-        tokio::time::timeout(Duration::from_secs(90), async {
+    async fn wait_team(
+        router: &Router,
+        url: &str,
+        phase: &str,
+        predicate: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let result = tokio::time::timeout(Duration::from_secs(90), async {
             loop {
                 let team = request(router, url, None).await["teams"][0].clone();
                 if predicate(&team) {
@@ -4151,10 +4282,26 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
-        .await
-        .unwrap()
+        .await;
+        match result {
+            Ok(team) => team,
+            Err(_) => {
+                let board =
+                    tokio::time::timeout(Duration::from_secs(5), request(router, url, None))
+                        .await
+                        .unwrap_or_default();
+                let team = &board["teams"][0];
+                panic!(
+                    "Lane recovery timed out at {phase}; team_state={} task_state={} claim_present={} lane_state={}",
+                    team["state"],
+                    team["tasks"][0]["state"],
+                    team["tasks"][0]["claim"].is_string(),
+                    team["lanes"][0]["state"]
+                );
+            }
+        }
     }
-    let team = wait_team(router, &url, |t| {
+    let team = wait_team(router, &url, "team created", |t| {
         t["state"] == "active" && t["manager"]["id"].is_string()
     })
     .await;
@@ -4177,7 +4324,7 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(attempt < 19);
     }
-    let planned = wait_team(router, &url, |t| {
+    let planned = wait_team(router, &url, "task and lane created", |t| {
         t["tasks"].as_array().is_some_and(|v| !v.is_empty())
             && t["lanes"][0]["session"]["id"].is_string()
     })
@@ -4194,7 +4341,11 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
     })
     .await
     .unwrap();
-    let running = wait_team(router, &url, |t| {
+    assert!(
+        !folder.join("hello-world.html").exists(),
+        "the fixture is paused before its write tool call"
+    );
+    let running = wait_team(router, &url, "claim running", |t| {
         t["tasks"][0]["state"] == "running" && t["tasks"][0]["claim"].is_string()
     })
     .await;
@@ -4233,6 +4384,10 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
         .find(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
         .unwrap()
         .path();
+    let delivery_mentions_before = fs::read_to_string(&transcript)
+        .unwrap()
+        .matches(&format!("peer:{claim}"))
+        .count();
     use std::io::Write;
     fs::OpenOptions::new()
         .append(true)
@@ -4256,37 +4411,29 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
     .unwrap();
     fs::write(root.join("crash-release"), "go").unwrap();
     let restarted = Runner::open_with_pi(&snapshot, ORIGIN.into(), Some(pi)).unwrap();
+    restarted
+        .set_test_supervisor(std::path::Path::new(env!("CARGO_BIN_EXE_tiller")))
+        .unwrap();
     restarted.start_queued().await;
     let routes = restarted.router();
-    let recovered = wait_team(&routes, &url, |t| {
-        t["tasks"][0]["state"] == "ready_for_review"
+    let recovered = wait_team(&routes, &url, "after restart", |t| {
+        t["tasks"][0]["state"] == "blocked" && t["tasks"][0]["unknownClaim"] == claim
     })
     .await;
-    assert_eq!(recovered["tasks"][0]["recoveryCount"], 1);
     assert_eq!(recovered["lanes"][0]["session"]["id"], session);
+    assert!(
+        !folder.join("hello-world.html").exists(),
+        "the interrupted request must not write after the unproven restart"
+    );
+    let raw = fs::read_to_string(&transcript).unwrap();
     assert_eq!(
-        fs::read_to_string(folder.join("hello-world.html")).unwrap(),
-        PAGE
-    );
-    let recovered_registry = tiller_native_sessions::Registry::at(&snapshot);
-    let history = recovered_registry.entries(session).unwrap();
-    assert!(
-        history
-            .iter()
-            .filter(|entry| entry["customType"] == "tiller.delivery")
-            .count()
-            >= 2,
-        "{history:?}"
+        raw.matches(&format!("peer:{claim}")).count(),
+        delivery_mentions_before,
+        "assignment was replayed: {raw}"
     );
     assert!(
-        fs::read_dir(&history_dir)
-            .unwrap()
-            .flatten()
-            .any(|entry| entry
-                .file_name()
-                .to_string_lossy()
-                .contains(".interrupted-")),
-        "torn history tail was not preserved"
+        raw.ends_with("{\"torn\""),
+        "the incomplete tail must remain available for recovery"
     );
 }
 
@@ -4815,6 +4962,34 @@ async fn manager_script_fixture(router: &Router, root: &std::path::Path) {
 async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     let folder = root.join("script-lane-project");
     fs::create_dir(&folder).unwrap();
+    let worktree = root.join("worktree-script-case").exists();
+    if worktree {
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "fixture"
+                ])
+                .current_dir(&folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     // HP harness (Manager item 1): the script needs the named key TILLER_SMOKE_KEY, stored through PUT /api/keys/{name}
     // in the private test keyring; it fails unless the engine hands it exactly that value.
     const KEY_VALUE: &str = "tiller-script-key-fixture";
@@ -4855,6 +5030,14 @@ async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     );
     let project = request(router, "/api/projects", Some(json!({"path":folder}))).await;
     let project = project["id"].as_str().unwrap();
+    if worktree {
+        request(
+            router,
+            "/api/connectors/scripts/fixture/access",
+            Some(json!({"action":"project","project":project,"enabled":false})),
+        )
+        .await;
+    }
     let url = format!("/api/v1/projects/{project}/teams");
     let commands = format!("{url}/commands");
     let board = request(router, &url, None).await;
@@ -4873,7 +5056,7 @@ async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     spec["lanes"][0]["dailyTokens"] = json!(200_000);
     spec["lanes"][0]["model"] = json!({"provider":"claude-code-cli","id":"fixture-chat"});
     spec["lanes"][0]["mode"] = json!("allow_all");
-    spec["lanes"][0]["environment"] = json!("project");
+    spec["lanes"][0]["environment"] = json!(if worktree { "worktree" } else { "project" });
     spec["rules"]["cmd"] = json!("ask");
     let created=request(router,&commands,Some(json!({"requestId":"script-new","teamId":null,"revision":null,"command":{"kind":"create","spec":spec}}))).await;
     let team_id = created["teamId"].as_str().unwrap();
@@ -4903,7 +5086,35 @@ async fn team_script_fixture(router: &Router, root: &std::path::Path) {
     })
     .await
     .unwrap();
-    let route = format!("/api/v1/projects/{project}/sessions/{lane}");
+    let session_project = if worktree { &lane } else { project };
+    let route = format!("/api/v1/projects/{session_project}/sessions/{lane}");
+    if worktree {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let history = request(router, &route, None).await;
+                assert!(
+                    history["approvals"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|a| a["tool"] != "script_run")
+                );
+                if history["entries"].as_array().unwrap().iter().any(|entry| {
+                    entry["tool"] == "script_run"
+                        && entry["error"] == true
+                        && entry["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("disabled for this project"))
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("disabled script was not refused in the worktree");
+        return;
+    }
     let approval = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let history = request(router, &route, None).await;
@@ -5381,10 +5592,56 @@ async fn conversational_team_fixture(
         .await;
         match result {
             Ok(team) => team,
-            Err(_) => panic!(
-                "conversational team did not reach the expected state: {}",
-                request(router, url, None).await
-            ),
+            Err(_) => {
+                let board = request(router, url, None).await;
+                if let Some(manager) = board["teams"][0]["manager"]["id"].as_str()
+                    && let Some(root) = std::env::var_os("TILLER_MANAGED_CHAT_CYCLE_FIXTURE")
+                {
+                    let root = std::path::PathBuf::from(root);
+                    eprintln!(
+                        "fixture provider received a non-title request: {}",
+                        root.join("fixture-provider-non-title").exists()
+                    );
+                    if let Ok(files) = fs::read_dir(&root) {
+                        let prefix = format!("fixture-stderr-{manager}-");
+                        for file in files
+                            .flatten()
+                            .filter(|file| file.file_name().to_string_lossy().starts_with(&prefix))
+                        {
+                            if let Ok(categories) = fs::read_to_string(file.path()) {
+                                eprintln!("disposable manager error categories: {categories}");
+                            }
+                        }
+                    }
+                    let dir = root.join("tiller-state/native-v1").join(manager);
+                    let owner: Option<Value> = fs::read(dir.join("owner.json"))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                    eprintln!(
+                        "fixture manager owner: {} delivery error: {} unresolved admission: {}",
+                        owner.as_ref().is_some_and(|value| value["pid"].is_number()),
+                        dir.join("delivery-error.json").exists(),
+                        dir.join("admission-unresolved.json").exists()
+                    );
+                    if let Ok(files) = fs::read_dir(dir.join("mail")) {
+                        eprintln!(
+                            "fixture manager mail entries: {}",
+                            files.filter_map(Result::ok).count()
+                        );
+                    }
+                    if let Some(project) = board["teams"][0]["manager"]["projectId"].as_str() {
+                        let path = format!("/api/v1/projects/{project}/sessions/{manager}");
+                        let (status, snapshot) = call(router, &path, None).await;
+                        eprintln!(
+                            "fixture manager session {status}: state={} entries={} mailRecovery={}",
+                            snapshot["state"],
+                            snapshot["entries"].as_array().map_or(0, Vec::len),
+                            snapshot["mailRecovery"]["unknownAdmissions"]
+                        );
+                    }
+                }
+                panic!("conversational team did not reach the expected state: {board}")
+            }
         }
     }
     async fn say(router: &Router, url: &str, commands: &str, id: &str, key: &str, text: &str) {
@@ -6492,7 +6749,7 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
         let wait_for_approval = |previous: Option<String>, timeout| {
             let route = route.clone();
             async move {
-                tokio::time::timeout(timeout, async {
+                let result = tokio::time::timeout(timeout, async {
                     loop {
                         let history = request(router, &route, None).await;
                         if let Some(item) =
@@ -6510,11 +6767,47 @@ async fn team_delivery_fixture(router: &Router, root: &std::path::Path) {
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
                 })
-                .await
-                .expect("Lane did not request approval for the expected path")
+                .await;
+                match result {
+                    Ok(approval) => approval,
+                    Err(_) => {
+                        let history = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            request(router, &route, None),
+                        )
+                        .await
+                        .unwrap_or_default();
+                        let approvals = history["approvals"].as_array();
+                        panic!(
+                            "Lane approval timed out; renewed={} owner_present={} state={} approvals={} matching_path={} unknown_admissions={} pending_settlements={}",
+                            previous.is_some(),
+                            history["owner"].is_object(),
+                            history["state"],
+                            approvals.map_or(0, Vec::len),
+                            approvals.is_some_and(|items| items
+                                .iter()
+                                .any(|item| item["path"] == approval_path)),
+                            history["mailRecovery"]["unknownAdmissions"],
+                            history["mailRecovery"]["pendingSettlements"]
+                        );
+                    }
+                }
             }
         };
         let original = wait_for_approval(None, Duration::from_secs(40)).await;
+        if expire_edit || expire_review {
+            let requested = original["requested_ms"]
+                .as_u64()
+                .expect("approval request time");
+            let expires = original["expires_ms"]
+                .as_u64()
+                .expect("approval expiry time");
+            assert_eq!(
+                expires.checked_sub(requested),
+                Some(600_000),
+                "edit approval must allow ten minutes"
+            );
+        }
         if interrupt_review {
             let current = request(router, &route, None).await;
             let owner = &current["owner"];
@@ -6556,6 +6849,62 @@ signal.pidfd_send_signal(fd, getattr(signal, sys.argv[4]))
             )
             .await;
             signal("SIGKILL");
+            let old_claim = running["tasks"][0]["claim"].as_str().unwrap();
+            let old_key = format!("peer:{old_claim}");
+            let unknown =
+                wait_for(router, &url, |t| t["tasks"][0]["unknownClaim"] == old_claim).await;
+            assert_eq!(unknown["tasks"][0]["state"], "blocked");
+            let choice = tokio::time::timeout(Duration::from_secs(40), async {
+                loop {
+                    let history = request(router, &route, None).await;
+                    if let Some(choice) = history["mailRecovery"]["unknownDeliveries"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|delivery| {
+                            delivery["key"] == old_key && delivery["canDecide"] == true
+                        })
+                    {
+                        break choice.clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("matching cleanup decision was not offered");
+            let recovery = format!("{route}/mail/peer%3A{old_claim}/recovery");
+            let stale = call(router, &recovery, Some(json!({"action":"continue_without_redelivery","nonce":"00000000-0000-4000-8000-000000000000"}))).await;
+            assert_eq!(
+                stale.0,
+                StatusCode::CONFLICT,
+                "a stale delivery identity must not authorize recovery"
+            );
+            let decision = request(
+                router,
+                &recovery,
+                Some(json!({"action":"continue_without_redelivery","nonce":choice["nonce"]})),
+            )
+            .await;
+            assert_eq!(decision["recorded"], true);
+            let recovery_dir = root
+                .join("tiller-state/native-v1")
+                .join(session)
+                .join("mail/recovery");
+            let old_admission = fs::read_dir(&recovery_dir)
+                .unwrap()
+                .flatten()
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("admission-")
+                        && fs::read(entry.path())
+                            .ok()
+                            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                            .is_some_and(|saved| saved["key"] == old_key)
+                })
+                .expect("the original admission must be retained")
+                .path();
             let stopped = wait_for(router, &url, |t| t["tasks"][0]["state"] == "stopped").await;
             assert_eq!(stopped["lanes"][0]["state"], "stopped");
             assert_eq!(stopped["tasks"][0]["id"], task);
@@ -6583,6 +6932,23 @@ signal.pidfd_send_signal(fd, getattr(signal, sys.argv[4]))
             assert_eq!(current["lanes"][0]["mode"], "ask_edits");
             assert_ne!(current["tasks"][0]["claim"], running["tasks"][0]["claim"]);
             assert_ne!(original["epoch"], renewed["epoch"]);
+            assert!(
+                old_admission.exists(),
+                "the original admission must remain as evidence"
+            );
+            let new_key = format!("peer:{}", current["tasks"][0]["claim"].as_str().unwrap());
+            let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+            let history = registry.entries(session).unwrap();
+            let deliveries = history
+                .iter()
+                .filter(|entry| {
+                    entry["customType"] == "tiller.delivery" && entry["details"]["key"] == new_key
+                })
+                .count();
+            assert_eq!(
+                deliveries, 1,
+                "the replacement must be admitted exactly once"
+            );
             let stale_edit = format!("{route}/edits/{}", original["id"].as_str().unwrap());
             for epoch in [&original["epoch"], &renewed["epoch"]] {
                 assert_eq!(
@@ -7092,7 +7458,7 @@ async fn assignment_fixture(
         response["error"]
             .as_str()
             .unwrap()
-            .contains("handling a background delivery"),
+            .contains("This chat is receiving a message"),
         "{response}"
     );
     release.notify_one();
@@ -8284,13 +8650,22 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     fs::write(folder.path().join("pi.sh.release"), "").unwrap();
     let mut replies_delivered = false;
+    let mut settled_peer = None;
     for _ in 0..100 {
         let snapshot = request(&router, "/api/state", None).await;
         let second_cards = cards(&snapshot, &second);
+        let peer = snapshot["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == peer_id)
+            .unwrap();
         if second_cards.len() == 2
             && second_cards
                 .iter()
                 .all(|card| card["reply"] == "Second queued answer.")
+            && peer["busy"] == false
+            && peer["pending_attempt"].is_null()
         {
             let first_cards = cards(&snapshot, &first);
             assert!(
@@ -8300,6 +8675,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
                         .all(|card| card["reply"] == "First queued answer.")
             );
             assert_eq!(notice_count(&snapshot), 1);
+            settled_peer = Some(peer.clone());
             replies_delivered = true;
             break;
         }
@@ -8317,11 +8693,43 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     let restart_state = folder.path().join("restart");
     fs::create_dir(&restart_state).unwrap();
     let mut saved = json!({"chats":queued["chats"],"projects":queued["projects"],"runs":[]});
+    let settled_peer = settled_peer.expect("the peer's settled state was observed");
     for chat in saved["chats"].as_array_mut().unwrap() {
         if chat["id"] == peer_id {
-            // The user turn settled immediately before the process exited, leaving both questions waiting.
-            chat["busy"] = json!(false);
-            chat["retry_message"] = Value::Null;
+            // Reconstruct the instant after the original turn settled, before
+            // either queued question was delivered, from the observed reply
+            // and settlement rather than clearing an unresolved attempt.
+            let dispatch = chat["pending_attempt"]["dispatch_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let replies: Vec<_> = settled_peer["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["attempt_id"] == dispatch)
+                .cloned()
+                .collect();
+            assert!(
+                !replies.is_empty(),
+                "the original settled reply must be retained"
+            );
+            chat["messages"].as_array_mut().unwrap().extend(replies);
+            for field in [
+                "busy",
+                "retry_message",
+                "pending_attempt",
+                "attempt_settlements",
+                "completed_attempts",
+            ] {
+                let object = chat.as_object_mut().unwrap();
+                if let Some(value) = settled_peer.get(field) {
+                    object.insert(field.to_owned(), value.clone());
+                } else {
+                    object.remove(field);
+                }
+            }
+            assert!(chat["pending_attempt"].is_null());
         }
     }
     fs::write(
@@ -9796,14 +10204,18 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
         })),
     )
     .await;
-    let old_epoch = tokio::time::timeout(Duration::from_secs(15), async {
+    let (old_epoch, old_turn) = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let history = request(router, &live, None).await;
-            if history["owner"]["active_tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "bash"))
+            if history["stopTurnId"].is_string()
+                && history["owner"]["active_tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "bash"))
             {
-                break history["owner"]["epoch"].clone();
+                break (
+                    history["owner"]["epoch"].clone(),
+                    history["stopTurnId"].clone(),
+                );
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -9812,7 +10224,22 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     .expect("Pi did not start the command to stop");
     let stop = format!("{live}/stop");
     assert_eq!(
-        request(router, &stop, Some(json!({"epoch":old_epoch}))).await["requested"],
+        call(
+            router,
+            &stop,
+            Some(json!({"epoch":old_epoch,"turn_id":"stale-turn"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(
+            router,
+            &stop,
+            Some(json!({"epoch":old_epoch,"turn_id":old_turn}))
+        )
+        .await["requested"],
         true
     );
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -9846,12 +10273,74 @@ async fn managed_lifecycle_fixture(router: &Router, root: &std::path::Path) {
     })
     .await
     .expect("The stopped command did not release its writer");
-    request(
+    let (retry_status, _) = call(
         router,
         &format!("/api/chats/{id}/reply"),
         Some(json!({"action":"retry","model":"GPT"})),
     )
     .await;
+    if !retry_status.is_success() {
+        let state = request(router, "/api/state", None).await;
+        let row = state["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let entries = registry.entries(id).unwrap();
+        let pending = &row["pending_attempt"];
+        let inputs: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                entry["message"]["role"] == "user"
+                    && entry["message"]["tillerRequestId"] == pending["request_id"]
+                    && entry["message"]["tillerAttemptId"] == pending["dispatch_id"]
+            })
+            .collect();
+        let ancestry = if let [input] = inputs.as_slice() {
+            let input_id = input["id"].as_str();
+            entries
+                .iter()
+                .filter(|entry| entry["message"]["stopReason"] == "aborted")
+                .any(|entry| {
+                    let mut parent = entry["parentId"].as_str();
+                    for _ in 0..entries.len() {
+                        if parent.is_none() {
+                            break;
+                        }
+                        if parent == input_id {
+                            return true;
+                        }
+                        let Some(next) = entries
+                            .iter()
+                            .find(|candidate| candidate["id"].as_str() == parent)
+                        else {
+                            break;
+                        };
+                        if next["message"]["role"] == "user" {
+                            break;
+                        }
+                        parent = next["parentId"].as_str();
+                    }
+                    false
+                })
+        } else {
+            false
+        };
+        panic!(
+            "Native Stop retry failed: status={retry_status} pending={} stop_recorded={} cleanup_confirmed={} receipts={} aborted_entries={} tagged_inputs={} matching_ancestry={}",
+            row["pending_attempt"].is_object(),
+            row["pending_attempt"]["stop_operation_id"].is_string(),
+            row["pending_attempt"]["local_cleanup_verified"] == true,
+            row["attempt_settlements"].as_array().map_or(0, Vec::len),
+            entries
+                .iter()
+                .filter(|entry| entry["message"]["stopReason"] == "aborted")
+                .count(),
+            inputs.len(),
+            ancestry
+        );
+    }
     let retry_epoch = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let history = request(router, &live, None).await;

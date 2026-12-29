@@ -10,6 +10,10 @@ export type Source = { kind: 'conversation' } | { kind: 'jira'; query: string } 
 export interface Limits {
   /** No longer a limit (373ee7c: lanes all run at once); the engine still accepts and stores it. */
   slots?: number;
+  managerCheckSeconds?: number;
+  /** Zero or omitted means no ChatGPT-specific cap. */
+  dailyGptTokens?: number;
+  /** Zero means no local team cap; provider limits still apply. */
   dailyTokens: number;
   exhaustion: 'pause' | 'smaller';
   smallerModels: Record<string, Model>;
@@ -22,6 +26,7 @@ export interface LaneSpec {
   environment: 'worktree' | 'docker' | 'project';
   dockerImage?: string | null;
   mode: 'ask_edits' | 'allow_edits' | 'plan_first' | 'allow_all';
+  /** Zero means no separate lane cap; the team cap still applies. */
   dailyTokens: number;
   deadline: string | null;
   showStatus: boolean;
@@ -48,7 +53,7 @@ export interface Session {
   /** The Manager only (teams.rs, 699bb00): a wake is queued for it, so it is "starting". */
   wakePending?: boolean;
 }
-export interface Budget { day: string; used: number; limit: number; estimated: boolean }
+export interface Budget { day: string; used: number; limit: number; estimated: boolean; providerUsage?: { providers: Record<string, number>; unattributed: number } }
 export interface Lane extends LaneSpec {
   id: Id; session: Session | null; budget: Budget; taskId: Id | null;
   state: 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'needs_you' | 'stopped' | 'interrupted';
@@ -104,7 +109,7 @@ export interface Team {
 }
 export type Command =
   | { kind: 'create'; spec: TeamSpec }
-  | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
+  | { kind: 'configure'; changes: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>>; expected?: Partial<Pick<TeamSpec,'name'|'managerModel'|'source'|'jobs'|'rules'|'limits'>> }
   | { kind: 'save_template'; name: string }
   | { kind: 'retry_plan' }
   | { kind: 'retry_task'; taskId: Id; checkpointEntryId: Id }
@@ -112,7 +117,7 @@ export type Command =
   | { kind: 'reopen_pull'; actionId: Id }
   | { kind: 'approve_plan'; planRevision: number }
   | { kind: 'add_lane'; spec: LaneSpec }
-  | { kind: 'edit_lane'; laneId: Id; changes: Partial<LaneSpec> }
+  | { kind: 'edit_lane'; laneId: Id; changes: Partial<LaneSpec>; expected?: Partial<LaneSpec> }
   | { kind: 'remove_lane' | 'pause_lane' | 'resume_lane' | 'handover_lane' | 'stop_lane'; laneId: Id }
   | { kind: 'pause_team' | 'resume_team' | 'handover_team' | 'stop_team' | 'delete_team' }
   | { kind: 'stop_provider'; provider: string }
@@ -133,10 +138,20 @@ export interface AppliedEditCounts { added: number; removed: number; files: numb
 /** review is the automatic review's verdict when one finished (e.g. "Passed"), else null. */
 export interface SoloTask { id: Id; chatId: Id; title: string; status: string; reviewPending: boolean; review?: string | null }
 /** A message to a chat (POST /api/chats/{id}/messages), as the engine's Input takes it. */
-export interface ChatMessage { text: string; chat_model: string; run_model: string; /** Left out for a chat with no folder, as the engine's own start route (POST /api/runs) sends it. */ mode?: string; auto: boolean; manual: boolean; request_id: string }
+export interface ChatMessage { text: string; chat_model: string; run_model: string; /** Left out for a chat with no folder, as the engine's own start route (POST /api/runs) sends it. */ mode?: string; auto: boolean; manual: boolean; request_id: string; recovery_run_id?: string }
 /** One solo run read by its id: its own chat's messages and its own patch (GET /api/projects/{id}/runs/{run}/conversation). */
 export interface SoloConversation {
   runId: Id; chatId: Id; status: string; reviewPending: boolean; review: { verdict: string; criteria: string } | null;
+  recoveryCompleted?: boolean;
+  initialRetryEligible?: boolean;
+  initialRetryIdentity?: string | null;
+  replyRetryEligible?: boolean;
+  replyRetryIdentity?: string | null;
+  replyRetryNotStarted?: boolean;
+  mailRecovery?: MailRecovery | null;
+  initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
+  activeRecoveryRunId?: string | null;
+  unknownRecovery?: { chatId: Id; dispatchId: Id } | null;
   patch: string; model: string;
   /** Paths of successful direct edits that have no proposal patch. */
   directEditPaths?: string[];
@@ -147,6 +162,9 @@ export interface SoloConversation {
   nativeSession?: { projectId: string; sessionId: string } | null;
   /** Whether the chat's current Pi writer is active, independent of the old run's status. */
   chatBusy?: boolean;
+  /** Verified native session entries, including the provider stop reason for finished replies. */
+  recoveryEntry?: string | null;
+  nativeEvents?: { entry?: string | null; role?: string | null; stopReason?: string | null }[] | null;
   /** steps: the turn's steps on the reply that ended it, when the engine sends them (app/ui/steps.tsx readSteps). */
   messages: { speaker: string; text: string; runId: Id | null; steps?: unknown }[];
 }
@@ -195,14 +213,18 @@ export interface SessionInputResult { accepted: boolean; request_id?: Id; status
 export interface SessionStop { epoch: Id }
 export interface NativeSessionStatus {
   state: 'idle' | 'starting' | 'working'; owner: NativeOwner | null; context: NativeContext | null;
+  stopTurnId?: Id | null;
+  unknownRecovery?: { chatId: Id; dispatchId: Id } | null;
   approvals: NativeEditApproval[]; held: HeldMessage[];
 }
+export interface MailRecovery { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; laterEvidence?: number; unknownDeliveries?: { key: string; source: string | null; nonce?: string | null; canDecide?: boolean }[] }
 
 /** Also accepts 0.1 histories and an empty conversation before the first inspection. */
 export interface NativeConversation extends Partial<NativeSessionStatus> {
   version: 1; session: Id; revision: string; entries?: NativeEntry[];
   unresolved?: { entry: Id; call: Id; tool: string; path: string | null }[];
   live_inputs?: NativeLiveInput[];
+  mailRecovery?: MailRecovery | null;
 }
 
 /** The live 0.2 endpoint always supplies the current status, including on revision polls. */

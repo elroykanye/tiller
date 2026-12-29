@@ -1,7 +1,8 @@
 use super::{
     App, Chat, ChatJob, DeliveryMode, Message, ProjectReference, ResultJson, Run, Workbench,
-    active, add_message, chat_context, error, evidence_now, launch_chat, model, origin, persist,
-    queue_order, queued_evidence, runs_on, schedule, transcript_context, verification_settings,
+    active, add_message, chat_context, error, evidence_now, launch_chat, model, native_wake_active,
+    origin, persist, queue_order, queued_evidence, runs_on, schedule, transcript_context,
+    verification_settings,
 };
 use axum::{
     Json,
@@ -83,6 +84,7 @@ pub(super) fn enqueue(
     let run_id = uuid::Uuid::new_v4().to_string();
     let build = options.mode == "Build";
     data.runs.push(Run {
+        initial_generation: Some(uuid::Uuid::new_v4().to_string()),
         id: run_id.clone(),
         chat_id: id,
         goal: goal.into(),
@@ -998,6 +1000,12 @@ async fn spawn_agent(
         .map(|p| std::path::Path::new(&p.root));
     let id = if let Some(ref native) = managed {
         let id = if brief.fork {
+            // A live parent owns its reservation, so nested forks cannot take a
+            // second lock. Until delegation is supported, do not fork a parent
+            // carrying a durable unresolved supervised attempt.
+            registry
+                .ensure_admission_resolved(source)
+                .map_err(|e| e.to_string())?;
             let history = registry.entries(source).map_err(|e| e.to_string())?;
             let leaf = history
                 .last()
@@ -1268,12 +1276,12 @@ pub(super) struct ChatCompletion {
 const MAX_QUEUED_PER_CHAT: usize = 16;
 const EXCHANGE_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 
-fn complete(data: &mut Workbench, id: &str, outcome: &Result<String, String>, limit: usize) {
+fn complete(data: &mut Workbench, id: &str, outcome: &Result<String, String>, _limit: usize) {
     let (status, text) = match outcome {
         Ok(reply) => (ExchangeStatus::Replied, reply),
         Err(problem) => (ExchangeStatus::Failed, problem),
     };
-    let text: String = text.chars().take(limit).collect();
+    let text = text.clone();
     let answered_at = evidence_now();
     for exchange in data
         .chats
@@ -1453,32 +1461,64 @@ async fn ask(
         true,
     )
     .await?;
-    let Some(answer) = answer else {
-        let data = app.data.lock().await;
-        let status = data
-            .chats
-            .iter()
-            .find(|c| c.id == target)
-            .and_then(|c| {
-                c.messages
-                    .iter()
-                    .rev()
-                    .filter_map(|m| m.exchange.as_ref())
-                    .find(|e| e.id == id)
-            })
-            .map(|e| e.status);
-        return Ok(
-            json!({"chat_id":target,"title":super::chat_titles::shown(&recipient.title),"provider":recipient.model,"exchange_id":id,"status":status}),
-        );
+    let waiting = async {
+        if let Some(answer) = answer {
+            answer
+                .await
+                .map_err(|_| "The other chat stopped before replying.".to_owned())?
+        } else {
+            wait_for_exchange(app, source, &id).await
+        }
     };
-    let reply = tokio::time::timeout(Duration::from_secs(settings.reply_timeout_seconds), answer)
-        .await
-        .map_err(|_| "The other chat is still working. Its reply will appear on the session exchange card.")?
-        .map_err(|_| "The other chat stopped before replying.")??;
-    let reply: String = reply.chars().take(settings.reply_limit).collect();
-    Ok(
-        json!({"chat_id":target,"title":super::chat_titles::shown(&recipient.title),"provider":recipient.model,"reply":reply}),
+    let reply = match tokio::time::timeout(
+        Duration::from_secs(settings.reply_timeout_seconds),
+        waiting,
     )
+    .await
+    {
+        Ok(reply) => reply?,
+        Err(_) => {
+            return Ok(
+                json!({"chat_id":target,"title":super::chat_titles::shown(&recipient.title),"provider":recipient.model,"exchange_id":id,"status":"waiting","message":"The other chat is still working. Its reply will appear on the session exchange card."}),
+            );
+        }
+    };
+    Ok(
+        json!({"chat_id":target,"title":super::chat_titles::shown(&recipient.title),"provider":recipient.model,"exchange_id":id,"reply":reply}),
+    )
+}
+
+// Queued questions have no live oneshot receiver. Follow persisted workspace
+// changes, so a busy recipient's eventual reply reaches the waiting tool too.
+async fn wait_for_exchange(app: &App, source: &str, id: &str) -> Result<String, String> {
+    let mut changes = app.workspace_sync.subscribe();
+    loop {
+        let state = {
+            let data = app.data.lock().await;
+            data.chats
+                .iter()
+                .find(|chat| chat.id == source && !chat.archived)
+                .and_then(|chat| {
+                    chat.messages
+                        .iter()
+                        .filter_map(|message| message.exchange.as_ref())
+                        .find(|exchange| exchange.id == id && !exchange.incoming)
+                })
+                .map(|exchange| (exchange.status, exchange.reply.clone()))
+        };
+        match state {
+            Some((ExchangeStatus::Replied, Some(reply))) => return Ok(reply),
+            Some((ExchangeStatus::Failed, reason)) => {
+                return Err(reason.unwrap_or_else(|| "The other chat could not reply.".into()));
+            }
+            Some(_) => {}
+            None => return Err("The session exchange is no longer available.".into()),
+        }
+        changes
+            .changed()
+            .await
+            .map_err(|_| "The workspace stopped before the other chat replied.".to_owned())?;
+    }
 }
 
 async fn reply_peer(
@@ -1633,8 +1673,11 @@ async fn begin_exchange(
                 })
                 .map(|r| r.id.clone())
         });
-    let busy = data.chats[to].busy || jobs.contains_key(target) || live_session.is_some();
-    if !busy && data.chats[to].retry_message.is_some() {
+    let waking = native_wake_active(app, target);
+    let unresolved_attempt = data.chats[to].pending_attempt.is_some();
+    let busy = data.chats[to].busy || jobs.contains_key(target) || live_session.is_some() || waking;
+    if !busy && (data.chats[to].retry_message.is_some() || data.chats[to].pending_attempt.is_some())
+    {
         return Err("That chat has an unanswered turn. Resolve its retry before asking it another question.".into());
     }
     let sender = data.chats[from].clone();
@@ -1745,7 +1788,10 @@ async fn begin_exchange(
         if !busy {
             dispatch_queued(app, &mut jobs, &mut data, target);
         }
-        if !held && let Some(session) = live_session {
+        if !held
+            && !unresolved_attempt
+            && let Some(session) = live_session
+        {
             drop(data);
             drop(jobs);
             let notice = format!(
@@ -1816,6 +1862,7 @@ fn launch_exchange(
             exchange_id: id.into(),
             reply_limit,
         }),
+        None,
     );
     answer
 }
@@ -1827,14 +1874,15 @@ pub(super) fn dispatch_queued(
     target: &str,
 ) {
     let settings = app.engine.harness_settings();
-    if jobs.contains_key(target) {
+    if jobs.contains_key(target) || native_wake_active(app, target) {
         return;
     }
-    let Some(to) = data
-        .chats
-        .iter()
-        .position(|chat| chat.id == target && !chat.busy && chat.retry_message.is_none())
-    else {
+    let Some(to) = data.chats.iter().position(|chat| {
+        chat.id == target
+            && !chat.busy
+            && chat.retry_message.is_none()
+            && chat.pending_attempt.is_none()
+    }) else {
         return;
     };
     while let Some((question, source)) = data.chats[to].messages.iter().find_map(|message| {
@@ -2148,6 +2196,104 @@ mod team_review_wake_tests {
 mod shown_title_tests {
     use super::super::new_chat;
     use super::*;
+
+    #[tokio::test]
+    async fn queued_exchange_wakes_on_the_saved_reply() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = super::super::Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let mut sender = new_chat("sender".into(), None);
+        let mut recipient = new_chat("recipient".into(), None);
+        exchange_message(
+            &mut sender,
+            &recipient,
+            "question",
+            "exchange",
+            false,
+            false,
+            ExchangeStatus::Queued,
+            1,
+        );
+        exchange_message(
+            &mut recipient,
+            &sender,
+            "question",
+            "exchange",
+            false,
+            true,
+            ExchangeStatus::Queued,
+            1,
+        );
+        {
+            let mut data = app.data.lock().await;
+            data.chats.extend([sender, recipient]);
+            persist(&app, &mut data).unwrap();
+        }
+        let waiting_app = app.clone();
+        let waiter =
+            tokio::spawn(
+                async move { wait_for_exchange(&waiting_app, "sender", "exchange").await },
+            );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(
+            !waiter.is_finished(),
+            "a queued question must wait for its reply"
+        );
+        {
+            let mut data = app.data.lock().await;
+            complete(&mut data, "exchange", &Ok("full reply".into()), 6000);
+            persist(&app, &mut data).unwrap();
+        }
+        let reply = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply, "full reply");
+    }
+
+    #[test]
+    fn peer_exchange_keeps_the_entire_unicode_reply_on_both_cards() {
+        let mut data = Workbench::default();
+        let mut sender = new_chat("sender".into(), None);
+        let mut recipient = new_chat("recipient".into(), None);
+        exchange_message(
+            &mut sender,
+            &recipient,
+            "question",
+            "exchange",
+            false,
+            false,
+            ExchangeStatus::Pending,
+            1,
+        );
+        exchange_message(
+            &mut recipient,
+            &sender,
+            "question",
+            "exchange",
+            false,
+            true,
+            ExchangeStatus::Pending,
+            1,
+        );
+        data.chats.extend([sender, recipient]);
+        let reply = format!("{} important ending", "é".repeat(7000));
+        complete(&mut data, "exchange", &Ok(reply.clone()), 6000);
+        for chat in &data.chats {
+            assert_eq!(
+                chat.messages
+                    .last()
+                    .unwrap()
+                    .exchange
+                    .as_ref()
+                    .unwrap()
+                    .reply
+                    .as_deref(),
+                Some(reply.as_str())
+            );
+        }
+    }
 
     #[test]
     fn other_chats_are_listed_without_the_keys_in_old_titles_and_goals() {

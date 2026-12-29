@@ -42,6 +42,28 @@ it('shows the exact edit request and records an explicit decision', async () => 
   expect(await screen.findByText('Rejection recorded. Waiting for Pi.')).toHaveAttribute('role', 'status');
 });
 
+it('stops the exact observed chat turn', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => path.endsWith('/stop')
+    ? { requested: true } as never
+    : { ...session, state: 'working', owner: { surface: 'desktop', epoch: 'epoch' }, stopTurnId: 'turn-a' } as never);
+  render(<NativeSessionView project="p" session="s" title="A session" onBack={() => {}} />);
+  const stop = await screen.findByRole('button', { name: 'Stop' });
+  await waitFor(() => expect(stop).toBeEnabled());
+  fireEvent.click(stop);
+  await waitFor(() => expect(request).toHaveBeenCalledWith('v1/projects/p/sessions/s/stop', { epoch: 'epoch', turn_id: 'turn-a' }));
+});
+
+it('requires confirmation before continuing an unknown attempt without replay', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => path.endsWith('/reply')
+    ? { ok: true } as never
+    : { ...session, unknownRecovery: { chatId: 'c', dispatchId: 'attempt-a' } } as never);
+  render(<NativeSessionView project="p" session="s" title="A session" onBack={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue without replay' }));
+  expect(screen.getByRole('dialog', { name: 'Continue without replay' })).toHaveTextContent('will not be sent again');
+  fireEvent.click(screen.getByRole('button', { name: /^Continue$/ }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('chats/c/reply', { action: 'continue_without_replay', expected_dispatch_id: 'attempt-a' }));
+});
+
 it('asks before discarding an unsent message when leaving the session', async () => {
   vi.mocked(request).mockReset().mockResolvedValue(session);
   const back = vi.fn();

@@ -1,7 +1,7 @@
-import {watch,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
+import {watch,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync,openSync,closeSync,fsyncSync,lstatSync,fstatSync,constants} from 'node:fs';
 import {join} from 'node:path';
 import {createConnection} from 'node:net';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 
 // Linux allows each user a small number of file watchers across every open app (128 by default). Without one left,
 // look at the folder on a timer: a refused watcher must not refuse an edit approval or leave team messages unread.
@@ -40,7 +40,7 @@ export function service(lease,session,entry,operation,args,request,signal) {
     signal?.addEventListener('abort',cancel,{once:true});
     socket.on('close',()=>signal?.removeEventListener('abort',cancel));
     socket.setTimeout(serviceTimeout(operation),()=>socket.destroy(Error('Tiller service timed out.')));
-    socket.on('error',reject);
+    socket.on('error',error=>{error.tillerTransport=true;reject(error);});
     socket.on('connect',()=>socket.write(JSON.stringify({v:1,session,epoch:lease.epoch,entry,operation,args,request})+'\n'));
     socket.on('data',chunk=>{
       buffer+=chunk;
@@ -48,10 +48,10 @@ export function service(lease,session,entry,operation,args,request,signal) {
       if(buffer.endsWith('\n')){
         socket.end();
         try{const reply=JSON.parse(buffer);if(reply.error)reject(Error(reply.error));else resolve(reply.result);}
-        catch(e){reject(e);}
+        catch(e){e.tillerTransport=true;reject(e);}
       }
     });
-    socket.on('end',()=>{if(!buffer.endsWith('\n'))reject(Error('Tiller service closed the connection.'));});
+    socket.on('end',()=>{if(!buffer.endsWith('\n')){const error=Error('Tiller service closed the connection.');error.tillerTransport=true;reject(error);}});
     if(signal?.aborted)cancel();
   });
 }
@@ -59,17 +59,131 @@ export function service(lease,session,entry,operation,args,request,signal) {
 export function installMail(pi,lease){
   const messages=join(lease.dir,'mail');
   mkdirSync(messages,{recursive:true,mode:0o700});
-  let watcher,ctx,draining=false,again=false,external=false;
+  const recovery=join(messages,'recovery');
+  mkdirSync(recovery,{recursive:true,mode:0o700});
+  const recoveryName=(kind,id)=>kind+'-'+createHash('sha256').update(id).digest('hex')+'.json';
+  function noRedelivery(key){
+    const path=join(recovery,recoveryName('no-redelivery',key));
+    let info;
+    try{info=lstatSync(path);}catch(error){if(error.code==='ENOENT')return false;throw error;}
+    if(!info.isFile() || info.isSymbolicLink() || info.size>1048576)throw Error('Invalid delivery disposition.');
+    const readEvidence=file=>{
+      const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW);
+      try{
+        const info=fstatSync(fd);
+        if(!info.isFile() || info.size>1048576)throw Error('Invalid delivery evidence.');
+        return readFileSync(fd);
+      }finally{closeSync(fd);}
+    };
+    const decision=JSON.parse(readEvidence(path));
+    const admissionBytes=readEvidence(join(recovery,recoveryName('admission',key)));
+    const envelopeBytes=readEvidence(join(messages,key+'.json'));
+    const admission=JSON.parse(admissionBytes), envelope=JSON.parse(envelopeBytes);
+    const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+    if(decision.version!==1 || decision.kind!=='no_redelivery' || decision.session!==ctx.sessionManager.getSessionId()
+        || decision.key!==key || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(decision.decision??'')
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(decision.nonce??'')
+        || admission.version!==1 || admission.session!==decision.session || admission.key!==key || admission.nonce!==decision.nonce
+        || envelope.version!==1 || envelope.target!==decision.session || envelope.key!==key
+        || decision.admissionSha256!==digest(admissionBytes) || decision.envelopeSha256!==digest(envelopeBytes))throw Error('Saved delivery disposition does not match its evidence.');
+    return true;
+  }
+  function saveRecovery(kind,id,value){
+    const path=join(recovery,recoveryName(kind,id));
+    const encoded=JSON.stringify(value);
+    if(existsSync(path)){
+      if(readFileSync(path,'utf8')!==encoded)throw Error('Mail recovery identity changed.');
+      return;
+    }
+    const temporary=path+'.tmp-'+randomUUID();
+    writeFileSync(temporary,encoded,{flag:'wx',mode:0o600,flush:true});
+    try{renameSync(temporary,path);}finally{if(existsSync(temporary))unlinkSync(temporary);}
+    const fd=openSync(recovery,'r');try{fsyncSync(fd);}finally{closeSync(fd);}
+  }
+  function removeRecovery(kind,id){
+    if(kind==='admission' && noRedelivery(id))return;
+    try{unlinkSync(join(recovery,recoveryName(kind,id)));}catch(error){if(error.code!=='ENOENT')throw error;}
+    const fd=openSync(recovery,'r');try{fsyncSync(fd);}finally{closeSync(fd);}
+  }
+  let watcher,ctx,draining=false,again=false,external=false,stopDeferred,stopRetryTimer,stopRetryDelay=250,stopListening=false,headlessIdleTimer;
   const queued=new Set();
-  let closing=false;
+  let closing=false,retiring=false,retirementAcknowledged=false,retirementGeneration,retirementTimer,settlementHandlers=0,settlementTimer,settlementRunning=false,settlementDelay=1000;
+  const pendingMailTurns=new Map();
+  const unsettledMail=new Set();
+  const supervisedClaim=process.env.TILLER_NATIVE_CLAIM_KEY;
+  const recoveryOnly=process.env.TILLER_NATIVE_RECOVERY_ONLY;
+  if(supervisedClaim && !/^peer:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(supervisedClaim))throw Error('Invalid supervised claim identity.');
+  if(recoveryOnly && !/^peer:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(recoveryOnly))throw Error('Invalid recovery claim identity.');
+  const onSettlement=handler=>pi.on('agent_settled',async(...args)=>{
+    settlementHandlers++;
+    try{return await handler(...args);}
+    finally{
+      settlementHandlers--;checkRetirement();
+      if(process.env.TILLER_NATIVE_SURFACE==='headless')setImmediate(()=>{void drain().then(()=>closeHeadless(ctx)).catch(reportError);});
+    }
+  });
+  const retirementRequest=join(lease.dir,'mail-retire-'+lease.epoch);
+  const retirementAck=join(lease.dir,'mail-retired-'+lease.epoch);
+  // The owner of mail admission also closes that admission before it
+  // acknowledges retirement. A gate may still be awaiting the service.
+  function checkRetirement(){
+    if(retiring && retirementAcknowledged && !existsSync(retirementRequest)){
+      retiring=false;retirementAcknowledged=false;retirementGeneration=undefined;
+      try{unlinkSync(retirementAck);}catch(error){if(error.code!=='ENOENT')reportError(error);}
+      setImmediate(startDrain);
+      return;
+    }
+    if(existsSync(retirementRequest)){
+      let request;
+      try{request=JSON.parse(readFileSync(retirementRequest,'utf8'));}catch{return;}
+      if(request?.version!==1 || request.epoch!==lease.epoch || request.pid!==process.pid || typeof request.request!=='string')return;
+      if(request.request!==retirementGeneration){retirementGeneration=request.request;retirementAcknowledged=false;}
+      retiring=true;
+    }
+    if(!retiring || retirementAcknowledged || closing || !ctx || draining || settlementHandlers || settlementRunning || pendingMailTurns.size || unsettledMail.size || !ctx.isIdle())return;
+    receipts();
+    if(queued.size)return;
+    try{
+      writeFileSync(retirementAck,JSON.stringify({epoch:lease.epoch,pid:process.pid,request:retirementGeneration}),{mode:0o600});
+      retirementAcknowledged=true;
+    }catch(error){reportError(error);}
+  }
   function closeDeliveryWatch(){
     closing=true;
     watcher?.close();
+    clearTimeout(stopRetryTimer);
+    clearTimeout(headlessIdleTimer);headlessIdleTimer=undefined;
+    clearInterval(retirementTimer);
+    clearTimeout(settlementTimer);
+    process.off('tiller:mail-settled',onMailSettled);
+    if(stopListening){process.off('tiller:operation-stop-finished',onStopFinished);stopListening=false;}
+  }
+  function pendingStopMail(){
+    if(stopDeferred && noRedelivery(stopDeferred))stopDeferred=undefined;
+    if(stopDeferred && (!existsSync(join(messages,stopDeferred+'.json')) || existsSync(join(messages,stopDeferred+'.received'))))stopDeferred=undefined;
+    return !!stopDeferred;
   }
   function closeHeadless(context){
-    if(closing)return;
+    if(!context)return;
+    const claimNonce=supervisedClaim && pendingMailTurns.get(supervisedClaim);
+    const claimReady=claimNonce && existsSync(join(recovery,recoveryName('observed',supervisedClaim)))
+      && readdirSync(recovery).filter(name=>name.startsWith('settlement-')&&name.endsWith('.json')).some(name=>{
+        const saved=JSON.parse(readFileSync(join(recovery,name),'utf8'));
+        return saved.session===context.sessionManager.getSessionId() && saved.key===supervisedClaim
+          && saved.nonce===claimNonce && saved.operation==='delivery_settled';
+      });
+    if(closing || retiring || !context || !context.isIdle() || draining || queued.size || pendingStopMail()
+        || settlementHandlers || settlementRunning || (!claimReady && (pendingMailTurns.size || unsettledMail.size)))return;
     closeDeliveryWatch();
     context.shutdown();
+  }
+  function scheduleHeadlessIdle(){
+    if(closing || headlessIdleTimer || process.env.TILLER_NATIVE_SURFACE!=='headless')return;
+    headlessIdleTimer=setTimeout(()=>{
+      headlessIdleTimer=undefined;
+      void drain().then(()=>closeHeadless(ctx)).catch(reportError).finally(scheduleHeadlessIdle);
+    },5000);
+    headlessIdleTimer.unref();
   }
   const txt={type:'string'};
   lease.tools=new Set();
@@ -79,11 +193,12 @@ export function installMail(pi,lease){
       async execute(_id,args,_signal,_update,context){
         const result=await service(lease,context.sessionManager.getSessionId(),context.sessionManager.getLeafId(),name,args,_id,
           ['prepare_npm_dependencies','script_run'].includes(name)?_signal:undefined);
-        return {content:[{type:'text',text:JSON.stringify(result)}],details:{}};
+        const failed=name==='script_run' && (result?.timedOut===true || result?.exitCode!==0);
+        return {content:[{type:'text',text:JSON.stringify(result)}],details:{},...(failed?{isError:true}:{})};
       }});
   }
   register('script_list','List built-in and user-configured script connectors.',{});
-  register('script_run','Request approval to run a built-in or configured script with explicit arguments and its declared keys.',{name:txt,arguments:{type:'array',items:txt,maxItems:32}},['name','arguments']);
+  register('script_run','Request approval to run a built-in or configured script with explicit arguments and its declared keys. The default timeout is 300 seconds; choose 1–600 seconds if needed.',{name:txt,arguments:{type:'array',items:txt,maxItems:32},timeout_seconds:{type:'integer',minimum:1,maximum:600}},['name','arguments']);
   register('pa_status','Inspect all open teams, their managers, activity and budgets. Messaging requires a per-team grant.',{});
   register('pa_team_details','Inspect an open team’s overview, or page its tasks, lanes, inbox or channel.',{projectId:txt,teamId:txt,section:txt,id:txt,offset:{type:'integer',minimum:0}},['projectId','teamId']);
   register('pa_message','Ask the manager of a team granted for messaging. The answer returns to this Pi session.',{projectId:txt,teamId:txt,message:txt},['projectId','teamId','message']);
@@ -213,11 +328,13 @@ export function installMail(pi,lease){
   }
   const stopped=()=>existsSync(join(lease.dir,'stop-'+lease.epoch));
   async function drain(atToolBoundary=false){
+    if(recoveryOnly)return;
     if(draining){again=true;return;}
     // Ordinary mail is its own turn. At the end of a tool batch Pi can deliver
     // a result for the originating human task before the next model request.
-    if(closing||stopped()||(atToolBoundary?ctx.isIdle():!ctx.isIdle()))return;
+    if(closing||retiring||existsSync(retirementRequest)||stopped()||(atToolBoundary?ctx.isIdle():!ctx.isIdle()))return;
     draining=true;
+    const retryingStoppedMail=!!stopDeferred;
     try{
       do{
         again=false;
@@ -227,50 +344,270 @@ export function installMail(pi,lease){
           if(atToolBoundary&&!name.startsWith('result:'))continue;
           if(existsSync(join(messages,name.slice(0,-5)+'.received')))continue;
           const mail=JSON.parse(readFileSync(join(messages,name),'utf8'));
+          // Only the assignment and its own bound result may enter this
+          // supervised writer. The service still validates result authority.
+          if(supervisedClaim && mail.key!==supervisedClaim && mail.key!==`result:${supervisedClaim}`)continue;
           if(mail.v!==undefined||mail.version!==1||name!==mail.key+'.json'||mail.target!==ctx.sessionManager.getSessionId()||seen.has(mail.key)||queued.has(mail.key))continue;
+          if(noRedelivery(mail.key))continue;
+          // The server currently authorizes one active delivery per turn.
+          // Keep later envelopes on disk until the admitted one is settled.
+          if(pendingMailTurns.size)continue;
           if(!ctx.sessionManager.getSessionFile() || !existsSync(ctx.sessionManager.getSessionFile()))pi.appendEntry('tiller.start',{session:ctx.sessionManager.getSessionId()});
           const gate=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),
             'delivery_gate',{key:mail.key,at_tool_boundary:atToolBoundary},'receive-'+mail.key);
           if(closing)return;
-          if(gate.held || gate.waiting_for_slot)continue;
+          if(gate.held || gate.waiting_for_slot){if(stopDeferred===mail.key)stopDeferred=undefined;continue;}
           if(gate.expired){
+            if(stopDeferred===mail.key)stopDeferred=undefined;
             if(!ctx.sessionManager.getLeafId())pi.appendEntry('tiller.start',{session:ctx.sessionManager.getSessionId()});
             await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'delivery_expired',{key:mail.key},'expired-'+mail.key);
             continue;
           }
-          if(!gate.allowed)return;
+          if(!gate.allowed){if(stopDeferred===mail.key)stopDeferred=undefined;return;}
           // Checking the service can yield while a human starts a turn.
-          if(closing||stopped()||(atToolBoundary?ctx.isIdle():!ctx.isIdle()))return;
+          if(closing||retiring||existsSync(retirementRequest)||stopped()||(atToolBoundary?ctx.isIdle():!ctx.isIdle())){
+            if(!closing && !stopped() && ctx.isIdle())again=true;
+            return;
+          }
           if(atToolBoundary&&!gate.in_turn)continue;
+          if(noRedelivery(mail.key))continue;
           queued.add(mail.key);
           try{
             const assignment=mail.key.startsWith('peer:')&&mail.delivery?.assignment===true&&mail.delivery?.allow_review_edits===true;
             const checks=assignment&&mail.delivery?.authority?.checks==='read_only_local';
             const header=mail.key.startsWith('team-plan')?planningHeader:assignment?assignmentHeader:mail.delivery?.review_of?reviewHeader:notificationHeader;
-            await pi.sendMessage({customType:'tiller.delivery',content:header+JSON.stringify({from:mail.source,message:mail.text,sandbox_checks:checks||undefined,assignment_result:mail.delivery?.assignment_result,review_result:mail.delivery?.review_result,task:mail.delivery?.task}),display:true,
-              details:{key:mail.key,source:mail.source,origin_entry:mail.origin_entry,delivery:mail.delivery,in_turn:gate.in_turn??undefined}},
+            const mailNonce=mail.key.startsWith('idle:')?undefined:randomUUID();
+            if(mailNonce){
+              saveRecovery('admission',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce:mailNonce,epoch:lease.epoch,at:Date.now(),attempt:supervisedClaim?lease.attempt:undefined});
+              pendingMailTurns.set(mail.key,mailNonce);
+            }
+            await pi.sendMessageAccepted({customType:'tiller.delivery',content:header+JSON.stringify({from:mail.source,message:mail.text,sandbox_checks:checks||undefined,assignment_result:mail.delivery?.assignment_result,review_result:mail.delivery?.review_result,task:mail.delivery?.task}),display:true,
+              details:{key:mail.key,tillerMailNonce:mailNonce,source:mail.source,origin_entry:mail.origin_entry,delivery:mail.delivery,in_turn:gate.in_turn??undefined}},
               atToolBoundary?{triggerTurn:true,deliverAs:'steer'}:{triggerTurn:!mail.key.startsWith('idle:')});
+            if(stopDeferred===mail.key)stopDeferred=undefined;clearTimeout(stopRetryTimer);stopRetryTimer=undefined;stopRetryDelay=250;
             if(mail.key.startsWith('idle:')){receipts();continue;}
             break;
-          }catch(e){queued.delete(mail.key);throw e;}
+          }catch(e){
+            queued.delete(mail.key);
+            if(e?.message==='operation_stopping'){pendingMailTurns.delete(mail.key);removeRecovery('admission',mail.key);stopDeferred=mail.key;return;}
+            const nonce=pendingMailTurns.get(mail.key);
+            if(nonce)saveRecovery('uncertain',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce});
+            throw e;
+          }
         }
       }while(again);
-    }finally{draining=false;}
+    }finally{
+      draining=false;
+      checkRetirement();
+      if(again && !closing)setImmediate(startDrain);
+      else if(pendingStopMail() && !closing)scheduleStopRetry();
+      else if(retryingStoppedMail && !closing && process.env.TILLER_NATIVE_SURFACE==='headless' && ctx.isIdle() && !queued.size)closeHeadless(ctx);
+    }
   }
   const reportError=e=>{
+    if(closing)return;
     const reason=String(e.message).slice(0,350);
     writeFileSync(join(lease.dir,'delivery-error.json'),JSON.stringify({at:Date.now(),reason}),{mode:0o600});
     ctx.ui.notify(reason,'error');
   };
+  // Keep a durable marker until the service has acknowledged the usage receipt.
+  // The service deduplicates by session and Pi entry, including after a timeout.
+  const usageQueue=join(lease.dir,'usage-pending');
+  const unsavedUsage=new Set();
+  const usageFile=entry=>{
+    if(typeof entry!=='string'||!entry||Buffer.byteLength(entry)>128)throw Error('Invalid Pi usage entry.');
+    return Buffer.from(entry).toString('base64url')+'.pending';
+  };
+  const queueUsage=entry=>{
+    mkdirSync(usageQueue,{recursive:true,mode:0o700});
+    writeFileSync(join(usageQueue,usageFile(entry)),'',{flag:'a',mode:0o600});
+  };
+  const sendUsage=async(context,entry)=>{
+    const result=await service(lease,context.sessionManager.getSessionId(),entry,'team_usage',{},'usage-'+entry);
+    if(result==null)throw Error('Tiller could not find the saved usage entry; it will retry before the next request.');
+    try{unlinkSync(join(usageQueue,usageFile(entry)));}catch(error){if(error.code!=='ENOENT')throw error;}
+    unsavedUsage.delete(entry);
+  };
+  const retryUsage=async context=>{
+    for(const entry of lease.unqueuedUsage??[]){queueUsage(entry);lease.unqueuedUsage.delete(entry);}
+    for(const entry of unsavedUsage)queueUsage(entry);
+    if(!existsSync(usageQueue))return;
+    for(const name of readdirSync(usageQueue).sort()){
+      if(!name.endsWith('.pending'))continue;
+      const entry=Buffer.from(name.slice(0,-8),'base64url').toString('utf8');
+      if(usageFile(entry)!==name)throw Error('A pending usage receipt is invalid.');
+      await sendUsage(context,entry);
+    }
+  };
   const startDrain=()=>{void drain().catch(reportError);};
+  async function sendSavedSettlement(record){
+    if(record.version!==1 || record.session!==ctx.sessionManager.getSessionId() || typeof record.request!=='string'
+        || typeof record.entry!=='string' || typeof record.key!=='string' || typeof record.nonce!=='string'
+        || !['team_plan_settled','board_settled','delivery_settled'].includes(record.operation))throw Error('Invalid saved mail settlement.');
+    const input=ctx.sessionManager.getEntries().find(entry=>entry.id===record.deliveryEntry);
+    if(input?.type!=='custom_message' || input.customType!=='tiller.delivery'
+        || input.details?.key!==record.key || input.details?.tillerMailNonce!==record.nonce)throw Error('Saved mail settlement no longer matches its delivery.');
+    const completion=join(recovery,recoveryName('completed',record.request));
+    if(!existsSync(completion)){
+      await service(lease,record.session,record.entry,record.operation,record.args,record.request);
+      saveRecovery('completed',record.request,{version:1,session:record.session,request:record.request,key:record.key,nonce:record.nonce});
+    }else{
+      const saved=JSON.parse(readFileSync(completion,'utf8'));
+      if(saved.version!==1 || saved.session!==record.session || saved.request!==record.request
+          || saved.key!==record.key || saved.nonce!==record.nonce)throw Error('Saved mail settlement completion changed.');
+    }
+    unsettledMail.delete(record.nonce);
+  }
+  function removeSettlementsFor(key,nonce){
+    for(const name of readdirSync(recovery).filter(name=>name.startsWith('settlement-')&&name.endsWith('.json'))){
+      const record=JSON.parse(readFileSync(join(recovery,name),'utf8'));
+      if(name!==recoveryName('settlement',record.request))throw Error('Invalid saved mail settlement name.');
+      if(record.key===key && record.nonce===nonce){removeRecovery('settlement',record.request);removeRecovery('completed',record.request);}
+    }
+  }
+  async function queueSettlement(entry,operation,args,request,nonce){
+    const record={version:1,session:ctx.sessionManager.getSessionId(),entry:ctx.sessionManager.getLeafId(),
+      deliveryEntry:entry.id,key:entry.details.key,nonce,operation,args,request,epoch:lease.epoch};
+    saveRecovery('settlement',request,record);
+    // The supervisor must first observe the worker and its descendants exit.
+    // A later recovery-only owner will submit this exact durable intent.
+    if(supervisedClaim && entry.details.key===supervisedClaim && operation==='delivery_settled')return;
+    await sendSavedSettlement(record);
+  }
+  async function retrySavedSettlements(){
+    if(closing || supervisedClaim || settlementRunning || settlementHandlers || !ctx)return;
+    settlementRunning=true;
+    try{
+      let waiting=false;
+      for(const name of readdirSync(recovery).filter(name=>name.startsWith('settlement-')&&name.endsWith('.json'))){
+        const record=JSON.parse(readFileSync(join(recovery,name),'utf8'));
+        if(name!==recoveryName('settlement',record.request))throw Error('Invalid saved mail settlement name.');
+        if(recoveryOnly && record.key!==recoveryOnly)continue;
+        const observedPath=join(recovery,recoveryName('observed',record.key));
+        if(!existsSync(observedPath)){waiting=true;continue;}
+        const observed=JSON.parse(readFileSync(observedPath,'utf8'));
+        if(observed.session!==record.session || observed.key!==record.key || observed.nonce!==record.nonce
+            || typeof observed.operationId!=='string' || !observed.operationId)throw Error('Saved mail settlement has no matching completion.');
+        // Team and board use their own keyed records. Only the same writer
+        // epoch may repeat an unconfirmed operation; a replacement owner must
+        // not apply the earlier writer's slot transition as its own.
+        if(record.operation!=='delivery_settled' && record.epoch!==lease.epoch
+            && !existsSync(join(recovery,recoveryName('completed',record.request)))){
+          const result=await service(lease,record.session,record.entry,'mail_settlement_receipt',
+            {settlementRequest:record.request},'reconcile-'+createHash('sha256').update(record.request).digest('hex'));
+          if(result?.confirmed!==true){waiting=true;continue;}
+          saveRecovery('completed',record.request,{version:1,session:record.session,request:record.request,key:record.key,nonce:record.nonce});
+        }
+        unsettledMail.add(record.nonce);
+        await sendSavedSettlement(record);
+        if(pendingMailTurns.get(record.key)===record.nonce){
+          saveRecovery('ready',record.key,{version:1,session:record.session,key:record.key,nonce:record.nonce});
+          removeSettlementsFor(record.key,record.nonce);
+          removeRecovery('admission',record.key);removeRecovery('observed',record.key);removeRecovery('ready',record.key);removeRecovery('uncertain',record.key);pendingMailTurns.delete(record.key);
+        }
+      }
+      settlementDelay=waiting?Math.min(settlementDelay*2,30000):1000;
+    }catch(error){reportError(error);settlementDelay=Math.min(settlementDelay*2,30000);}
+    finally{
+      settlementRunning=false;
+      if(!closing && readdirSync(recovery).some(name=>name.startsWith('settlement-')&&name.endsWith('.json'))){
+        settlementTimer=setTimeout(()=>{settlementTimer=undefined;void retrySavedSettlements();},settlementDelay);
+        settlementTimer.unref();
+      }else{checkRetirement();if(!closing)setImmediate(startDrain);}
+    }
+  }
+  const scheduleStopRetry=()=>{if(!stopRetryTimer && !closing && pendingStopMail()){const delay=stopRetryDelay;stopRetryDelay=Math.min(stopRetryDelay*2,4000);stopRetryTimer=setTimeout(()=>{stopRetryTimer=undefined;startDrain();scheduleStopRetry();},delay);stopRetryTimer.unref();}};
+  const onStopFinished=()=>{if(!closing){if(draining)again=true;else setImmediate(startDrain);}};
+  const resumeAfterShutdownCancelled=()=>{
+    if(!closing)return;
+    closing=false;
+    process.on('tiller:mail-settled',onMailSettled);
+    if(!stopListening){process.on('tiller:operation-stop-finished',onStopFinished);stopListening=true;}
+    retirementTimer=setInterval(checkRetirement,250);
+    retirementTimer.unref();
+    watcher=watchFolder(messages,name=>{if(!name||name==='.wake'||name.endsWith('.json'))startDrain();});
+    void retrySavedSettlements();
+    scheduleHeadlessIdle();
+    setImmediate(startDrain);
+  };
+  const onMailSettled=event=>{
+    if(typeof event?.operationId!=='string' || !event.operationId || !Array.isArray(event.deliveries))return;
+    try{
+      for(const item of event.deliveries)if(item && pendingMailTurns.get(item.key)===item.nonce){
+        saveRecovery('observed',item.key,{version:1,session:ctx.sessionManager.getSessionId(),key:item.key,nonce:item.nonce,operationId:event.operationId,ready:!unsettledMail.has(item.nonce)});
+        if(supervisedClaim && item.key===supervisedClaim)continue;
+        if(!unsettledMail.has(item.nonce)){
+          removeSettlementsFor(item.key,item.nonce);
+          removeRecovery('admission',item.key);removeRecovery('observed',item.key);removeRecovery('uncertain',item.key);pendingMailTurns.delete(item.key);
+        }
+      }
+    }catch(error){reportError(error);}
+    checkRetirement();
+    if(supervisedClaim && !closing)setImmediate(()=>closeHeadless(ctx));
+  };
   pi.on('session_start',(_,context)=>{
     ctx=context;
+    let unresolvedAdmission=false;
+    for(const name of readdirSync(recovery).filter(name=>name.startsWith('admission-')&&name.endsWith('.json'))){
+      const saved=JSON.parse(readFileSync(join(recovery,name),'utf8'));
+      if(saved.version!==1 || saved.session!==context.sessionManager.getSessionId() || typeof saved.key!=='string'
+          || typeof saved.nonce!=='string' || name!==recoveryName('admission',saved.key))throw Error('Invalid saved mail admission.');
+      if(recoveryOnly && saved.key!==recoveryOnly)continue;
+      if(noRedelivery(saved.key) && saved.key!==recoveryOnly)continue;
+      const observedPath=join(recovery,recoveryName('observed',saved.key));
+      const observed=existsSync(observedPath)?JSON.parse(readFileSync(observedPath,'utf8')):null;
+      const readyPath=join(recovery,recoveryName('ready',saved.key));
+      const ready=existsSync(readyPath)?JSON.parse(readFileSync(readyPath,'utf8')):null;
+      const pendingSettlement=readdirSync(recovery).filter(file=>file.startsWith('settlement-')&&file.endsWith('.json'))
+        .some(file=>{const record=JSON.parse(readFileSync(join(recovery,file),'utf8'));return record.key===saved.key && record.nonce===saved.nonce;});
+      if(observed?.version===1 && observed.session===saved.session && observed.key===saved.key
+          && observed.nonce===saved.nonce && typeof observed.operationId==='string' && observed.operationId
+          && (observed.ready===true || (ready?.version===1 && ready.session===saved.session && ready.key===saved.key && ready.nonce===saved.nonce)) && !pendingSettlement){
+        removeRecovery('admission',saved.key);removeRecovery('observed',saved.key);removeRecovery('ready',saved.key);removeRecovery('uncertain',saved.key);
+        continue;
+      }
+      pendingMailTurns.set(saved.key,saved.nonce);
+      if(!observed || !pendingSettlement)unresolvedAdmission=true;
+    }
+    if(unresolvedAdmission)reportError(Error('A saved mail delivery needs recovery; it has not been sent again.'));
+    process.on('tiller:mail-settled',onMailSettled);
+    process.on('tiller:headless-shutdown-cancelled',resumeAfterShutdownCancelled);
+    void retrySavedSettlements();
+    if(recoveryOnly){
+      const deadline=setTimeout(()=>{if(!closing){closeDeliveryWatch();context.shutdown();}},30000);
+      deadline.unref();
+    }
+    retirementTimer=setInterval(checkRetirement,250);
+    retirementTimer.unref();
+    if(!stopListening){process.on('tiller:operation-stop-finished',onStopFinished);stopListening=true;}
     watcher=watchFolder(messages,name=>{if(!name||name==='.wake'||name.endsWith('.json'))startDrain();});
     setImmediate(startDrain);
   });
   if(existsSync(join(lease.dir,'team-binding.json'))){
+    lease.allowCompaction=async provider=>{
+      if(!ctx || closing)return false;
+      await retryUsage(ctx);
+      const entry=ctx.sessionManager.getLeafId();
+      if(!entry)return false;
+      const decision=await service(lease,ctx.sessionManager.getSessionId(),entry,'team_compaction_gate',{provider},'compaction-check-'+entry);
+      return decision?.allowed===true;
+    };
+    lease.allowCacheWarm=async()=>{
+      if(!ctx || closing)return false;
+      await retryUsage(ctx);
+      const entry=ctx.sessionManager.getLeafId();
+      if(!entry)return false;
+      const decision=await service(lease,ctx.sessionManager.getSessionId(),entry,'team_cache_warm',{},'warm-check-'+entry);
+      return decision?.allowed===true;
+    };
+    lease.onTeamUsage=entry=>{
+      if(!ctx || closing)return;
+      unsavedUsage.add(entry);
+      try{queueUsage(entry);lease.unqueuedUsage?.delete(entry);void sendUsage(ctx,entry).catch(reportError);}
+      catch(error){reportError(error);}
+    };
     let turnSlot;
-    pi.on('agent_settled',async(_,context)=>{
+    onSettlement(async(_,context)=>{
       if(!turnSlot)return;
       const key=turnSlot;
       try{
@@ -280,6 +617,7 @@ export function installMail(pi,lease){
     });
     pi.on('before_provider_request',async(_,context)=>{
       try{
+        await retryUsage(context);
         const entry=context.sessionManager.getLeafId();
         const decision=await service(lease,context.sessionManager.getSessionId(),entry,'team_request',{model:{provider:context.model?.provider,id:context.model?.id}},'provider-'+entry);
         if(decision.allowed){turnSlot=decision.turnSlot??turnSlot;return;}
@@ -314,22 +652,31 @@ export function installMail(pi,lease){
     if(existsSync(join(lease.dir,'team-binding.json'))){
       const message=[...ctx.sessionManager.getBranch()].reverse().find(e=>e.type==='message'&&e.message?.role==='assistant');
       if(message){
+        if(event.message?.usage){
+          unsavedUsage.add(message.id);
+          try{queueUsage(message.id);}catch(error){reportError(error);}
+        }
         const current=live;live=undefined;
         if(current?.timer){clearTimeout(current.timer);current.timer=null;}
         if(current)await flushLive(current).catch(reportError);
         await service(lease,ctx.sessionManager.getSessionId(),message.id,'team_reply',current?{streamId:current.id}:{},'reply-'+message.id).catch(reportError);
-        if(event.message?.usage)await service(lease,ctx.sessionManager.getSessionId(),message.id,'team_usage',{},'usage-'+message.id).catch(reportError);
+        if(event.message?.usage){
+          try{queueUsage(message.id);await sendUsage(ctx,message.id);}catch(error){reportError(error);}
+        }
       }
     }
     if(!external&&event.toolResults.length>0&&event.message?.stopReason==='toolUse')
       await drain(true).catch(reportError);
   });
-  pi.on('agent_settled',async event=>{
+  onSettlement(async event=>{
     receipts();
     const branch=ctx.sessionManager.getBranch();
+    const deliveries=Array.isArray(event.tillerMailDeliveries)?event.tillerMailDeliveries:[];
+    const expected=new Map(deliveries.filter(item=>item && pendingMailTurns.get(item.key)===item.nonce).map(item=>[item.key,item.nonce]));
+    for(const nonce of expected.values())unsettledMail.add(nonce);
     let answer;
     for(const entry of [...branch].reverse()){
-      if(entry.type==='message' && entry.message.role==='user')break;
+      if(entry.type==='message' && entry.message.role==='user' && !expected.size)break;
       if(entry.type==='message' && entry.message.role==='assistant' && answer===undefined){
         const {stopReason,content}=entry.message;
         answer=stopReason==='error'?'The receiving session ended with a provider error.'
@@ -338,20 +685,27 @@ export function installMail(pi,lease){
       }
       if(entry.type!=='custom_message')continue;
       if(entry.customType==='tiller.lane-continuation')continue;
+      if(expected.size && (entry.customType!=='tiller.delivery' || expected.get(entry.details?.key)!==entry.details?.tillerMailNonce))continue;
+      try{
+      const nonce=expected.get(entry.details?.key);
+      const settle=async(operation,args,request)=>nonce
+        ? queueSettlement(entry,operation,args,request,nonce)
+        : service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),operation,args,request);
       if(entry.customType==='tiller.delivery' && /^team-plan(?:-\d+)?$/.test(entry.details?.key??'')){
-        await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'team_plan_settled',{},'plan-settled-'+entry.id).catch(reportError);
+        await settle('team_plan_settled',{},'plan-settled-'+entry.id);
       }
       if(entry.customType==='tiller.delivery' && /^team-(letter|decision)-/.test(entry.details?.key??'')){
-        await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'board_settled',{},'board-settled-'+entry.id).catch(reportError);
+        await settle('board_settled',{},'board-settled-'+entry.id);
       }
       if(entry.customType==='tiller.delivery' && entry.details?.key?.startsWith('peer:')){
         const key=entry.details.key;
         const reply=event.aborted?'The receiving session was stopped.':answer||'The receiving session settled without a text reply.';
         const leaf=ctx.sessionManager.getLeafId();
-        try{await service(lease,ctx.sessionManager.getSessionId(),leaf,'delivery_settled',{key,reply,delivery_entry:entry.id,aborted:!!event.aborted},'settled-'+entry.id+'-'+leaf);}
-        catch(e){ctx.ui.notify(e.message,'warning');}
+        await settle('delivery_settled',{key,reply,delivery_entry:entry.id,aborted:!!event.aborted},'settled-'+entry.id+'-'+leaf);
       }
-      break;
+      if(expected.has(entry.details?.key))unsettledMail.delete(entry.details.tillerMailNonce);
+      }catch(error){reportError(error);if(!settlementTimer){settlementTimer=setTimeout(()=>{settlementTimer=undefined;void retrySavedSettlements();},settlementDelay);settlementTimer.unref();}}
+      if(!expected.size)break;
     }
   });
   async function checkpoint(context,reason){
@@ -363,31 +717,37 @@ export function installMail(pi,lease){
     try{await checkpoint(context,'before_compact');}
     catch(e){context.ui.notify(e.message,'error');return {cancel:true};}
   });
-  pi.on('session_compact',async(_,context)=>{
+  pi.on('session_compact',async(event,context)=>{
+    const compacted=context.sessionManager.getEntries().find(e=>e.id===context.sessionManager.getLeafId() && e.type==='compaction') ?? event.compactionEntry;
+    if(existsSync(join(lease.dir,'team-binding.json')) && compacted?.usage){
+      const entry=compacted.id;
+      unsavedUsage.add(entry);
+      try{queueUsage(entry);await sendUsage(context,entry);}catch(error){reportError(error);}
+    }
     try{await checkpoint(context,'after_compact');}catch(e){context.ui.notify(e.message,'warning');}
   });
   pi.on('session_before_switch',async(_,context)=>{
     try{await checkpoint(context,'before_switch');}catch(e){context.ui.notify(e.message,'warning');}
   });
   if(process.env.TILLER_NATIVE_SURFACE==='headless'){
-    pi.on('agent_settled',async(_,context)=>{
+    onSettlement(async(_,context)=>{
       await drain();
-      if(context.isIdle() && !queued.size)closeHeadless(context);
+      if(context.isIdle() && !draining && !queued.size && !pendingStopMail())closeHeadless(context);
     });
     // Another owner can consume the mail before this client wins the lock.
     pi.on('session_start',(_,context)=>{
-      const timer=setTimeout(()=>{if(context.isIdle() && !draining && !queued.size)closeHeadless(context);},5000);
-      timer.unref();
+      scheduleHeadlessIdle();
     });
   }
   pi.on('agent_settled',()=>{if(process.env.TILLER_NATIVE_SURFACE!=='headless')setImmediate(startDrain);});
   pi.on('before_agent_start',e=>{external=e.messageType==='custom';});
   pi.on('tool_call',event=>{
     // The native owner's service checks whether this turn has an actual Bash grant.
-    if(external && !['script_list','script_run','team_status','team_contact','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_request_review','team_verify','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','prepare_npm_dependencies','review_assignment','return_assignment','project_roots'].includes(event.toolName))
+    const teamMcp = event.toolName.startsWith('mcp__') && process.env.TILLER_ALLOW_MCP === '1' && existsSync(join(lease.dir,'team-binding.json'));
+    if(external && !teamMcp && !['script_list','script_run','team_status','team_contact','team_jira_options','team_pull','team_draft_outbound','team_handover','team_plan','team_action','team_review','team_request_review','team_verify','team_message','team_finish','team_decide','read','ls','grep','review_record','public_page','list_agents','background_list','background_output','cron_list','pace_loop','continue_lane','write','edit','bash','git_inspect','git_stage','git_commit','prepare_npm_dependencies','review_assignment','return_assignment','project_roots'].includes(event.toolName))
       return {block:true,reason:'A session notification cannot authorize this action. A human turn is required.'};
   });
-  pi.on('session_shutdown',closeDeliveryWatch);
+  pi.on('session_shutdown',()=>{closeDeliveryWatch();process.off('tiller:headless-shutdown-cancelled',resumeAfterShutdownCancelled);});
   // The lane may ask for one more provider request at a settle boundary.
   // A persisted marker fences replay across compaction, resume and takeover.
   let nextStep;

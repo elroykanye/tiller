@@ -8,6 +8,28 @@ fn invalid(s: &str) -> Error {
 fn conflict(s: &str) -> Error {
     Error::Conflict(s.into())
 }
+fn check_expected(current: &Value, changes: &Value, expected: Option<&Value>) -> Result<()> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let changes = changes
+        .as_object()
+        .ok_or_else(|| invalid("Invalid settings changes"))?;
+    let expected = expected
+        .as_object()
+        .ok_or_else(|| invalid("Invalid settings baseline"))?;
+    if changes.len() != expected.len() || changes.keys().any(|key| !expected.contains_key(key)) {
+        return Err(invalid(
+            "Settings baseline does not match the changed fields",
+        ));
+    }
+    if expected.iter().any(|(key, value)| &current[key] != value) {
+        return Err(conflict(
+            "Team settings changed elsewhere; review the current values before saving",
+        ));
+    }
+    Ok(())
+}
 fn field<'a>(v: &'a Value, key: &str, limit: usize) -> Result<&'a str> {
     v[key]
         .as_str()
@@ -214,7 +236,7 @@ fn pause(l: &mut Value) {
     }
 }
 fn resume(l: &mut Value) -> Result<()> {
-    if l["budget"]["used"].as_u64() >= l["budget"]["limit"].as_u64() {
+    if crate::budget_exhausted(&l["budget"]) {
         return Err(conflict("Lane token budget exhausted"));
     }
     if l["state"] == "needs_you" {
@@ -249,8 +271,7 @@ pub(crate) fn apply(
 ) -> Result<(&'static str, String)> {
     let tid = field(team, "id", 128)?.to_owned();
     let kind = field(c, "kind", 64)?;
-    if kind == "resume_team" && team["budget"]["used"].as_u64() >= team["budget"]["limit"].as_u64()
-    {
+    if kind == "resume_team" && crate::budget_exhausted(&team["budget"]) {
         return Err(conflict("Raise the daily budget before resuming the team"));
     }
     match kind {
@@ -270,6 +291,7 @@ pub(crate) fn apply(
             Ok(("plan", tid))
         }
         "configure" => {
+            check_expected(team, &c["changes"], c.get("expected"))?;
             let changes_source = c["changes"]
                 .get("source")
                 .is_some_and(|v| v != &team["source"]);
@@ -378,6 +400,7 @@ pub(crate) fn apply(
             let l = find(team, "lanes", key)?;
             match kind {
                 "edit_lane" => {
+                    check_expected(l, &c["changes"], c.get("expected"))?;
                     if has_work(l)
                         && ["environment", "dockerImage", "model", "scope", "projectId"]
                             .iter()
@@ -498,7 +521,7 @@ pub(crate) fn apply(
                         if l["teamPause"] == true
                             && matches!(l["state"].as_str(), Some("paused" | "pausing"))
                         {
-                            if l["budget"]["used"].as_u64() < l["budget"]["limit"].as_u64() {
+                            if !crate::budget_exhausted(&l["budget"]) {
                                 resume(l)?;
                             }
                             l["teamPause"] = Value::Null;
@@ -656,6 +679,11 @@ pub(crate) fn apply(
                 ));
             }
             let task = find(team, "tasks", key)?;
+            if task["unknownClaim"].is_string() {
+                return Err(conflict(
+                    "The previous lane outcome is unknown. Inspect its session before retrying.",
+                ));
+            }
             let expired = task["state"] == "blocked" && task["editApproval"]["reason"] == "expired";
             let same_attempt = match (task["interruptedClaim"].as_str(), interrupted, entry) {
                 (Some(old), Some(asked), None) => old == asked,
@@ -711,6 +739,11 @@ pub(crate) fn apply(
                 return Err(invalid("Invalid destination lane"));
             }
             let task = find(team, "tasks", key)?;
+            if task["unknownClaim"].is_string() {
+                return Err(conflict(
+                    "The previous lane outcome is unknown. Inspect its session before moving the task.",
+                ));
+            }
             if task["state"] == "running" {
                 task["pendingLaneId"] = c["laneId"].clone();
                 task["handoverRequested"] = json!(true);
@@ -952,9 +985,12 @@ pub(crate) fn apply(
                 let task = find(team, "tasks", &id)?;
                 if task["waitingForDecision"] == true && !pending {
                     task["waitingForDecision"] = json!(false);
-                    task["state"] = json!(if allowed { "queued" } else { "blocked" });
-                    task["progress"] = json!(if allowed {
+                    let may_queue = allowed && !task["unknownClaim"].is_string();
+                    task["state"] = json!(if may_queue { "queued" } else { "blocked" });
+                    task["progress"] = json!(if may_queue {
                         "Operator answered. Queued to continue."
+                    } else if task["unknownClaim"].is_string() {
+                        "The previous lane outcome is unknown. Inspect its session before continuing."
                     } else {
                         "An approval was denied or expired. Review the task before requeuing."
                     });

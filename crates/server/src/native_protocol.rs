@@ -160,7 +160,12 @@ async fn serve(mut stream: UnixStream, app: Arc<App>) -> io::Result<()> {
         Err("Invalid native protocol frame".into())
     } else {
         match serde_json::from_slice::<Call>(&line) {
-            Ok(call) if call.operation == "prepare_npm_dependencies" => {
+            Ok(call)
+                if matches!(
+                    call.operation.as_str(),
+                    "prepare_npm_dependencies" | "script_run"
+                ) =>
+            {
                 let mut disconnect = [0; 1];
                 tokio::select! {
                     response = handle(&app, pid, call) => response,
@@ -548,6 +553,89 @@ async fn team_manager_can_request_exact_script_approval_from_a_delivered_message
         .insert("fixture".into(), true);
     app.connectors.save(&settings).unwrap();
     assert_eq!(handle(app, pid, execution).await.unwrap()["exitCode"], 0);
+    use std::os::unix::fs::PermissionsExt;
+    let slow_tool = fixture.path().join("slow-script");
+    let side_effect = fixture.path().join("simulated-remote-effect");
+    fs::write(
+        &slow_tool,
+        format!(
+            "#!/bin/sh\nprintf done > '{}'\nsleep 5\n",
+            side_effect.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&slow_tool, fs::Permissions::from_mode(0o700)).unwrap();
+    tiller_connectors::scripts::Catalog::at(app.connectors.root())
+        .save(tiller_connectors::scripts::Script {
+            name: "slow".into(),
+            command: slow_tool.display().to_string(),
+            keys: vec![],
+            builtin: false,
+            unavailable: None,
+        })
+        .unwrap();
+    let slow = json!({"name":"slow","arguments":[],"timeout_seconds":1});
+    let slow_gate = handle(
+        app,
+        pid,
+        call(
+            "check_effect",
+            json!({"tool":"script_run","tool_input":slow}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(slow_gate["approval_context"]["timeout_seconds"], 1);
+    let slow_approval = Uuid::new_v4().to_string();
+    fs::write(approvals.join(format!("{slow_approval}.closed.json")), json!({"id":slow_approval,"session":manager.id,"epoch":"fixture","entry":"delivery","tool":"script_run","call":"call-1","input":slow,"approval_context":slow_gate["approval_context"]}).to_string()).unwrap();
+    fs::write(approvals.join(format!("{slow_approval}.answer.json")), json!({"id":slow_approval,"session":manager.id,"epoch":"fixture","entry":"delivery","approved":true}).to_string()).unwrap();
+    let timed_out = handle(app, pid, call("script_run", slow)).await.unwrap();
+    assert_eq!(timed_out["timedOut"], true);
+    assert!(
+        timed_out["warning"]
+            .as_str()
+            .unwrap()
+            .contains("remote outcome is unknown")
+    );
+    assert_eq!(fs::read_to_string(&side_effect).unwrap(), "done");
+
+    // Closing Pi's request socket must cancel the running operation promptly.
+    fs::remove_file(&side_effect).unwrap();
+    let cancelled = json!({"name":"slow","arguments":[],"timeout_seconds":10});
+    let cancel_gate = handle(
+        app,
+        pid,
+        call(
+            "check_effect",
+            json!({"tool":"script_run","tool_input":cancelled}),
+        ),
+    )
+    .await
+    .unwrap();
+    let cancel_approval = Uuid::new_v4().to_string();
+    fs::write(approvals.join(format!("{cancel_approval}.closed.json")), json!({"id":cancel_approval,"session":manager.id,"epoch":"fixture","entry":"delivery","tool":"script_run","call":"call-1","input":cancelled,"approval_context":cancel_gate["approval_context"]}).to_string()).unwrap();
+    fs::write(approvals.join(format!("{cancel_approval}.answer.json")), json!({"id":cancel_approval,"session":manager.id,"epoch":"fixture","entry":"delivery","approved":true}).to_string()).unwrap();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let server_app = Arc::clone(app);
+    let server_task = tokio::spawn(async move { serve(server, server_app).await });
+    let frame = json!({"v":1,"session":manager.id,"epoch":"fixture","entry":"delivery","operation":"script_run","request":"call-1","args":cancelled});
+    client
+        .write_all(format!("{frame}\n").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !side_effect.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the approved script did not start");
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("disconnect did not cancel the script")
+        .unwrap()
+        .unwrap();
     let db = rusqlite::Connection::open(app.runtime.join("teams/teams-v1.sqlite3")).unwrap();
     let mut blocked = team.clone();
     blocked["rules"]["cmd"] = json!("never");
@@ -1330,6 +1418,80 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     }
     let mut human_turn = human_entry.is_some();
     let source = &call.session;
+    if call.operation == "mail_settlement_receipt" {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let request = call.args["settlementRequest"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .ok_or("Invalid saved settlement identity")?;
+        let dir = registry
+            .directory(source)
+            .map_err(|e| e.to_string())?
+            .join("mail/recovery");
+        let read_saved = |path: &FsPath| -> Result<Value, String> {
+            let file = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)
+                .map_err(|e| e.to_string())?;
+            if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+                return Err("Invalid saved mail evidence".into());
+            }
+            let mut bytes = Vec::new();
+            file.take(1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            if bytes.len() > 1024 * 1024 {
+                return Err("Saved mail evidence is too large".into());
+            }
+            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid saved mail evidence: {e}"))
+        };
+        let saved = read_saved(&dir.join(format!(
+            "settlement-{:x}.json",
+            Sha256::digest(request.as_bytes())
+        )))?;
+        if saved["request"] != request || saved["entry"] != call.entry {
+            return Err("Saved settlement identity changed".into());
+        }
+        let key = saved["key"].as_str().ok_or("Missing saved delivery")?;
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let admission = read_saved(&dir.join(format!("admission-{digest}.json")))?;
+        let observed = read_saved(&dir.join(format!("observed-{digest}.json")))?;
+        if admission["version"] != 1
+            || observed["version"] != 1
+            || admission["session"] != *source
+            || observed["session"] != *source
+            || admission["key"] != key
+            || observed["key"] != key
+            || admission["nonce"] != saved["nonce"]
+            || observed["nonce"] != saved["nonce"]
+            || observed["operationId"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(
+                "Saved settlement does not match its admission and provider completion".into(),
+            );
+        }
+        let delivery_id = saved["deliveryEntry"]
+            .as_str()
+            .ok_or("Missing saved delivery entry")?;
+        let mut ancestor = Some(call.entry.as_str());
+        let mut delivery = None;
+        for _ in 0..entries.len() {
+            let Some(entry) = ancestor.and_then(|id| entries.get(id)) else {
+                break;
+            };
+            if entry["id"] == delivery_id {
+                delivery = Some(*entry);
+                break;
+            }
+            ancestor = entry["parentId"].as_str();
+        }
+        let delivery =
+            delivery.ok_or("The saved settlement has no matching delivery in its history")?;
+        let confirmed = super::teams::saved_mail_settlement_receipt(app, source, &saved, delivery)?;
+        return Ok(json!({"confirmed":confirmed}));
+    }
     if call.operation == "pa_status"
         || (call.operation == "check_effect" && call.args["tool"] == "pa_status")
     {
@@ -1457,6 +1619,8 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 "team_status"
                     | "team_usage"
                     | "team_request"
+                    | "team_cache_warm"
+                    | "team_compaction_gate"
                     | "team_boundary"
                     | "team_reply"
                     | "team_stream"
@@ -1492,7 +1656,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             .connectors
             .load()
             .map_err(|_| "Could not read connector settings")?;
-        if !catalog.script_enabled(&project, name) {
+        let policy_project =
+            super::teams::connector_project(app, source)?.unwrap_or_else(|| project.clone());
+        if !catalog.script_enabled(&policy_project, name) {
             return Err("This script is disabled for this project. Open Settings → Tools & connections → Project settings to change its access, then ask again.".into());
         }
     }
@@ -1853,10 +2019,22 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             &arguments,
             &values,
             &session.cwd,
-            Duration::from_secs(60),
+            Duration::from_secs(
+                context["timeout_seconds"]
+                    .as_u64()
+                    .ok_or("Invalid script timeout")?,
+            ),
         )
         .await?;
-        return serde_json::to_value(output).map_err(|_| "Could not encode script result.".into());
+        let timed_out = output.timed_out;
+        let mut result =
+            serde_json::to_value(output).map_err(|_| "Could not encode script result.")?;
+        if timed_out {
+            result["warning"] = json!(
+                "The script timed out. The remote outcome is unknown; check it before retrying a write."
+            );
+        }
+        return Ok(result);
     }
     if op == "check_effect" {
         if requested_effect == "script_run" {
@@ -2001,7 +2179,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 return Err("This manager message no longer has a valid link".into());
             }
             if mail["delivery"]["teamId"].is_string() {
-                let gate = super::teams::assignment_gate(app, source, key)?;
+                let gate = super::teams::assignment_gate(app, source, key, &call.epoch)?;
                 if gate["allowed"] != true {
                     return Ok(gate);
                 }

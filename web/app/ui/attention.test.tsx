@@ -50,6 +50,15 @@ describe('what needs you from PA and connectors', () => {
     expect(c.decideApproval).toHaveBeenLastCalledWith('.tmpAb1', 'n-1', true);
   });
 
+  it('refreshes immediately when Settings answers a connector request', async () => {
+    const c = client();
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current.some((item) => item.key === 'approval:.tmpAb1')).toBe(true));
+    vi.mocked(c.approvals!).mockResolvedValue([]);
+    window.dispatchEvent(new Event('tiller:connector-approval-changed'));
+    await waitFor(() => expect(result.current.some((item) => item.key === 'approval:.tmpAb1')).toBe(false));
+  });
+
   it('reads nothing while inactive, and nothing from an engine without these routes', async () => {
     const c = client();
     renderHook(() => useAttention(c, false, names));

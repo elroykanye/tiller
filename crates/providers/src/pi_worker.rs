@@ -1,4 +1,4 @@
-use super::{Engine, PiInventory, pi_runtime_controls::PiInventoryLease};
+use super::{Engine, PiInventory, TurnError, pi_runtime_controls::PiInventoryLease};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
@@ -6,6 +6,10 @@ use std::{
     io::{self, Seek, SeekFrom, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -30,6 +34,8 @@ pub(super) struct PiWorker {
     pub inventory: Option<PiInventory>,
     pub loaded_sources: LoadedSources,
     pub binding: Option<tempfile::NamedTempFile>,
+    /// Mail stays fenced while a checked-out managed worker runs a chat turn.
+    pub mail_fence: Option<PathBuf>,
 }
 
 impl PiWorker {
@@ -211,12 +217,17 @@ impl WorkerSources {
 }
 
 type ClaimedWorker = (PiWorker, Option<PiInventoryLease>);
+enum ClaimResult {
+    Worker(ClaimedWorker),
+    Retired,
+}
 
 struct Parked {
     key: WorkerKey,
     sources: WorkerSources,
-    claim: Option<oneshot::Sender<oneshot::Sender<ClaimedWorker>>>,
+    claim: Option<oneshot::Sender<oneshot::Sender<ClaimResult>>>,
     task: AbortHandle,
+    released: Arc<AtomicBool>,
 }
 
 impl Parked {
@@ -224,10 +235,9 @@ impl Parked {
     async fn claim(mut self) -> Option<(WorkerKey, WorkerSources, ClaimedWorker)> {
         let (return_worker, worker) = oneshot::channel();
         self.claim.take()?.send(return_worker).ok()?;
-        let worker = tokio::time::timeout(Duration::from_secs(2), worker)
-            .await
-            .ok()?
-            .ok()?;
+        let ClaimResult::Worker(worker) = worker.await.ok()? else {
+            return None;
+        };
         let key = self.key.clone();
         let sources = std::mem::replace(&mut self.sources, WorkerSources(BTreeMap::new()));
         Some((key, sources, worker))
@@ -241,9 +251,82 @@ async fn stop(mut worker: PiWorker) {
 impl Drop for Parked {
     fn drop(&mut self) {
         if self.claim.is_some() {
-            self.task.abort();
+            // Closing the claim channel asks the idle task to retire. The
+            // task owns the process and may need to drain managed mail first.
+            self.claim.take();
         }
     }
+}
+
+// The mail extension acknowledges only after it has fenced new admission and
+// finished any admitted turn. A missing acknowledgement leaves the process
+// alive; it is not evidence that the worker is safe to kill.
+async fn fence_managed(worker: &mut PiWorker, directory: &Path) -> Option<PathBuf> {
+    let Some(pid) = worker.child.id() else {
+        return None;
+    };
+    let mut request = None;
+    let mut stdout_open = true;
+    let mut stderr_open = true;
+    let mut can_wait = true;
+    loop {
+        if request.is_none() {
+            let owner = fs::read(directory.join("owner.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+            if let Some(owner) = owner
+                && owner["pid"].as_u64() == Some(u64::from(pid))
+                && let Some(epoch) = owner["epoch"].as_str()
+                && uuid::Uuid::parse_str(epoch).is_ok()
+            {
+                let marker = directory.join(format!("mail-retire-{epoch}"));
+                let ack = directory.join(format!("mail-retired-{epoch}"));
+                let _ = fs::remove_file(&ack);
+                let nonce = uuid::Uuid::new_v4().to_string();
+                let body = serde_json::json!({"version":1,"epoch":epoch,"pid":pid,"request":nonce});
+                if fs::write(&marker, body.to_string()).is_ok() {
+                    request = Some((epoch.to_owned(), marker, ack, nonce));
+                }
+            }
+        }
+        if let Some((epoch, marker, ack, nonce)) = &request {
+            let matches = fs::read(ack)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|value| {
+                    value["epoch"].as_str() == Some(epoch.as_str())
+                        && value["request"].as_str() == Some(nonce.as_str())
+                        && value["pid"].as_u64() == Some(u64::from(pid))
+                });
+            if matches {
+                return Some(marker.clone());
+            }
+        }
+        tokio::select! {
+            status = worker.child.wait(), if can_wait => {
+                if status.is_ok() { return None; }
+                can_wait = false;
+            },
+            line = worker.output.next_line(), if stdout_open => {
+                if !matches!(line, Ok(Some(_))) { stdout_open = false; }
+            },
+            line = worker.diagnostics.next_line(), if stderr_open => {
+                if !matches!(line, Ok(Some(_))) { stderr_open = false; }
+            },
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {},
+        }
+    }
+}
+
+async fn finish_managed_retirement(mut worker: PiWorker, directory: &Path) -> bool {
+    if worker.mail_fence.is_none() {
+        let _ = fence_managed(&mut worker, directory).await;
+    }
+    if worker.child.kill().await.is_err() && worker.child.wait().await.is_err() {
+        // Keep ownership if the OS cannot confirm exit.
+        std::future::pending::<()>().await;
+    }
+    true
 }
 
 #[derive(Default)]
@@ -252,6 +335,17 @@ pub(super) struct WorkerPool {
     next_turn: u64,
     active: HashSet<String>,
     parked: HashMap<String, Parked>,
+    retiring: HashMap<String, Vec<Arc<AtomicBool>>>,
+}
+
+impl WorkerPool {
+    fn retire(&mut self, transcript: String, entry: Parked) {
+        self.retiring
+            .entry(transcript)
+            .or_default()
+            .push(Arc::clone(&entry.released));
+        drop(entry);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -278,6 +372,62 @@ impl Drop for SessionLease<'_> {
 }
 
 impl Engine {
+    pub async fn handoff_for_supervision(&self, transcript: &str) -> Result<(), TurnError> {
+        {
+            let mut pool = self
+                .pi_workers
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(entry) = pool.parked.remove(transcript) {
+                pool.retire(transcript.to_owned(), entry);
+            }
+        }
+        loop {
+            let waiting = {
+                let mut pool = self
+                    .pi_workers
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if let Some(entries) = pool.retiring.get_mut(transcript) {
+                    entries.retain(|released| !released.load(Ordering::Acquire));
+                    !entries.is_empty()
+                } else {
+                    false
+                }
+            };
+            if !waiting {
+                return match self.native_registry().owner(transcript) {
+                    Ok(None) => Ok(()),
+                    _ => Err(TurnError::NotStarted { message: "This session is still owned by another writer. Try again when it finishes.".into() }),
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    fn retire_rejected_worker(
+        &self,
+        transcript: &str,
+        worker: PiWorker,
+        directory: Option<PathBuf>,
+    ) {
+        let Some(directory) = directory else {
+            drop(worker);
+            return;
+        };
+        let released = Arc::new(AtomicBool::new(false));
+        self.pi_workers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retiring
+            .entry(transcript.to_owned())
+            .or_default()
+            .push(Arc::clone(&released));
+        tokio::spawn(async move {
+            if finish_managed_retirement(worker, &directory).await {
+                released.store(true, Ordering::Release);
+            }
+        });
+    }
     pub(super) fn start_pi_session<'a>(
         &'a self,
         session: &'a str,
@@ -309,12 +459,39 @@ impl Engine {
         transcript: &str,
         config: Option<&WorkerKey>,
     ) -> Option<PiWorker> {
-        let entry = {
-            let mut pool = self
-                .pi_workers
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            pool.parked.remove(transcript)?
+        let entry = loop {
+            let candidate = {
+                let mut pool = self
+                    .pi_workers
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let retiring = if let Some(entries) = pool.retiring.get_mut(transcript) {
+                    entries.retain(|released| !released.load(Ordering::Acquire));
+                    !entries.is_empty()
+                } else {
+                    false
+                };
+                let waiting = retiring
+                    || pool.parked.get(transcript).is_some_and(|entry| {
+                        entry.task.is_finished() && !entry.released.load(Ordering::Acquire)
+                    });
+                if waiting {
+                    None
+                } else {
+                    let entry = pool.parked.remove(transcript);
+                    if let Some(entry) = &entry {
+                        pool.retiring
+                            .entry(transcript.to_owned())
+                            .or_default()
+                            .push(Arc::clone(&entry.released));
+                    }
+                    Some(entry)
+                }
+            };
+            if let Some(entry) = candidate {
+                break entry?;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         };
         let (key, sources, worker) = entry.claim().await?;
         let (mut runtime, cache) = worker;
@@ -333,7 +510,21 @@ impl Engine {
                 .generation
                 != lease.epoch.generation
         {
-            stop(runtime).await;
+            let released = Arc::new(AtomicBool::new(false));
+            self.pi_workers
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retiring
+                .entry(transcript.to_owned())
+                .or_default()
+                .push(Arc::clone(&released));
+            let shutdown = tokio::spawn(async move {
+                if runtime.child.kill().await.is_err() && runtime.child.wait().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                released.store(true, Ordering::Release);
+            });
+            let _ = shutdown.await;
             return None;
         }
         if let Some(cache) = cache {
@@ -350,11 +541,18 @@ impl Engine {
         mut worker: PiWorker,
         cache: Option<PiInventoryLease>,
     ) {
+        let managed_dir = key
+            .env
+            .get(OsStr::new("TILLER_NATIVE_SESSION_DIR"))
+            .and_then(|value| value.as_ref())
+            .map(PathBuf::from);
         if !loaded_sources_are_current(&worker.loaded_sources) || worker.set_workflow(None).is_err()
         {
+            self.retire_rejected_worker(transcript, worker, managed_dir);
             return;
         }
         let Some(sources) = WorkerSources::capture(&key.dir, worker.inventory.as_ref()) else {
+            self.retire_rejected_worker(transcript, worker, managed_dir);
             return;
         };
         let mut pool = self
@@ -362,12 +560,15 @@ impl Engine {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if pool.generation != lease.epoch.generation {
+            drop(pool);
+            self.retire_rejected_worker(transcript, worker, managed_dir);
             return;
         }
-        let managed = key
-            .env
-            .contains_key(OsStr::new("TILLER_NATIVE_SESSION_DIR"));
-        let (claim, mut request) = oneshot::channel::<oneshot::Sender<ClaimedWorker>>();
+        let managed = managed_dir.is_some();
+        let resume_mail = worker.mail_fence.take();
+        let (claim, mut request) = oneshot::channel::<oneshot::Sender<ClaimResult>>();
+        let released = Arc::new(AtomicBool::new(false));
+        let task_released = Arc::clone(&released);
         let task = tokio::spawn(async move {
             let deadline = tokio::time::sleep(Duration::from_secs(30 * 60));
             tokio::pin!(deadline);
@@ -375,13 +576,53 @@ impl Engine {
                 tokio::select! {
                     biased;
                     claim=&mut request=>{
-                        if let Ok(receiver)=claim {let _=receiver.send((worker,cache));}
+                        if let Ok(receiver)=claim {
+                            if let Some(directory) = &managed_dir {
+                                let Some(fence) = fence_managed(&mut worker, directory).await else {
+                                    task_released.store(true, Ordering::Release);
+                                    let _ = receiver.send(ClaimResult::Retired);
+                                    break;
+                                };
+                                worker.mail_fence = Some(fence);
+                            }
+                            match receiver.send(ClaimResult::Worker((worker,cache))) {
+                                Ok(()) => task_released.store(true, Ordering::Release),
+                                Err(ClaimResult::Worker((mut worker, _))) => {
+                                    if worker.child.kill().await.is_err() && worker.child.wait().await.is_err() {
+                                        std::future::pending::<()>().await;
+                                    }
+                                    task_released.store(true, Ordering::Release);
+                                }
+                                Err(ClaimResult::Retired) => unreachable!(),
+                            }
+                        }
+                        else {
+                            if let Some(directory) = &managed_dir { finish_managed_retirement(worker, directory).await; }
+                            else { stop(worker).await; }
+                            task_released.store(true, Ordering::Release);
+                        }
                         break;
                     }
-                    _=&mut deadline=>break,
-                    _=worker.child.wait()=>break,
+                    _=&mut deadline=>{
+                        if let Some(directory) = &managed_dir {
+                            finish_managed_retirement(worker, directory).await;
+                        } else { stop(worker).await; }
+                        task_released.store(true, Ordering::Release);
+                        break;
+                    },
+                    status=worker.child.wait()=>{
+                        if status.is_err() { std::future::pending::<()>().await; }
+                        task_released.store(true, Ordering::Release);
+                        break;
+                    },
                     line=worker.output.next_line()=>{
-                        let Ok(Some(line)) = line else { break };
+                        let Ok(Some(line)) = line else {
+                            if let Some(directory) = &managed_dir {
+                                finish_managed_retirement(worker, directory).await;
+                            } else { stop(worker).await; }
+                            task_released.store(true, Ordering::Release);
+                            break
+                        };
                         if !managed && let Ok(event) = serde_json::from_str::<serde_json::Value>(&line)
                             && matches!(event["type"].as_str(), Some("agent_start" | "turn_start" | "message_start"))
                         {
@@ -391,7 +632,13 @@ impl Engine {
                         }
                     },
                     line=worker.diagnostics.next_line()=>{
-                        let Ok(Some(line))=line else {break};
+                        let Ok(Some(line))=line else {
+                            if let Some(directory) = &managed_dir {
+                                finish_managed_retirement(worker, directory).await;
+                            } else { stop(worker).await; }
+                            task_released.store(true, Ordering::Release);
+                            break
+                        };
                         if let Some(record)=line.strip_prefix("TILLER_PI_CACHE ") {
                             if let Some(inventory)=&mut worker.inventory { inventory.note_cache_event(record); }
                             if let Some(cache)=&cache { cache.record(record); }
@@ -400,12 +647,20 @@ impl Engine {
                 }
             }
         });
-        pool.parked.retain(|_, entry| !entry.task.is_finished());
+        pool.parked.retain(|_, entry| {
+            !entry.task.is_finished() || !entry.released.load(Ordering::Acquire)
+        });
         if pool.parked.len() >= MAX_IDLE
             && let Some(session) = pool.parked.keys().next().cloned()
         {
-            pool.parked.remove(&session);
+            if let Some(entry) = pool.parked.remove(&session) {
+                pool.retire(session, entry);
+            }
         }
+        if let Some(entry) = pool.parked.remove(transcript) {
+            pool.retire(transcript.to_owned(), entry);
+        }
+        let resume_identity = Arc::clone(&released);
         pool.parked.insert(
             transcript.to_owned(),
             Parked {
@@ -413,8 +668,61 @@ impl Engine {
                 sources,
                 claim: Some(claim),
                 task: task.abort_handle(),
+                released,
             },
         );
+        if let Some(fence) = resume_mail {
+            let mut expected = fs::read(&fence).ok();
+            let workers = Arc::clone(&self.pi_workers);
+            let transcript = transcript.to_owned();
+            tokio::spawn(async move {
+                loop {
+                    let retry = {
+                        let pool = workers.lock().unwrap_or_else(|error| error.into_inner());
+                        let still_owned = pool
+                            .parked
+                            .get(&transcript)
+                            .is_some_and(|entry| Arc::ptr_eq(&entry.released, &resume_identity));
+                        if !still_owned {
+                            break;
+                        }
+                        match fs::read(&fence) {
+                            Ok(current) => {
+                                if expected.as_ref().is_some_and(|bytes| bytes != &current) {
+                                    break;
+                                }
+                                if expected.is_none() {
+                                    expected = Some(current);
+                                }
+                                match fs::remove_file(&fence) {
+                                    Ok(()) => false,
+                                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                                    Err(error) => {
+                                        eprintln!(
+                                            "Could not resume managed mail; will retry: {}",
+                                            error.kind()
+                                        );
+                                        true
+                                    }
+                                }
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                            Err(error) => {
+                                eprintln!(
+                                    "Could not read managed mail fence; will retry: {}",
+                                    error.kind()
+                                );
+                                true
+                            }
+                        }
+                    };
+                    if !retry {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            });
+        }
     }
 
     pub(super) fn stop_idle_pi(&self) {
@@ -423,17 +731,28 @@ impl Engine {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         pool.generation = pool.generation.wrapping_add(1);
-        pool.parked.clear();
+        let parked = std::mem::take(&mut pool.parked);
+        for (transcript, entry) in parked {
+            pool.retire(transcript, entry);
+        }
     }
 
     /// Stop this transcript's idle worker and wait until it has let go of the history.
     pub(super) async fn discard_parked_pi(&self, transcript: &str) {
-        let entry = self
-            .pi_workers
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .parked
-            .remove(transcript);
+        let entry = {
+            let mut pool = self
+                .pi_workers
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let entry = pool.parked.remove(transcript);
+            if let Some(entry) = &entry {
+                pool.retiring
+                    .entry(transcript.to_owned())
+                    .or_default()
+                    .push(Arc::clone(&entry.released));
+            }
+            entry
+        };
         if let Some(entry) = entry
             && let Some((_, _, (worker, _))) = entry.claim().await
         {

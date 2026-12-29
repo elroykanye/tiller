@@ -1,5 +1,5 @@
 'use client';
-import type { BeginDraftSend, DraftSendState } from './chat-drafts';
+import { restoreUnsentDraft, type BeginDraftSend, type DraftSendState } from './chat-drafts';
 // The Calm conversation (DESIGN.md: cards, composer, removed lines as a neutral wash). Prompt cards that wait on you carry
 // the orange halo until answered; answering replaces the buttons with the answer in words.
 import { MESSAGE_LIMIT_NOTICE, messageExceedsLimit } from '../../lib/message-size';
@@ -137,6 +137,9 @@ function Entry({ e, onAnswer, policy, project }: { e: ChatEntry; onAnswer: (id: 
  */
 /** What the engine reports about a turn still running (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
 export type LiveReply = { text: string | null; activity: string | null; streamProblem?: string | null;
+  /** Opaque identity of the currently observed stoppable chat turn. */
+  stopTurnId?: string | null;
+  stopRun?: { runId: string; generation: string; turnId: string } | null;
   /** The current turn's steps, in order, when the engine reports them; absent from an engine without them. */
   steps?: TurnStep[] };
 
@@ -197,7 +200,7 @@ export function Stalled({ model, onStop, onRetry }: { model?: string | null; onS
   );
 }
 
-export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onRetry, onContinueUnknown, onOpenHistory, onOpenSeparateChat, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
   conversation: Conversation;
   /** The model menu of a chat of its own; without it the model is shown as a chip. */
   modelControl?: ReactNode;
@@ -205,6 +208,9 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   live?: LiveReply | null;
   /** Retries a stalled reply: POST /api/chats/{id}/reply action stop, then action retry on the chat's model (live-teams.ts onRetry). */
   onRetry?: () => void;
+  onContinueUnknown?: (recovery: { chatId: string; dispatchId: string }) => void | Promise<void>;
+  onOpenHistory?: () => void;
+  onOpenSeparateChat?: () => void;
   /** Whether the task has measured changes; only then does the composer offer to ask about them. */
   hasChanges?: boolean;
   sendBlocked?: string;
@@ -212,23 +218,32 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   draft?: {
     text: string;
     setText: (text: string) => void;
-    clearIfUnchanged?: (text: string) => void;
     send?: DraftSendState;
-    beginSend?: BeginDraftSend;
+    beginSend: BeginDraftSend;
+    uncertain: boolean;
+    confirmUncertain: () => void;
   };
   /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
   modePending?: PermissionMode | null; onModeChange?: (m: PermissionMode) => void;
   onSend?: (text: string) => void | Promise<void>; onQueue?: (text: string) => void | Promise<void>; onStop?: () => void; onAnswer: (id: string, answer: string) => void;
 }) {
   const [localText, setLocalText] = useState('');
+  const [unknownChoice, setUnknownChoice] = useState<{ chatId: string; dispatchId: string } | null>(null);
+  const [resolvingUnknown, setResolvingUnknown] = useState(false);
+  useEffect(() => {
+    setUnknownChoice(current => current && (current.chatId !== conversation.unknownRecovery?.chatId || current.dispatchId !== conversation.unknownRecovery?.dispatchId) ? null : current);
+  }, [conversation.unknownRecovery?.chatId, conversation.unknownRecovery?.dispatchId]);
   const text = draft?.text ?? localText;
   const oversizedDraft = useMemo(() => messageExceedsLimit(text), [text]);
   const setText = draft?.setText ?? setLocalText;
   const [localSend, setLocalSend] = useState<DraftSendState>();
+  const localSending = useRef(false);
+  const [localUncertain, setLocalUncertain] = useState(false);
   const send = draft?.beginSend ? draft.send : localSend;
   const sending = !!send?.kind;
   const sendingTurn = send?.kind === 'turn';
   const notSent = send?.error;
+  const uncertain = draft?.uncertain ?? localUncertain;
   const wait = useWaiting(conversation, live);
   const feedRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -265,23 +280,22 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
 
   // A card is answered only by a decision you click or focus: a bare Enter elsewhere never authorizes work (audit 4a4824d).
 
-  // The text stays until the engine accepted it; a rejection keeps it and says why beside the composer (audit #9).
+  // Move the submitted text out of the composer immediately so later typing is a new draft.
   const submit = async (to: ((t: string) => void | Promise<void>) | undefined) => {
     const value = text.trim();
-    if (!value || !to || sending || oversizedDraft || sendBlocked) return;
+    if (!value || !to || sending || oversizedDraft || sendBlocked || uncertain) return;
     const kind = to === onSend ? 'turn' : 'queued';
-    const finish = draft?.beginSend ? draft.beginSend(kind) : (error?: string) => setLocalSend(error === undefined ? undefined : { error });
+    if (!draft?.beginSend && localSending.current) return;
+    const finish = draft?.beginSend ? draft.beginSend(kind, text) : (error?: string) => { localSending.current = false; setLocalSend(error === undefined ? undefined : { error }); };
     if (!finish) return;
-    if (!draft?.beginSend) setLocalSend({ kind });
+    if (!draft?.beginSend) { localSending.current = true; setLocalSend({ kind }); setText(''); }
     let failure: string | undefined;
     try {
       await to(value);
       if (to === onSend) { wait.markSent(); pinned.current = true; }
-      if (draft?.clearIfUnchanged) draft.clearIfUnchanged(text);
-      else if (!draft) setLocalText((current) => current === text ? '' : current);
-      else setText('');
     } catch (err) {
       failure = err instanceof Error ? err.message : String(err);
+      if (!draft?.beginSend) { setLocalText((current) => restoreUnsentDraft(text, current)); setLocalUncertain(true); }
     } finally { finish(failure); }
   };
   const canQueue = !!onQueue && conversation.running;
@@ -307,13 +321,22 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
             : wait.stalled ? <Stalled model={conversation.model} onStop={onStop} onRetry={onRetry} />
             : (wait.waiting || liveSteps) ? <Working model={conversation.model} live={live} seconds={wait.seconds} project={project} />
             : held && <div className="c-working" role="status" aria-label="Agent finishing"><div className="c-msg-body"><ReplyText text={held} project={project} /></div></div>}
+          {!conversation.running && conversation.replyRetryEligible && onRetry && <div className="c-working" role="status"><p>{conversation.replyRetryNotStarted ? 'The reply did not start.' : 'The reply stopped and local child work ended. External effects may already have occurred; inspect the work before retrying.'}</p><Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry reply</Button></div>}
+          {!conversation.running && !conversation.replyRetryEligible && conversation.initialRetryEligible && onRetry && <div className="c-working" role="status"><p>{conversation.initialRetryReason === 'failed' ? 'The provider failed and local child work ended. External effects may already have occurred; inspect the work before retrying.' : conversation.initialRetryReason === 'interrupted' ? 'The reply was interrupted and local child work ended. External effects may already have occurred; inspect the work before retrying.' : 'The original request did not start.'} This sends the saved request as a chat message; the original run and its verification stay unchanged.</p><Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry in this chat</Button></div>}
         </div>
       </div>
       <div className="c-composer">
+        {conversation.unknownRecovery && onContinueUnknown && <div role="status"><p>The previous reply may be incomplete. Local work ended, but its outcome is unknown and it may have changed the project.</p><Button type="button" size="compact-sm" variant="default" disabled={resolvingUnknown} onClick={() => setUnknownChoice(conversation.unknownRecovery ?? null)}>Continue without replay</Button></div>}
+        {unknownChoice && <div role="dialog" aria-modal="true" aria-label="Continue without replay"><p>The previous request will not be sent again. Check the project for changes before continuing. Other messages already queued may still run.</p><Button variant="default" disabled={resolvingUnknown} onClick={() => setUnknownChoice(null)}>Cancel</Button><Button disabled={resolvingUnknown} onClick={() => { setResolvingUnknown(true); void Promise.resolve(onContinueUnknown?.(unknownChoice)).then(() => setUnknownChoice(null)).catch(() => {}).finally(() => setResolvingUnknown(false)); }}>Continue</Button></div>}
+        {conversation.mailRecovery && (conversation.mailRecovery.unknownAdmissions > 0 || (conversation.mailRecovery.pendingSettlements > 0 && conversation.mailRecovery.activeAdmissions === 0)) && <p className="c-meta" role="alert">{conversation.mailRecovery.unknownAdmissions > 0 ? 'Tiller has not yet confirmed a message delivery. If this does not clear, check this session’s history and the sender’s results. Tiller has not resent it.' : 'A message result is waiting for confirmation. Tiller will keep its saved receipt for recovery.'}</p>}
+        {!!conversation.mailRecovery?.unknownAdmissions && onOpenHistory && <Button type="button" size="compact-sm" variant="default" onClick={onOpenHistory}>Open session history</Button>}
+        {!!conversation.mailRecovery?.unknownAdmissions && onOpenSeparateChat && <div className="c-meta"><p>You can open the new chat composer without copying this session’s queued messages. Check any existing draft and folder choice; nothing starts until you send. Work from this session may still affect the same project.</p><Button type="button" size="compact-sm" variant="default" onClick={onOpenSeparateChat}>Open new chat composer</Button></div>}
+        {!!conversation.mailRecovery?.unknownDeliveries?.length && <details className="c-meta"><summary>Delivery details</summary>{conversation.mailRecovery.unknownDeliveries.map(delivery => <p key={delivery.key}>Delivery: {delivery.key} · Source: {delivery.source ?? 'unavailable'}</p>)}</details>}
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
         {sendBlocked && <p className="c-meta" role="status" id="c-send-blocked">{sendBlocked}</p>}
+        {uncertain && <div className="c-meta" role="status"><p>A previous send may have arrived. Check the conversation before sending this draft.</p><Button type="button" size="compact-sm" variant="default" onClick={() => { if (draft) draft.confirmUncertain(); else { setLocalUncertain(false); setLocalSend(undefined); } }}>I've checked; allow sending</Button></div>}
         {oversizedDraft ? <p className="c-meta" role="alert">{MESSAGE_LIMIT_NOTICE}</p>
-          : notSent && <p className="c-meta" role="alert">Not sent: {notSent}. Press Send to try again.</p>}
+          : notSent && <p className="c-meta" role="alert">Delivery not confirmed: {notSent}. Check the conversation before resending; the text is back in your draft.</p>}
         <div className="c-cbox">
           <textarea ref={boxRef} aria-label="Message" value={text} rows={2}
             placeholder={!onSend ? 'Sending is not connected yet. You can answer the cards above.'
@@ -321,7 +344,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
             onChange={(ev) => setText(ev.target.value)}
             onKeyDown={(ev) => {
               if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); void submit(ev.altKey ? (canQueue ? onQueue : undefined) : onSend); }
-              else if (ev.key === 'Tab' && ev.shiftKey) { ev.preventDefault(); nextMode(); }
+              else if (ev.key === 'Tab' && ev.shiftKey && canChange) { ev.preventDefault(); nextMode(); }
               else if (ev.key === 'Escape' && conversation.running && onStop) { onStop(); }
             }} />
           <div className="c-crow">
@@ -341,7 +364,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
               <RingProgress size={18} thickness={2.5} roundCaps role="img" aria-label={`${conversation.contextPercent}% of context used`}
                 sections={[{ value: Math.min(100, Math.max(0, conversation.contextPercent)), color: 'teal' }]} rootColor="var(--line-strong)" />
             )}
-            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending || oversizedDraft || !!sendBlocked} aria-describedby={sendBlocked ? 'c-send-blocked' : onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
+            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending || oversizedDraft || !!sendBlocked || uncertain} aria-describedby={sendBlocked ? 'c-send-blocked' : onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
               onClick={() => void submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
             {!onSend && <span id="c-send-why" className="c-sr">{NOT_CONNECTED}</span>}
           </div>
