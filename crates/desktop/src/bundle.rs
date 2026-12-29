@@ -33,22 +33,10 @@ pub fn install(state: &Path) -> io::Result<PiRuntime> {
         tar::Archive::new(GzDecoder::new(PI_ARCHIVE)).unpack(&stage)?;
         fs::rename(stage, &root)?;
     }
-    let architecture = match env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        _ => {
-            return Err(io::Error::other("Bundled Pi supports x86-64 and ARM64."));
-        }
-    };
-    let platform = match env::consts::OS {
-        "linux" => "linux",
-        "macos" => "darwin",
-        _ => return Err(io::Error::other("No bundled Pi runtime for this platform.")),
-    };
     let modules = root.join("node_modules");
     let pi = modules.join("@earendil-works/pi-coding-agent/dist");
     let runtime = PiRuntime {
-        node: modules.join(format!("node-{platform}-{architecture}/bin/node")),
+        node: super::bundle_layout::node(&modules, env::consts::OS, env::consts::ARCH)?,
         cli: pi.join("bundle/cli.js"),
         sdk: pi.join("index.js"),
         claude_bridge: modules.join("claude-code-pi/src/index.ts"),

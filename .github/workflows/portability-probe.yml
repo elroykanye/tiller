@@ -20,6 +20,10 @@ jobs:
       WEBKIT_DISABLE_COMPOSITING_MODE: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: Verify bundled runtime layout
+        run: |
+          rustc --edition 2024 --test crates/desktop/src/bundle_layout.rs -o "$RUNNER_TEMP/tiller-bundle-layout-test"
+          "$RUNNER_TEMP/tiller-bundle-layout-test"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

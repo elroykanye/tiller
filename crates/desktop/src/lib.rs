@@ -1,4 +1,5 @@
 mod bundle;
+mod bundle_layout;
 #[cfg(target_os = "macos")]
 mod macos_peer;
 #[cfg(target_os = "linux")]
