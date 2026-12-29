@@ -9,6 +9,32 @@ permissions:
   contents: read
 
 jobs:
+  windows-desktop-build:
+    if: "contains(github.event.head_commit.message, '[windows-desktop-build]')"
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install desktop UI dependencies
+        run: npm ci --prefix web
+      - name: Build the Windows desktop and bundled runtime
+        shell: pwsh
+        run: ./scripts/build-windows-desktop.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tiller-windows-desktop-${{ github.sha }}
+          path: target/release/tiller.exe
+          if-no-files-found: error
+          retention-days: 7
   linux-pi-writer-proof:
     if: "contains(github.event.head_commit.message, '[linux-pi-writer-proof]')"
     runs-on: ubuntu-24.04
