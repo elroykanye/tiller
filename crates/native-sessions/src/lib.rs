@@ -31,6 +31,23 @@ mod claim_decision_tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
+    #[cfg(unix)]
+    #[test]
+    fn owner_does_not_follow_a_writer_lock_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(root.path());
+        let session = registry.create(root.path()).unwrap();
+        let original = root.path().join("unrelated");
+        fs::write(&original, b"unchanged").unwrap();
+        std::os::unix::fs::symlink(
+            &original,
+            registry.directory(&session.id).unwrap().join("writer.lock"),
+        )
+        .unwrap();
+        assert!(registry.owner(&session.id).is_err());
+        assert_eq!(fs::read(original).unwrap(), b"unchanged");
+    }
+
     #[test]
     fn matching_cleanup_decision_survives_reopen_and_rejects_stale_evidence() {
         let root = tempfile::tempdir().unwrap();
@@ -805,13 +822,11 @@ impl Registry {
 
     pub fn owner(&self, id: &str) -> io::Result<Option<Value>> {
         let dir = self.directory(id)?;
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(dir.join("writer.lock"))?;
+        let mut options = File::options();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let lock = secure_file::open_no_follow(&mut options, &dir.join("writer.lock"))?;
         match lock.try_lock() {
             Ok(()) => match self.lock_admission(id) {
                 Ok(_) => Ok(None),
