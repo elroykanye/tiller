@@ -167,9 +167,10 @@ fn real_pi_session_uses_the_windows_writer() {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut child = Command::new(std::env::var_os("NODE_EXE").unwrap())
         .arg("--import")
-        .arg(repo.join("crates/providers/assets/pi-runtime.mjs"))
+        .arg("data:text/javascript,await%20import((await%20import('node:url')).pathToFileURL(process.env.TILLER_TEST_PRELOAD))")
         .arg(repo.join("tests/windows_real_pi_writer.mjs"))
         .current_dir(root.path())
+        .env("TILLER_TEST_PRELOAD", repo.join("crates/providers/assets/pi-runtime.mjs"))
         .env(
             "WORKBENCH_PI_SDK",
             repo.join(
