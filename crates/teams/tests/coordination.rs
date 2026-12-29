@@ -44,7 +44,7 @@ fn starter(store: &Store, project: &str, id: &str) -> Value {
 }
 
 #[test]
-fn starter_requires_a_chosen_team_budget_and_lanes_have_no_separate_cap() {
+fn starter_defaults_to_unlimited_and_accepts_an_explicit_team_budget() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let mut spec = starter(&store, "project", "review");
@@ -58,9 +58,18 @@ fn starter_requires_a_chosen_team_budget_and_lanes_have_no_separate_cap() {
         revision: None,
         command: json!({"kind":"create","spec":spec}),
     };
+    let receipt = store.execute("project", &request(spec.clone()), 0).unwrap();
+    let unlimited = store
+        .team("project", receipt["teamId"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(unlimited["limits"]["dailyTokens"], 0);
+    assert_eq!(unlimited["budget"]["limit"], 0);
     assert!(
-        store.execute("project", &request(spec.clone()), 0).is_err(),
-        "a budget must be chosen"
+        unlimited["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|lane| lane["budget"]["limit"] == 0)
     );
     spec["limits"]["dailyTokens"] = json!(125_000);
     let receipt = store.execute("project", &request(spec), 0).unwrap();
