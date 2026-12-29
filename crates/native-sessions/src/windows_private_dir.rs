@@ -33,11 +33,12 @@ use windows_sys::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
                 GetSecurityInfo, SE_FILE_OBJECT,
             },
-            CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
             GetSecurityDescriptorControl, GetSidLengthRequired, GetTokenInformation, INHERITED_ACE,
             IsValidAcl, IsValidSid, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SID, TOKEN_QUERY,
-            TOKEN_USER, TokenUser,
+            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SID,
+            TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
+            WinBuiltinAdministratorsSid,
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
@@ -62,6 +63,10 @@ impl Drop for LocalMemory {
 }
 
 fn token_user() -> io::Result<Vec<usize>> {
+    token_information(TokenUser, std::mem::size_of::<TOKEN_USER>())
+}
+
+fn token_information(class: TOKEN_INFORMATION_CLASS, minimum: usize) -> io::Result<Vec<usize>> {
     let mut token = ptr::null_mut();
     // SAFETY: valid current-process pseudo handle and writable token output.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -71,15 +76,9 @@ fn token_user() -> io::Result<Vec<usize>> {
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
     let mut bytes = 0;
     unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            ptr::null_mut(),
-            0,
-            &mut bytes,
-        );
+        GetTokenInformation(token.as_raw_handle(), class, ptr::null_mut(), 0, &mut bytes);
     }
-    if bytes < std::mem::size_of::<TOKEN_USER>() as u32 {
+    if bytes < minimum as u32 {
         return Err(io::Error::last_os_error());
     }
     let mut user = vec![0usize; (bytes as usize).div_ceil(std::mem::size_of::<usize>())];
@@ -87,7 +86,7 @@ fn token_user() -> io::Result<Vec<usize>> {
     if unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
-            TokenUser,
+            class,
             user.as_mut_ptr().cast(),
             bytes,
             &mut bytes,
@@ -342,6 +341,44 @@ enum AclKind {
     ChildFile,
 }
 
+fn allowed_owner(owner: PSID, user: PSID, kind: AclKind) -> io::Result<bool> {
+    // SAFETY: both SIDs are live and have been validated by the caller.
+    if unsafe { EqualSid(owner, user) } != 0 {
+        return Ok(true);
+    }
+    if matches!(kind, AclKind::Root) {
+        return Ok(false);
+    }
+    // An elevated administrator token can make Administrators the owner of
+    // files it creates, despite the inherited ACL granting only this user.
+    // Accept exactly that default owner; never accept an arbitrary group.
+    let default_owner = token_information(TokenOwner, std::mem::size_of::<TOKEN_OWNER>())?;
+    // SAFETY: this buffer is a live, successful TokenOwner result.
+    let default_sid = unsafe { (*(default_owner.as_ptr().cast::<TOKEN_OWNER>())).Owner };
+    if default_sid.is_null() || unsafe { IsValidSid(default_sid) } == 0 {
+        return Err(io::Error::other("Invalid Windows token owner"));
+    }
+    let mut admin = [0u32; 17];
+    let mut length = std::mem::size_of_val(&admin) as u32;
+    // SAFETY: admin is aligned writable storage for SECURITY_MAX_SID_SIZE.
+    if unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            ptr::null_mut(),
+            admin.as_mut_ptr().cast(),
+            &mut length,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: all three SIDs remain valid for these comparisons.
+    Ok(unsafe {
+        EqualSid(owner, admin.as_mut_ptr().cast()) != 0
+            && EqualSid(default_sid, admin.as_mut_ptr().cast()) != 0
+    })
+}
+
 fn verify_acl(handle: &OwnedHandle, sid: PSID, kind: AclKind) -> io::Result<()> {
     let mut owner = ptr::null_mut();
     let mut acl: *mut ACL = ptr::null_mut();
@@ -376,11 +413,13 @@ fn verify_acl(handle: &OwnedHandle, sid: PSID, kind: AclKind) -> io::Result<()> 
         || acl.is_null()
         || unsafe {
             IsValidSid(owner) == 0
-                || EqualSid(owner, sid) == 0
                 || GetSecurityDescriptorControl(security, &mut control, &mut revision) == 0
                 || IsValidAcl(acl) == 0
         }
     {
+        return Err(invalid());
+    }
+    if !allowed_owner(owner, sid, kind)? {
         return Err(invalid());
     }
     let required = if matches!(kind, AclKind::Root) {
@@ -427,6 +466,51 @@ fn verify_acl(handle: &OwnedHandle, sid: PSID, kind: AclKind) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_owner_exception_never_accepts_everyone_or_an_administrator_owned_root() {
+        use windows_sys::Win32::Security::WinWorldSid;
+        let user = token_user().unwrap();
+        let mut world = [0u32; 17];
+        let mut world_len = std::mem::size_of_val(&world) as u32;
+        assert_ne!(
+            unsafe {
+                CreateWellKnownSid(
+                    WinWorldSid,
+                    ptr::null_mut(),
+                    world.as_mut_ptr().cast(),
+                    &mut world_len,
+                )
+            },
+            0
+        );
+        assert!(
+            !allowed_owner(
+                world.as_mut_ptr().cast(),
+                token_sid(&user),
+                AclKind::ChildFile
+            )
+            .unwrap()
+        );
+        let mut admin = [0u32; 17];
+        let mut admin_len = std::mem::size_of_val(&admin) as u32;
+        assert_ne!(
+            unsafe {
+                CreateWellKnownSid(
+                    WinBuiltinAdministratorsSid,
+                    ptr::null_mut(),
+                    admin.as_mut_ptr().cast(),
+                    &mut admin_len,
+                )
+            },
+            0
+        );
+        if unsafe { EqualSid(admin.as_mut_ptr().cast(), token_sid(&user)) } == 0 {
+            assert!(
+                !allowed_owner(admin.as_mut_ptr().cast(), token_sid(&user), AclKind::Root).unwrap()
+            );
+        }
+    }
 
     fn assert_child_acl(file: &OwnedHandle, user: &[usize], path: &Path) {
         if let Err(error) = verify_acl(file, token_sid(user), AclKind::ChildFile) {
