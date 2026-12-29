@@ -19,6 +19,9 @@ use tower::ServiceExt;
 #[cfg(unix)]
 #[path = "service_unix.rs"]
 mod platform;
+#[cfg(windows)]
+#[path = "service_windows_transport.rs"]
+mod platform;
 
 #[cfg(unix)]
 const SOCKET: &str = "desktop-v1.sock";
@@ -35,16 +38,17 @@ pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         super::ORIGIN.into(),
         Some(super::install_pi(profile)?),
     )?;
-    let socket = platform::endpoint(profile);
+    let socket = platform::endpoint(profile)?;
     let listener = platform::bind(&socket)?;
     runner.start_queued().await;
     loop {
         let stream = platform::accept(&listener).await?;
-        if !platform::authenticate_client(&stream).unwrap_or(false) {
+        let Some(peer) = platform::authenticate_client(&stream).ok().flatten() else {
             continue;
-        }
+        };
         let routes = runner.router();
         tokio::spawn(async move {
+            let _peer = peer;
             let service = service_fn(move |request: Request<hyper::body::Incoming>| {
                 routes.clone().oneshot(request.map(Body::new))
             });
@@ -61,7 +65,7 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         tiller_native_sessions::windows_private_dir::ensure_tree(&std::path::absolute(profile)?)?;
     #[cfg(not(windows))]
     fs::create_dir_all(profile)?;
-    let socket = platform::endpoint(profile);
+    let socket = platform::endpoint(profile)?;
     let stream = match platform::connect(&socket).await {
         Ok(stream) => stream,
         Err(e)
@@ -81,15 +85,18 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         }
         Err(e) => return Err(e),
     };
-    if !platform::authenticate_server(&stream)? {
-        return Err(io::Error::other(
+    let peer = platform::authenticate_server(&stream)?.ok_or_else(|| {
+        io::Error::other(
             "A different Tiller build owns this profile. Close its service before switching builds.",
-        ));
-    }
+        )
+    })?;
     let (mut sender, connection) = conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(io::Error::other)?;
-    tokio::spawn(connection);
+    tokio::spawn(async move {
+        let _peer = peer;
+        let _ = connection.await;
+    });
     let reply = sender
         .send_request(
             Request::builder()
@@ -107,13 +114,15 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         async move {
             let result = async {
                 let stream = platform::connect(&path).await?;
-                if !platform::authenticate_server(&stream)? {
-                    return Err(io::Error::other("Desktop service changed identity"));
-                }
+                let peer = platform::authenticate_server(&stream)?
+                    .ok_or_else(|| io::Error::other("Desktop service changed identity"))?;
                 let (mut sender, connection) = conn::http1::handshake(TokioIo::new(stream))
                     .await
                     .map_err(io::Error::other)?;
-                tokio::spawn(connection);
+                tokio::spawn(async move {
+                    let _peer = peer;
+                    let _ = connection.await;
+                });
                 let uri = request
                     .uri()
                     .path_and_query()

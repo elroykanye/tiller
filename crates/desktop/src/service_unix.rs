@@ -8,8 +8,8 @@ use tokio::net::{UnixListener, UnixStream};
 
 pub(super) type ClientStream = UnixStream;
 
-pub(super) fn endpoint(profile: &Path) -> PathBuf {
-    profile.join(super::SOCKET)
+pub(super) fn endpoint(profile: &Path) -> io::Result<PathBuf> {
+    Ok(profile.join(super::SOCKET))
 }
 
 pub(super) fn bind(socket: &Path) -> io::Result<UnixListener> {
@@ -46,10 +46,10 @@ fn same_binary(stream: &UnixStream) -> io::Result<bool> {
     super::super::macos_peer::same_binary(stream)
 }
 
-pub(super) fn authenticate_client(stream: &UnixStream) -> io::Result<bool> {
-    same_binary(stream)
+pub(super) fn authenticate_client(stream: &UnixStream) -> io::Result<Option<()>> {
+    same_binary(stream).map(|same| same.then_some(()))
 }
 
-pub(super) fn authenticate_server(stream: &UnixStream) -> io::Result<bool> {
-    same_binary(stream)
+pub(super) fn authenticate_server(stream: &UnixStream) -> io::Result<Option<()>> {
+    same_binary(stream).map(|same| same.then_some(()))
 }
