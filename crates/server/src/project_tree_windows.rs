@@ -3,7 +3,7 @@ use super::{TreeEntry, ignored_folders, safe_name};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use std::{
     io,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, OwnedHandle},
     path::{Component, Path},
 };
 
@@ -33,26 +33,6 @@ fn parent<'a>(
     ))
 }
 
-fn open_sync_directory(dir: &cap_std::fs::Dir) -> io::Result<OwnedHandle> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn ReOpenFile(
-            handle: *mut std::ffi::c_void,
-            access: u32,
-            share: u32,
-            flags: u32,
-        ) -> *mut std::ffi::c_void;
-    }
-    // Reopen the already-validated directory itself, not its potentially replaced path.
-    // FILE_ADD_FILE supplies the write access needed to flush directory metadata.
-    let handle = unsafe { ReOpenFile(dir.as_raw_handle(), 0x0002, 0x7, 0x0220_0000) };
-    if handle as isize == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: ReOpenFile returned a new owned handle.
-    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
-}
-
 fn sync_directory(dir: &OwnedHandle) -> io::Result<()> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -67,7 +47,7 @@ fn sync_directory(dir: &OwnedHandle) -> io::Result<()> {
 
 pub(crate) fn tree_create(root: &Path, path: &str, directory: bool) -> Result<(), String> {
     let (parent, name) = parent(root, path)?;
-    let sync = open_sync_directory(&parent)
+    let sync = crate::windows_rename::open_directory_for_sync(&parent)
         .map_err(|error| format!("The parent folder could not be opened for syncing: {error}"))?;
     if directory {
         parent
@@ -93,9 +73,9 @@ pub(crate) fn tree_create(root: &Path, path: &str, directory: bool) -> Result<()
 pub(crate) fn tree_rename(root: &Path, source: &str, destination: &str) -> Result<(), String> {
     let (from, name) = parent(root, source)?;
     let (to, target) = parent(root, destination)?;
-    let from_sync = open_sync_directory(&from)
+    let from_sync = crate::windows_rename::open_directory_for_sync(&from)
         .map_err(|error| format!("The source folder could not be opened for syncing: {error}"))?;
-    let to_sync = open_sync_directory(&to).map_err(|error| {
+    let to_sync = crate::windows_rename::open_directory_for_sync(&to).map_err(|error| {
         format!("The destination folder could not be opened for syncing: {error}")
     })?;
     crate::windows_rename::rename_noreplace(&from, name, &to, target)

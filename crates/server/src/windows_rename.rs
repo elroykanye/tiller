@@ -97,6 +97,51 @@ fn component(name: &OsStr) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
+/// Open the same held directory with write access for a metadata flush.
+pub(crate) fn open_directory_for_sync(dir: &cap_std::fs::Dir) -> io::Result<OwnedHandle> {
+    let mut name = UnicodeString {
+        length: 0,
+        maximum_length: 0,
+        buffer: ptr::null_mut(),
+    };
+    let attributes = ObjectAttributes {
+        length: std::mem::size_of::<ObjectAttributes>() as u32,
+        root: dir.as_raw_handle(),
+        name: &mut name,
+        attributes: 0x40 | 0x1000,
+        security: ptr::null_mut(),
+        qos: ptr::null_mut(),
+    };
+    let mut raw = ptr::null_mut();
+    let mut status = [0usize; 2];
+    // SAFETY: the held directory and writable outputs live through the call.
+    let result = unsafe {
+        NtCreateFile(
+            &mut raw,
+            0x0002 | 0x80 | 0x0010_0000,
+            &attributes,
+            status.as_mut_ptr(),
+            ptr::null(),
+            0,
+            1 | 2 | 4,
+            1,
+            0x0020_0000 | 0x20 | 1,
+            ptr::null(),
+            0,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(result) } as i32,
+        ));
+    }
+    if raw.is_null() || result == 0x103 {
+        return Err(io::Error::other("Directory did not open synchronously"));
+    }
+    // SAFETY: a successful synchronous NtCreateFile returned a new owned handle.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
 pub(crate) fn rename_noreplace(
     from: &cap_std::fs::Dir,
     source: &OsStr,
