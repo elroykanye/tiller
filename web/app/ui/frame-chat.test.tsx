@@ -101,7 +101,7 @@ describe('a rejected send through the frame (audit #9)', () => {
     await user.click(task(/Fix session restore/));
     const box = screen.getByRole('textbox', { name: 'Message' });
     await user.type(box, 'keep me{Enter}');
-    expect(await screen.findByRole('alert')).toHaveTextContent('Not sent: Session is busy');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Delivery not confirmed: Session is busy');
     expect(box).toHaveValue('keep me');
   });
 });

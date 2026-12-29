@@ -228,7 +228,7 @@ export function CalmFrame(props: CalmFrameProps) {
 }
 
 function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null, opensOn = 'home', client }: CalmFrameProps) {
-  const { drafts: chatDrafts, setDrafts: setChatDrafts, sends: chatSends, beginSend, notice: draftNotice } = useChatDrafts()!;
+  const { drafts: chatDrafts, setDrafts: setChatDrafts, sends: chatSends, beginSend, notice: draftNotice, blocked: draftsBlocked, retryLoading: retryDrafts, uncertain: uncertainDrafts, confirmUncertain } = useChatDrafts()!;
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
   useEffect(() => { setChats(conversations); }, [conversations]);
@@ -1069,11 +1069,12 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                       draft={{
                         text: chatDrafts[current.id] ?? '',
                         setText: (text) => setChatDrafts((drafts) => ({ ...drafts, [current.id]: text })),
-                        clearIfUnchanged: (text) => setChatDrafts((drafts) => drafts[current.id] === text ? { ...drafts, [current.id]: '' } : drafts),
                         send: chatSends[current.id],
+                        uncertain: !!uncertainDrafts[current.id],
+                        confirmUncertain: () => confirmUncertain(current.id),
                         // The model note goes once a message is accepted, sent or queued: a refused or failed send keeps it (Reviewer, 18 Dec).
-                        beginSend: (kind) => {
-                          const done = beginSend(current.id, kind);
+                        beginSend: (kind, text) => {
+                          const done = beginSend(current.id, kind, text);
                           return done && ((error?: string) => { if (error === undefined) setModelStatus((all) => all[current.id] === MODEL_NOTE ? { ...all, [current.id]: '' } : all); done(error); });
                         },
                       }}
@@ -1117,7 +1118,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                             ).finally(() => { modelSaves.current.delete(task); setModelChanging((all) => ({ ...all, [task]: false })); });
                           }} />;
                       })()}
-                      {...chatRoutes} sendBlocked={sendBlocked} />
+                      {...chatRoutes} sendBlocked={draftsBlocked ? 'Saved drafts are unavailable. Retry draft storage below before sending.' : sendBlocked} />
                   ) : view === 'changes' ? (
                   <ChangesView key={`${current.id}:${pickedPath ?? ''}`} changes={taskChanges} branch={current.branch ?? null} applied={applied}
                     reviewing={current.state === 'review'} onReview={onReview}
@@ -1170,6 +1171,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         {demo && <Badge size="xs" variant="light" color="yellow" radius="sm">Demo data</Badge>}
         {workspace.sample && <span>Sample data</span>}
         {(localNotice || draftNotice || (current && modelStatus[current.id])) && <Text span size="xs" fw={600} className={classes.needs} role="status">{localNotice ?? draftNotice ?? (current && modelStatus[current.id])}</Text>}
+        {draftsBlocked && <Button type="button" size="compact-sm" variant="default" onClick={retryDrafts}>Retry draft storage</Button>}
         {desk === 'developer' && current?.branch && <UnstyledButton className={`${classes.statusItem} ${classes.statusBranch}`} aria-label={`Branch ${current.branch}`} onClick={() => showPanel('history')}>
           <GitBranch size={13} aria-hidden="true" /> <span className={classes.branchName}>{current.branch}</span></UnstyledButton>}
         {current?.where && <span aria-label={`Runs in ${current.where}`}>{current.where}</span>}

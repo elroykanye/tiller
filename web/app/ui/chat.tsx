@@ -1,5 +1,5 @@
 'use client';
-import type { BeginDraftSend, DraftSendState } from './chat-drafts';
+import { restoreUnsentDraft, type BeginDraftSend, type DraftSendState } from './chat-drafts';
 // The Calm conversation (DESIGN.md: cards, composer, removed lines as a neutral wash). Prompt cards that wait on you carry
 // the orange halo until answered; answering replaces the buttons with the answer in words.
 import { MESSAGE_LIMIT_NOTICE, messageExceedsLimit } from '../../lib/message-size';
@@ -218,9 +218,10 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   draft?: {
     text: string;
     setText: (text: string) => void;
-    clearIfUnchanged?: (text: string) => void;
     send?: DraftSendState;
-    beginSend?: BeginDraftSend;
+    beginSend: BeginDraftSend;
+    uncertain: boolean;
+    confirmUncertain: () => void;
   };
   /** A permission asked of the engine and not yet reported back; the chip says so instead of claiming it. */
   modePending?: PermissionMode | null; onModeChange?: (m: PermissionMode) => void;
@@ -236,10 +237,13 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   const oversizedDraft = useMemo(() => messageExceedsLimit(text), [text]);
   const setText = draft?.setText ?? setLocalText;
   const [localSend, setLocalSend] = useState<DraftSendState>();
+  const localSending = useRef(false);
+  const [localUncertain, setLocalUncertain] = useState(false);
   const send = draft?.beginSend ? draft.send : localSend;
   const sending = !!send?.kind;
   const sendingTurn = send?.kind === 'turn';
   const notSent = send?.error;
+  const uncertain = draft?.uncertain ?? localUncertain;
   const wait = useWaiting(conversation, live);
   const feedRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -276,23 +280,22 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
 
   // A card is answered only by a decision you click or focus: a bare Enter elsewhere never authorizes work (audit 4a4824d).
 
-  // The text stays until the engine accepted it; a rejection keeps it and says why beside the composer (audit #9).
+  // Move the submitted text out of the composer immediately so later typing is a new draft.
   const submit = async (to: ((t: string) => void | Promise<void>) | undefined) => {
     const value = text.trim();
-    if (!value || !to || sending || oversizedDraft || sendBlocked) return;
+    if (!value || !to || sending || oversizedDraft || sendBlocked || uncertain) return;
     const kind = to === onSend ? 'turn' : 'queued';
-    const finish = draft?.beginSend ? draft.beginSend(kind) : (error?: string) => setLocalSend(error === undefined ? undefined : { error });
+    if (!draft?.beginSend && localSending.current) return;
+    const finish = draft?.beginSend ? draft.beginSend(kind, text) : (error?: string) => { localSending.current = false; setLocalSend(error === undefined ? undefined : { error }); };
     if (!finish) return;
-    if (!draft?.beginSend) setLocalSend({ kind });
+    if (!draft?.beginSend) { localSending.current = true; setLocalSend({ kind }); setText(''); }
     let failure: string | undefined;
     try {
       await to(value);
       if (to === onSend) { wait.markSent(); pinned.current = true; }
-      if (draft?.clearIfUnchanged) draft.clearIfUnchanged(text);
-      else if (!draft) setLocalText((current) => current === text ? '' : current);
-      else setText('');
     } catch (err) {
       failure = err instanceof Error ? err.message : String(err);
+      if (!draft?.beginSend) { setLocalText((current) => restoreUnsentDraft(text, current)); setLocalUncertain(true); }
     } finally { finish(failure); }
   };
   const canQueue = !!onQueue && conversation.running;
@@ -331,8 +334,9 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
         {!!conversation.mailRecovery?.unknownDeliveries?.length && <details className="c-meta"><summary>Delivery details</summary>{conversation.mailRecovery.unknownDeliveries.map(delivery => <p key={delivery.key}>Delivery: {delivery.key} · Source: {delivery.source ?? 'unavailable'}</p>)}</details>}
         {conversation.readError && <p className="c-meta" role="status" aria-label="Session read">This task could not be read just now: {conversation.readError}. Showing the last read.</p>}
         {sendBlocked && <p className="c-meta" role="status" id="c-send-blocked">{sendBlocked}</p>}
+        {uncertain && <div className="c-meta" role="status"><p>A previous send may have arrived. Check the conversation before sending this draft.</p><Button type="button" size="compact-sm" variant="default" onClick={() => { if (draft) draft.confirmUncertain(); else { setLocalUncertain(false); setLocalSend(undefined); } }}>I've checked; allow sending</Button></div>}
         {oversizedDraft ? <p className="c-meta" role="alert">{MESSAGE_LIMIT_NOTICE}</p>
-          : notSent && <p className="c-meta" role="alert">Not sent: {notSent}. Press Send to try again.</p>}
+          : notSent && <p className="c-meta" role="alert">Delivery not confirmed: {notSent}. Check the conversation before resending; the text is back in your draft.</p>}
         <div className="c-cbox">
           <textarea ref={boxRef} aria-label="Message" value={text} rows={2}
             placeholder={!onSend ? 'Sending is not connected yet. You can answer the cards above.'
@@ -360,7 +364,7 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
               <RingProgress size={18} thickness={2.5} roundCaps role="img" aria-label={`${conversation.contextPercent}% of context used`}
                 sections={[{ value: Math.min(100, Math.max(0, conversation.contextPercent)), color: 'teal' }]} rootColor="var(--line-strong)" />
             )}
-            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending || oversizedDraft || !!sendBlocked} aria-describedby={sendBlocked ? 'c-send-blocked' : onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
+            <button type="button" className="c-send" aria-label="Send" disabled={!onSend || sending || oversizedDraft || !!sendBlocked || uncertain} aria-describedby={sendBlocked ? 'c-send-blocked' : onSend ? undefined : 'c-send-why'} data-tip={onSend ? undefined : NOT_CONNECTED}
               onClick={() => void submit(onSend)}><ArrowUp size={16} aria-hidden="true" /></button>
             {!onSend && <span id="c-send-why" className="c-sr">{NOT_CONNECTED}</span>}
           </div>

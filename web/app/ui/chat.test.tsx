@@ -292,8 +292,10 @@ describe('a message is kept until it is sent (audit #9)', () => {
     const box = screen.getByRole('textbox');
     await user.type(box, 'please retry this{Enter}');
     expect(onSend).toHaveBeenCalledWith('please retry this');
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Not sent: Session is busy/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Delivery not confirmed: Session is busy/);
     expect(box).toHaveValue('please retry this');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: "I've checked; allow sending" }));
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
   });
 
