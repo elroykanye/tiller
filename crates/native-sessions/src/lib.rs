@@ -17,7 +17,11 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub struct Registry(PathBuf);
+pub struct Registry(
+    PathBuf,
+    #[cfg(windows)]
+    std::sync::Arc<std::sync::Mutex<Option<Vec<std::os::windows::io::OwnedHandle>>>>,
+);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Session {
@@ -137,6 +141,17 @@ fn evidence_exists(path: &Path) -> io::Result<bool> {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
+    }
+}
+
+fn sync_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(path)?.sync_all()
+    }
+    #[cfg(windows)]
+    {
+        windows_private_dir::sync_directory(path)
     }
 }
 
@@ -402,7 +417,7 @@ impl Registry {
         serde_json::to_writer(&mut staged, &record)?;
         staged.as_file().sync_all()?;
         match staged.persist_noclobber(recovery.join(format!("no-redelivery-{digest}.json"))) {
-            Ok(_) => File::open(recovery)?.sync_all(),
+            Ok(_) => sync_directory(&recovery),
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 let saved: Value = serde_json::from_slice(&read_disposition_evidence(
                     &recovery.join(format!("no-redelivery-{digest}.json")),
@@ -417,11 +432,35 @@ impl Registry {
         }
     }
     pub fn at(profile: &Path) -> Self {
-        Self(profile.join("native-v1"))
+        Self(
+            profile.join("native-v1"),
+            #[cfg(windows)]
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+        )
+    }
+
+    #[cfg(windows)]
+    fn ensure_profile_guard(&self) -> io::Result<()> {
+        let mut guards = self
+            .1
+            .lock()
+            .map_err(|_| io::Error::other("Profile guard is unavailable"))?;
+        if guards.is_none() {
+            let profile = self
+                .0
+                .parent()
+                .ok_or_else(|| io::Error::other("Missing profile directory"))?;
+            *guards = Some(windows_private_dir::ensure_tree(&std::path::absolute(
+                profile,
+            )?)?);
+        }
+        Ok(())
     }
 
     pub fn directory(&self, id: &str) -> io::Result<PathBuf> {
         valid_id(id)?;
+        #[cfg(windows)]
+        self.ensure_profile_guard()?;
         Ok(self.0.join(id))
     }
 
@@ -443,14 +482,19 @@ impl Registry {
     /// Recover an engine-allocated session after a crash between registry and team commits.
     pub fn ensure_session(&self, id: &str, cwd: &Path) -> io::Result<Session> {
         valid_id(id)?;
+        #[cfg(windows)]
+        self.ensure_profile_guard()?;
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
             return Err(io::Error::other("Select a project directory"));
         }
+        #[cfg(unix)]
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.0)?;
+        #[cfg(windows)]
+        fs::create_dir_all(&self.0)?;
         let dir = self.directory(id)?;
         if dir.exists() {
             let existing = self.get(id)?;
@@ -474,7 +518,7 @@ impl Registry {
         serde_json::to_writer(&metadata, &session)?;
         metadata.flush()?;
         metadata.sync_all()?;
-        File::open(stage.path())?.sync_all()?;
+        sync_directory(stage.path())?;
         if let Err(error) = fs::rename(stage.path(), &dir) {
             if dir.is_dir() {
                 let existing = self.get(id)?;
@@ -487,7 +531,7 @@ impl Registry {
             }
             return Err(error);
         }
-        File::open(&self.0)?.sync_all()?;
+        sync_directory(&self.0)?;
         Ok(session)
     }
 
@@ -515,7 +559,7 @@ impl Registry {
         stage.write_all(project.as_bytes())?;
         stage.as_file().sync_all()?;
         match stage.persist_noclobber(&destination) {
-            Ok(_) => File::open(dir)?.sync_all(),
+            Ok(_) => sync_directory(&dir),
             Err(e)
                 if e.error.kind() == io::ErrorKind::AlreadyExists
                     && fs::read_to_string(destination)? == project =>
@@ -529,11 +573,11 @@ impl Registry {
     /// Only the service creating an explicitly isolated worktree writes this private relationship.
     pub fn link_worktree(&self, child: &str, parent: &str) -> io::Result<()> {
         self.get(parent)?;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(self.directory(child)?.join("worktree-parent"))?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut f = options.open(self.directory(child)?.join("worktree-parent"))?;
         f.write_all(parent.as_bytes())?;
         f.sync_all()
     }
@@ -573,6 +617,8 @@ impl Registry {
     }
 
     fn sessions(&self) -> io::Result<Vec<Session>> {
+        #[cfg(windows)]
+        self.ensure_profile_guard()?;
         let mut rows = Vec::new();
         let entries = match fs::read_dir(&self.0) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(rows),
@@ -671,7 +717,7 @@ impl Registry {
         serde_json::to_writer(&mut staged, &expected)?;
         staged.as_file().sync_all()?;
         match staged.persist_noclobber(&path) {
-            Ok(_) => File::open(dir)?.sync_all(),
+            Ok(_) => sync_directory(&dir),
             Err(error)
                 if error.error.kind() == io::ErrorKind::AlreadyExists
                     && serde_json::from_reader::<_, Value>(File::open(path)?)? == expected =>
@@ -763,7 +809,7 @@ impl Registry {
         serde_json::to_writer(&mut tmp, &record)?;
         tmp.as_file().sync_all()?;
         match tmp.persist_noclobber(&path) {
-            Ok(_) => File::open(directory)?.sync_all()?,
+            Ok(_) => sync_directory(&directory)?,
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
                 let prior: Value = serde_json::from_reader(File::open(path)?)?;
                 if prior != record {
@@ -884,10 +930,13 @@ impl Registry {
         if held {
             dir = dir.join("held");
         }
+        #[cfg(unix)]
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&dir)?;
+        #[cfg(windows)]
+        fs::create_dir_all(&dir)?;
         if key.is_empty()
             || key.len() > 180
             || !key
@@ -901,7 +950,7 @@ impl Registry {
         serde_json::to_writer(&mut file, &envelope)?;
         file.as_file().sync_all()?;
         match file.persist_noclobber(dir.join(mail_filename::envelope(key))) {
-            Ok(_) => File::open(dir)?.sync_all(),
+            Ok(_) => sync_directory(&dir),
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(e.error),
         }

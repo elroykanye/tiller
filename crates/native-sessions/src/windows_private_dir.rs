@@ -18,7 +18,7 @@ use windows_sys::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FILE_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
+            FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
             FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
         },
     },
@@ -43,7 +43,7 @@ use windows_sys::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY,
             FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            GetFileInformationByHandle, READ_CONTROL, SYNCHRONIZE,
+            FlushFileBuffers, GetFileInformationByHandle, READ_CONTROL, SYNCHRONIZE,
         },
         System::IO::IO_STATUS_BLOCK,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -140,6 +140,15 @@ fn descriptor(sid: PSID) -> io::Result<LocalMemory> {
 /// Creates or verifies the final directory without changing an existing ACL.
 /// The returned handle retains the object but does not prevent a rename.
 pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
+    let user = token_user()?;
+    let sid = token_sid(&user);
+    let security = descriptor(sid)?;
+    let handle = open_directory(path, Some(&security))?;
+    verify_acl(&handle, sid, AclKind::Root)?;
+    Ok(handle)
+}
+
+fn open_directory(path: &Path, security: Option<&LocalMemory>) -> io::Result<OwnedHandle> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -158,9 +167,6 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
             "Invalid private directory",
         ));
     }
-    let user = token_user()?;
-    let sid = token_sid(&user);
-    let security = descriptor(sid)?;
     let parent = open_parent(path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -178,7 +184,7 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
         RootDirectory: parent.as_raw_handle(),
         ObjectName: &name,
         Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
-        SecurityDescriptor: security.0.cast(),
+        SecurityDescriptor: security.map_or(ptr::null(), |value| value.0.cast()),
         SecurityQualityOfService: ptr::null(),
     };
     let mut raw = ptr::null_mut();
@@ -201,7 +207,11 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
             ptr::null(),
             FILE_ATTRIBUTE_DIRECTORY,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_OPEN_IF,
+            if security.is_some() {
+                FILE_OPEN_IF
+            } else {
+                FILE_OPEN
+            },
             FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             ptr::null(),
             0,
@@ -235,8 +245,22 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
             "Private directory is not a real directory",
         ));
     }
-    verify_acl(&handle, sid, false)?;
     Ok(handle)
+}
+
+/// Flush an existing private directory after a durable namespace change.
+pub fn sync_directory(path: &Path) -> io::Result<()> {
+    let handle = open_directory(path, None)?;
+    let user = token_user()?;
+    let sid = token_sid(&user);
+    if verify_acl(&handle, sid, AclKind::Root).is_err() {
+        verify_acl(&handle, sid, AclKind::ChildDirectory)?;
+    }
+    // SAFETY: handle is live and has directory write access.
+    if unsafe { FlushFileBuffers(handle.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn open_parent(path: &Path) -> io::Result<cap_std::fs::Dir> {
@@ -311,7 +335,14 @@ pub fn ensure_tree(path: &Path) -> io::Result<Vec<OwnedHandle>> {
     Ok(handles)
 }
 
-fn verify_acl(handle: &OwnedHandle, sid: PSID, child_file: bool) -> io::Result<()> {
+#[derive(Clone, Copy)]
+enum AclKind {
+    Root,
+    ChildDirectory,
+    ChildFile,
+}
+
+fn verify_acl(handle: &OwnedHandle, sid: PSID, kind: AclKind) -> io::Result<()> {
     let mut owner = ptr::null_mut();
     let mut acl: *mut ACL = ptr::null_mut();
     let mut security: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -352,10 +383,10 @@ fn verify_acl(handle: &OwnedHandle, sid: PSID, child_file: bool) -> io::Result<(
     {
         return Err(invalid());
     }
-    let required = if child_file {
-        SE_DACL_PRESENT
-    } else {
+    let required = if matches!(kind, AclKind::Root) {
         SE_DACL_PRESENT | SE_DACL_PROTECTED
+    } else {
+        SE_DACL_PRESENT
     };
     if control & required != required || unsafe { (*acl).AceCount != 1 } {
         return Err(invalid());
@@ -367,10 +398,10 @@ fn verify_acl(handle: &OwnedHandle, sid: PSID, child_file: bool) -> io::Result<(
     // Check the fixed SID header and its length before asking Windows to inspect it.
     let header = unsafe { &*raw.cast::<ACE_HEADER>() };
     let offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-    let flags = if child_file {
-        INHERITED_ACE
-    } else {
-        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+    let flags = match kind {
+        AclKind::Root => OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        AclKind::ChildDirectory => OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE | INHERITED_ACE,
+        AclKind::ChildFile => INHERITED_ACE,
     };
     if header.AceType != 0
         || header.AceFlags as u32 != flags
@@ -410,7 +441,7 @@ mod tests {
         std::fs::write(&child, b"private").unwrap();
         let file: OwnedHandle = std::fs::File::open(&child).unwrap().into();
         let user = token_user().unwrap();
-        verify_acl(&file, token_sid(&user), true).unwrap();
+        verify_acl(&file, token_sid(&user), AclKind::ChildFile).unwrap();
         drop(file);
         assert!(std::fs::rename(root.path().join("new"), root.path().join("moved")).is_err());
         drop(guards);
@@ -439,7 +470,7 @@ mod tests {
             .unwrap()
             .into();
         let user = token_user().unwrap();
-        verify_acl(&file, token_sid(&user), true).unwrap();
+        verify_acl(&file, token_sid(&user), AclKind::ChildFile).unwrap();
         drop(file);
         drop(guard);
     }
@@ -455,7 +486,7 @@ mod tests {
         std::fs::write(&child, b"private").unwrap();
         let file: OwnedHandle = std::fs::File::open(&child).unwrap().into();
         let user = token_user().unwrap();
-        verify_acl(&file, token_sid(&user), true).unwrap();
+        verify_acl(&file, token_sid(&user), AclKind::ChildFile).unwrap();
         drop(file);
         let nested = private.join("nested");
         std::fs::create_dir(&nested).unwrap();
@@ -463,8 +494,16 @@ mod tests {
         let nested_file: OwnedHandle = std::fs::File::open(nested.join("child.txt"))
             .unwrap()
             .into();
-        verify_acl(&nested_file, token_sid(&user), true).unwrap();
+        verify_acl(&nested_file, token_sid(&user), AclKind::ChildFile).unwrap();
         drop(nested_file);
+        sync_directory(&private).unwrap();
+        sync_directory(&nested).unwrap();
+        assert!(sync_directory(&private.join("missing")).is_err());
+        assert!(!private.join("missing").exists());
+        sync_directory(&private).unwrap();
+        sync_directory(&nested).unwrap();
+        assert!(sync_directory(&private.join("missing")).is_err());
+        assert!(!private.join("missing").exists());
         let public = root.path().join("public");
         std::fs::create_dir(&public).unwrap();
         let granted = std::process::Command::new("icacls")
@@ -474,6 +513,8 @@ mod tests {
             .unwrap();
         assert!(granted.success());
         assert!(ensure(&public).is_err());
+        assert!(sync_directory(&public).is_err());
+        assert!(sync_directory(&public).is_err());
         let junction = root.path().join("junction");
         let created = std::process::Command::new("cmd.exe")
             .args(["/C", "mklink", "/J"])
