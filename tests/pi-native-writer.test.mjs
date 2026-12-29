@@ -58,7 +58,7 @@ test('a terminal and desktop share one native writer and preserve acknowledged e
     assert.match(first,/^[a-z0-9]+$/i);
     const file=(await readdir(dir)).find(name=>name.endsWith('.jsonl'));
     const acknowledged=await readFile(join(dir,file),'utf8');
-    await assert.rejects(run(process.execPath,[...args,open],options),e=>e.stderr.includes('another writer'));
+    await assert.rejects(run(process.execPath,[...args,open],options),e=>e.stderr.includes('still completing earlier work'));
     assert.equal(await readFile(join(dir,file),'utf8'),acknowledged);
     const exit=once(child,'exit');
     child.kill('SIGKILL');await exit;
