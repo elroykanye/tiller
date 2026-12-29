@@ -23,7 +23,7 @@ jobs:
           cargo test --locked -p tiller-native-sessions
           cargo check --locked -p tiller-server
   windows-private-dir-proof:
-    if: "contains(github.event.head_commit.message, '[private-dir-proof]')"
+    if: "contains(github.event.head_commit.message, '[private-dir-proof]') || contains(github.event.head_commit.message, '[private-dir-windows]')"
     runs-on: windows-latest
     timeout-minutes: 12
     env:

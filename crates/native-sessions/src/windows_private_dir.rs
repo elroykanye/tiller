@@ -493,9 +493,32 @@ mod tests {
 
     #[test]
     fn held_directory_cannot_be_renamed() {
+        use windows_sys::Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            Storage::FileSystem::{
+                CreateFileW, DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, OPEN_EXISTING,
+            },
+        };
         let root = tempfile::tempdir().unwrap();
         let private = root.path().join("private");
         let guard = ensure(&private).unwrap();
+        let path: Vec<u16> = private.as_os_str().encode_wide().chain(Some(0)).collect();
+        let open_for_delete = || unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                DELETE | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                ptr::null_mut(),
+            )
+        };
+        let raw = open_for_delete();
+        if raw != INVALID_HANDLE_VALUE {
+            drop(unsafe { OwnedHandle::from_raw_handle(raw) });
+            panic!("another handle obtained delete access to the held directory");
+        }
         assert!(std::fs::rename(&private, root.path().join("moved")).is_err());
         let attempted = std::process::Command::new("cmd.exe")
             .args(["/C", "move", "/Y"])
@@ -508,6 +531,12 @@ mod tests {
             "another process renamed the held directory"
         );
         drop(guard);
+        let raw = open_for_delete();
+        assert_ne!(
+            raw, INVALID_HANDLE_VALUE,
+            "delete access remained unavailable after release"
+        );
+        drop(unsafe { OwnedHandle::from_raw_handle(raw) });
         std::fs::rename(&private, root.path().join("moved")).unwrap();
     }
 
