@@ -19,7 +19,7 @@ pub(super) fn prepare_output_root(path: &Path) -> io::Result<OutputRootGuard> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
 
-pub(super) fn create_output(path: &Path) -> io::Result<fs::File> {
+pub(super) fn create_output(path: &Path, _guard: &OutputRootGuard) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .create_new(true)
         .write(true)

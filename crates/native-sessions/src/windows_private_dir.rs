@@ -18,8 +18,8 @@ use windows_sys::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
-            FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+            FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
+            FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
         },
     },
     Win32::{
@@ -42,10 +42,11 @@ use windows_sys::{
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            FlushFileBuffers, GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL,
-            SYNCHRONIZE, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_TRAVERSE, FILE_WRITE_DATA, FlushFileBuffers, GetFileInformationByHandle,
+            GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS,
+            VOLUME_NAME_GUID,
         },
         System::IO::IO_STATUS_BLOCK,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -180,6 +181,92 @@ pub fn open_existing(path: &Path) -> io::Result<OwnedHandle> {
     let handle = open_directory(path, None, false)?;
     verify_acl(&handle, sid, AclKind::Root)?;
     Ok(handle)
+}
+
+/// Create a new output file relative to a retained, verified private directory.
+pub fn create_new_file(
+    directory: &OwnedHandle,
+    name: &std::ffi::OsStr,
+) -> io::Result<std::fs::File> {
+    let user = token_user()?;
+    verify_acl(directory, token_sid(&user), AclKind::Root)?;
+    let mut components = Path::new(name).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid private file name",
+        ));
+    }
+    let mut wide: Vec<u16> = name.encode_wide().collect();
+    if wide.is_empty()
+        || wide.contains(&0)
+        || wide.contains(&(b':' as u16))
+        || wide.len() > u16::MAX as usize / 2
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid private file name",
+        ));
+    }
+    let length = (wide.len() * 2) as u16;
+    let name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: directory.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        SecurityDescriptor: ptr::null(),
+        SecurityQualityOfService: ptr::null(),
+    };
+    let mut raw = ptr::null_mut();
+    let mut status_block = IO_STATUS_BLOCK::default();
+    // SAFETY: the retained directory and all buffers remain live through creation.
+    let status = unsafe {
+        NtCreateFile(
+            &mut raw,
+            FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            &attributes,
+            &mut status_block,
+            ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ,
+            FILE_CREATE,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            ptr::null(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
+    }
+    if raw.is_null() {
+        return Err(io::Error::other("Private file creation did not complete"));
+    }
+    // SAFETY: successful creation returned a new owned handle.
+    let file = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if status == 0x103 {
+        return Err(io::Error::other("Private file creation did not complete"));
+    }
+    verify_acl(&file, token_sid(&user), AclKind::ChildFile)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file is live and info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || info.nNumberOfLinks != 1
+    {
+        return Err(io::Error::other(
+            "Private output is not a regular single-link file",
+        ));
+    }
+    Ok(std::fs::File::from(file))
 }
 
 /// Return the filesystem identity of an existing, verified private directory.

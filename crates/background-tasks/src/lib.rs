@@ -257,7 +257,7 @@ impl TaskManager {
 
         let task_id = Uuid::new_v4();
         let output_file = self.output_root.join(format!("{task_id}.log"));
-        let std_file = platform::create_output(&output_file)?;
+        let std_file = platform::create_output(&output_file, &self._output_guard)?;
         let file = File::from_std(std_file);
 
         let (mut child, process) = platform::spawn(command(&request)?, &request.project_dir)?;

@@ -25,6 +25,29 @@ fn request(chat: &str, directory: &std::path::Path, script: &str) -> LaunchReque
     }
 }
 
+#[test]
+fn private_output_creation_is_relative_and_never_reuses_a_file() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("private");
+    let guards = tiller_native_sessions::windows_private_dir::ensure_tree(&directory).unwrap();
+    let parent = guards.last().unwrap();
+    let name = std::ffi::OsStr::new("output.log");
+    let mut file =
+        tiller_native_sessions::windows_private_dir::create_new_file(parent, name).unwrap();
+    file.write_all(b"retained").unwrap();
+    assert_eq!(std::fs::read(directory.join(name)).unwrap(), b"retained");
+    assert!(tiller_native_sessions::windows_private_dir::create_new_file(parent, name).is_err());
+    assert!(
+        tiller_native_sessions::windows_private_dir::create_new_file(
+            parent,
+            std::ffi::OsStr::new("..\\escape.log")
+        )
+        .is_err()
+    );
+    assert!(!root.path().join("escape.log").exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_windows_tasks_stream_exit_and_stop_a_detached_child() {
     let project = tempfile::tempdir().unwrap();

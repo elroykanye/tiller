@@ -3,7 +3,6 @@ use super::{LaunchRequest, windows_command::WindowsTaskCommand};
 use std::{
     fs, io,
     os::windows::{
-        fs::OpenOptionsExt,
         io::{BorrowedHandle, OwnedHandle},
         process::ExitStatusExt,
     },
@@ -20,14 +19,14 @@ pub(super) fn prepare_output_root(path: &Path) -> io::Result<OutputRootGuard> {
     windows_private_dir::ensure_tree(&std::path::absolute(path)?)
 }
 
-pub(super) fn create_output(path: &Path) -> io::Result<fs::File> {
-    // A new file cannot be an existing link. Its protected parent supplies
-    // the user-only ACL, and the handle denies replacement while it is open.
-    fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .share_mode(1)
-        .open(path)
+pub(super) fn create_output(path: &Path, guard: &OutputRootGuard) -> io::Result<fs::File> {
+    let directory = guard
+        .last()
+        .ok_or_else(|| io::Error::other("Private output directory is unavailable"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("Private output filename is unavailable"))?;
+    windows_private_dir::create_new_file(directory, name)
 }
 
 pub(super) fn shell_command(request: &LaunchRequest) -> io::Result<WindowsTaskCommand> {
