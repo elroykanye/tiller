@@ -6,7 +6,7 @@ use std::{
 };
 use tokio::net::{UnixListener, UnixStream};
 
-pub(super) type Stream = UnixStream;
+pub(super) type ClientStream = UnixStream;
 
 pub(super) fn endpoint(profile: &Path) -> PathBuf {
     profile.join(super::SOCKET)
@@ -30,7 +30,7 @@ pub(super) async fn connect(socket: &Path) -> io::Result<UnixStream> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn same_binary(stream: &UnixStream) -> io::Result<bool> {
+fn same_binary(stream: &UnixStream) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let pid = stream
         .peer_cred()?
@@ -42,6 +42,14 @@ pub(super) fn same_binary(stream: &UnixStream) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn same_binary(stream: &UnixStream) -> io::Result<bool> {
+fn same_binary(stream: &UnixStream) -> io::Result<bool> {
     super::super::macos_peer::same_binary(stream)
+}
+
+pub(super) fn authenticate_client(stream: &UnixStream) -> io::Result<bool> {
+    same_binary(stream)
+}
+
+pub(super) fn authenticate_server(stream: &UnixStream) -> io::Result<bool> {
+    same_binary(stream)
 }

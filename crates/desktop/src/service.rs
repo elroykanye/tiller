@@ -40,7 +40,7 @@ pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     runner.start_queued().await;
     loop {
         let stream = platform::accept(&listener).await?;
-        if !platform::same_binary(&stream).unwrap_or(false) {
+        if !platform::authenticate_client(&stream).unwrap_or(false) {
             continue;
         }
         let routes = runner.router();
@@ -81,7 +81,7 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         }
         Err(e) => return Err(e),
     };
-    if !platform::same_binary(&stream)? {
+    if !platform::authenticate_server(&stream)? {
         return Err(io::Error::other(
             "A different Tiller build owns this profile. Close its service before switching builds.",
         ));
@@ -107,7 +107,7 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         async move {
             let result = async {
                 let stream = platform::connect(&path).await?;
-                if !platform::same_binary(&stream)? {
+                if !platform::authenticate_server(&stream)? {
                     return Err(io::Error::other("Desktop service changed identity"));
                 }
                 let (mut sender, connection) = conn::http1::handshake(TokioIo::new(stream))
@@ -152,7 +152,7 @@ async fn wait_for_service(
     socket: &Path,
     child: &mut std::process::Child,
     cap: Duration,
-) -> io::Result<platform::Stream> {
+) -> io::Result<platform::ClientStream> {
     let deadline = tokio::time::Instant::now() + cap;
     loop {
         match platform::connect(socket).await {
