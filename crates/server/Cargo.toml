@@ -35,3 +35,7 @@ tiller-scheduler = { path = "../scheduler" }
 tiller-background-tasks = { path = "../background-tasks" }
 tiller-channel = { path = "../channel" }
 rusqlite = { version = "0.33", features = ["bundled"] }
+
+[target.'cfg(windows)'.dependencies]
+cap-std = "=4.0.3"
+cap-fs-ext = "=4.0.3"

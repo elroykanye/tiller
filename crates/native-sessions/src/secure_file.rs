@@ -57,7 +57,7 @@ pub(crate) fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Resu
 }
 
 #[cfg(windows)]
-fn single_link(file: &File) -> io::Result<bool> {
+pub(crate) fn single_link(file: &File) -> io::Result<bool> {
     use std::{ffi::c_void, mem::MaybeUninit, os::windows::io::AsRawHandle};
     #[repr(C)]
     struct FileTime {

@@ -30,6 +30,12 @@ pub fn open_single_link_read(path: &Path) -> io::Result<File> {
     secure_file::open_single_link_read(path)
 }
 
+/// Check the link count of an already-open file on Windows.
+#[cfg(windows)]
+pub fn has_one_link(file: &File) -> io::Result<bool> {
+    secure_file::single_link(file)
+}
+
 /// Read a bounded regular single-link file without following a final symlink.
 pub fn read_single_link_limited(path: &Path, maximum: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;

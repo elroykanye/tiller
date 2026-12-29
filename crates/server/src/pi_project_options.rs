@@ -1,10 +1,13 @@
 //! Edit one runtime option in the registered project's Pi settings, preserving other keys.
 use super::*;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[path = "pi_project_options_linux.rs"]
 mod platform;
 #[cfg(target_os = "macos")]
 #[path = "pi_project_options_macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "pi_project_options_windows.rs"]
 mod platform;
 
 #[derive(Deserialize)]
@@ -184,7 +187,10 @@ mod tests {
         );
         assert!(edit(dir, field(reset["version"].as_str(), Some(json!(-1)))).is_err());
         fs::rename(&path, dir.join("outside")).unwrap();
-        std::os::unix::fs::symlink(dir.join("outside"), path).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("outside"), &path).unwrap();
+        #[cfg(windows)]
+        fs::hard_link(dir.join("outside"), &path).unwrap();
         assert!(edit(dir, field(None, None)).is_err());
     }
 }

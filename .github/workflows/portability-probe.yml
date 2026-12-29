@@ -9,6 +9,39 @@ permissions:
   contents: read
 
 jobs:
+  windows-settings-proof:
+    if: "contains(github.event.head_commit.message, '[windows-settings-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the Windows settings adapter
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-settings'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item tests/windows_settings_probe.rs (Join-Path $root 'src/lib.rs')
+          Copy-Item crates/server/src/pi_project_options_windows.rs (Join-Path $root 'src/platform.rs')
+          $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
+          @"
+          [package]
+          name = "tiller-windows-settings-proof"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          cap-std = "=4.0.3"
+          cap-fs-ext = "=4.0.3"
+          serde_json = "1"
+          sha2 = "0.10"
+          uuid = { version = "1", features = ["v4"] }
+          tempfile = "3"
+          tiller-native-sessions = { path = "$native" }
+          "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   server-background-proof:
     if: "contains(github.event.head_commit.message, '[server-background-proof]')"
     runs-on: ubuntu-24.04
