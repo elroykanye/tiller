@@ -428,6 +428,21 @@ fn verify_acl(handle: &OwnedHandle, sid: PSID, kind: AclKind) -> io::Result<()> 
 mod tests {
     use super::*;
 
+    fn assert_child_acl(file: &OwnedHandle, user: &[usize], path: &Path) {
+        if let Err(error) = verify_acl(file, token_sid(user), AclKind::ChildFile) {
+            let _ = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Get-Acl -LiteralPath $env:TILLER_ACL_FIXTURE | Format-List Owner,Sddl",
+                ])
+                .env("TILLER_ACL_FIXTURE", path)
+                .status();
+            panic!("Created file did not satisfy the private ACL check: {error}");
+        }
+    }
+
     #[test]
     fn creates_and_pins_missing_private_profile_parents() {
         let root = tempfile::tempdir().unwrap();
@@ -441,7 +456,7 @@ mod tests {
         std::fs::write(&child, b"private").unwrap();
         let file: OwnedHandle = std::fs::File::open(&child).unwrap().into();
         let user = token_user().unwrap();
-        verify_acl(&file, token_sid(&user), AclKind::ChildFile).unwrap();
+        assert_child_acl(&file, &user, &child);
         drop(file);
         assert!(std::fs::rename(root.path().join("new"), root.path().join("moved")).is_err());
         drop(guards);
@@ -472,7 +487,7 @@ mod tests {
             .unwrap()
             .into();
         let user = token_user().unwrap();
-        verify_acl(&file, token_sid(&user), AclKind::ChildFile).unwrap();
+        assert_child_acl(&file, &user, &private.join("from-child"));
         drop(file);
         drop(guard);
     }
@@ -488,7 +503,7 @@ mod tests {
         std::fs::write(&child, b"private").unwrap();
         let file: OwnedHandle = std::fs::File::open(&child).unwrap().into();
         let user = token_user().unwrap();
-        verify_acl(&file, token_sid(&user), AclKind::ChildFile).unwrap();
+        assert_child_acl(&file, &user, &child);
         drop(file);
         let nested = private.join("nested");
         std::fs::create_dir(&nested).unwrap();
@@ -502,10 +517,6 @@ mod tests {
         sync_directory(&nested).unwrap();
         assert!(sync_directory(&private.join("missing")).is_err());
         assert!(!private.join("missing").exists());
-        sync_directory(&private).unwrap();
-        sync_directory(&nested).unwrap();
-        assert!(sync_directory(&private.join("missing")).is_err());
-        assert!(!private.join("missing").exists());
         let public = root.path().join("public");
         std::fs::create_dir(&public).unwrap();
         let granted = std::process::Command::new("icacls")
@@ -515,7 +526,6 @@ mod tests {
             .unwrap();
         assert!(granted.success());
         assert!(ensure(&public).is_err());
-        assert!(sync_directory(&public).is_err());
         assert!(sync_directory(&public).is_err());
         let junction = root.path().join("junction");
         let created = std::process::Command::new("cmd.exe")
