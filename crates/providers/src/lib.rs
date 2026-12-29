@@ -15,6 +15,12 @@ mod pi_worker;
 mod project_config_paths;
 pub use pi_settings::{PiModelProfile, PiModelProfiles, PiSettings, Thinking};
 
+/// Metadata revision for change detection on Windows, including the filesystem change time.
+#[cfg(windows)]
+pub fn filesystem_change_stamp(path: &std::path::Path) -> Option<String> {
+    file_stamp::FileStamp::read(path).map(|stamp| format!("{stamp:?}"))
+}
+
 use pi_worker::{PiWorker, WORKFLOW_FILE, WorkerKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

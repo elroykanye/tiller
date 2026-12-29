@@ -2,11 +2,64 @@
 //! file written by a shell command (sed -i, echo >) is a change even though no edit or write event reports it
 //! (ChatGPT review of 646d515, 15 Dec).
 use sha2::{Digest, Sha256};
-use std::{
-    fs, io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    path::Path,
-};
+#[cfg(unix)]
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+#[cfg(windows)]
+use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+use std::{fs, io, path::Path};
+
+fn hash_path(hash: &mut Sha256, path: &std::ffi::OsStr) {
+    #[cfg(unix)]
+    hash.update(path.as_bytes());
+    #[cfg(windows)]
+    {
+        let units: Vec<u16> = path.encode_wide().collect();
+        hash.update((units.len() as u64).to_le_bytes());
+        for unit in units {
+            hash.update(unit.to_le_bytes());
+        }
+    }
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        metadata.file_type().is_symlink()
+    }
+    #[cfg(windows)]
+    {
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+}
+
+fn hash_file_revision(hash: &mut Sha256, path: &Path, metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        hash.update(
+            format!(
+                "\0{}\0{}.{}\0{}.{}\0",
+                metadata.len(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+                metadata.ctime(),
+                metadata.ctime_nsec()
+            )
+            .as_bytes(),
+        );
+        true
+    }
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        let Some(stamp) = tiller_providers::filesystem_change_stamp(path) else {
+            return false;
+        };
+        hash.update(stamp.as_bytes());
+        true
+    }
+}
 
 /// Entries walked before the digest gives up; a larger tree counts as changed.
 const WALK_LIMIT: usize = 200_000;
@@ -34,7 +87,7 @@ pub(super) fn digest_roots(roots: &[std::path::PathBuf]) -> Option<String> {
     sorted.dedup();
     let mut hash = Sha256::new();
     for root in sorted {
-        hash.update(root.as_os_str().as_bytes());
+        hash_path(&mut hash, root.as_os_str());
         hash.update(b"\0");
         hash.update(digest(root)?.as_bytes());
         hash.update(b"\n");
@@ -70,8 +123,8 @@ fn walk_digest(root: &Path) -> io::Result<Option<String>> {
     while let Some((folder, depth)) = folders.pop() {
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.is_dir() && !is_link(&metadata) {
                 if SKIPPED.iter().any(|name| entry.file_name() == *name) {
                     continue;
                 }
@@ -91,47 +144,33 @@ fn walk_digest(root: &Path) -> io::Result<Option<String>> {
     let mut budget = HASH_BUDGET;
     for path in entries {
         let relative = path.strip_prefix(root).unwrap_or(&path);
-        hash.update(relative.as_os_str().as_bytes());
+        hash_path(&mut hash, relative.as_os_str());
         let Ok(meta) = fs::symlink_metadata(&path) else {
             hash.update(b"\0gone\0");
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if is_link(&meta) {
             // A link that cannot be read is unmeasured: count the workspace as changed.
             let Ok(target) = fs::read_link(&path) else {
                 return Ok(None);
             };
             hash.update(b"\0link\0");
-            hash.update(target.as_os_str().as_bytes());
+            hash_path(&mut hash, target.as_os_str());
             match fs::metadata(&path) {
-                Ok(seen) => hash.update(
-                    format!(
-                        "\0{}\0{}.{}\0{}.{}\0",
-                        seen.len(),
-                        seen.mtime(),
-                        seen.mtime_nsec(),
-                        seen.ctime(),
-                        seen.ctime_nsec()
-                    )
-                    .as_bytes(),
-                ),
+                Ok(seen) => {
+                    if !hash_file_revision(&mut hash, &path, &seen) {
+                        return Ok(None);
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     hash.update(b"\0missing\0")
                 }
                 Err(_) => return Ok(None),
             }
         } else if meta.is_file() {
-            hash.update(
-                format!(
-                    "\0{}\0{}.{}\0{}.{}\0",
-                    meta.len(),
-                    meta.mtime(),
-                    meta.mtime_nsec(),
-                    meta.ctime(),
-                    meta.ctime_nsec()
-                )
-                .as_bytes(),
-            );
+            if !hash_file_revision(&mut hash, &path, &meta) {
+                return Ok(None);
+            }
             if meta.len() <= HASH_FILE_LIMIT && meta.len() <= budget {
                 budget -= meta.len();
                 match fs::read(&path) {
@@ -156,7 +195,10 @@ mod tests {
         let ok = Command::new("git")
             .args(args)
             .current_dir(root)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.test")
@@ -230,6 +272,7 @@ mod tests {
         assert!(changed(&before, &digest(dir.path())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn tool_folders_are_skipped_and_links_are_not_followed() {
         let dir = tempfile::tempdir().unwrap();
@@ -253,6 +296,7 @@ mod tests {
         assert!(changed(&before, &digest(dir.path())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_write_to_a_file_a_link_points_at_outside_every_root_is_a_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -269,6 +313,7 @@ mod tests {
         assert!(changed(&before, &digest(dir.path())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_whose_target_goes_missing_or_appears_is_a_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -287,6 +332,7 @@ mod tests {
         assert!(changed(&dangling, &digest(dir.path())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_target_that_cannot_be_read_fails_closed() {
         let dir = tempfile::tempdir().unwrap();
@@ -311,6 +357,51 @@ mod tests {
         }
         fs::create_dir_all(&deep).unwrap();
         assert!(digest(dir.path()).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_large_same_size_edit_with_restored_mtime_is_detected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.bin");
+        fs::write(&path, vec![b'a'; (HASH_FILE_LIMIT + 1) as usize]).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let before = digest(dir.path());
+        assert!(before.is_some());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&path, vec![b'b'; (HASH_FILE_LIMIT + 1) as usize]).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert!(changed(&before, &digest(dir.path())));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_not_walked() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("file.txt");
+        fs::write(&file, "first").unwrap();
+        let output =
+            Command::new(std::env::var_os("COMSPEC").expect("Windows command interpreter"))
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(dir.path().join("junction"))
+                .arg(outside.path())
+                .output()
+                .unwrap();
+        assert!(
+            output.status.success(),
+            "Could not create junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let before = digest(dir.path());
+        assert!(before.is_some(), "junction could not be measured");
+        fs::write(&file, "second").unwrap();
+        assert!(!changed(&before, &digest(dir.path())));
     }
 
     #[test]

@@ -16,6 +16,37 @@ permissions:
   contents: read
 
 jobs:
+  windows-workspace-proof:
+    if: "contains(github.event.head_commit.message, '[windows-workspace-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exercise Windows workspace change detection
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-workspace'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item tests/windows_workspace_probe.rs (Join-Path $root 'src/lib.rs')
+          Copy-Item crates/providers/src/file_stamp.rs (Join-Path $root 'src/file_stamp.rs')
+          Copy-Item crates/server/src/workspace_change.rs (Join-Path $root 'src/workspace_change.rs')
+          @"
+          [package]
+          name = "tiller-windows-workspace-proof"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          sha2 = "0.10"
+          tempfile = "3"
+          "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   windows-gate-proof:
     if: "contains(github.event.head_commit.message, '[windows-gate-proof]')"
     runs-on: windows-latest
@@ -195,6 +226,7 @@ jobs:
           cargo test --locked -p tiller-server pi_project_options::tests
           cargo test --locked -p tiller-server --lib atomic_publish::tests
           cargo test --locked -p tiller-server --lib run_inputs::tests
+          cargo test --locked -p tiller-server --lib workspace_change::tests
           cargo test --locked -p tiller-server --lib claim_evidence_rejects_a_hard_linked_file
           cargo test --locked -p tiller-server --lib prepared_claim_recovers_only_after_exclusive_non_start_proof
           cargo test --locked -p tiller-server background::delivery_tests
