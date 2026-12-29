@@ -1541,11 +1541,7 @@ impl Engine {
             .env("TILLER_NATIVE_SESSION_DIR", directory)
             .env("TILLER_NATIVE_SURFACE", surface)
             .arg("--no-extensions");
-        #[cfg(any(target_os = "macos", windows))]
-        command.env(
-            "TILLER_NATIVE_IDENTITY_HELPER",
-            std::env::current_exe().map_err(|_| "Tiller's native helper is unavailable.")?,
-        );
+        self.bind_native_writer_environment(command)?;
         #[cfg(windows)]
         {
             use tiller_native_sessions::windows_private_dir::{NativeEndpoint, native_endpoint};
@@ -1564,6 +1560,31 @@ impl Engine {
                     .map_err(|_| "The native live endpoint is unavailable.")?,
             );
         }
+        Ok(())
+    }
+
+    fn bind_native_writer_environment(&self, command: &mut Command) -> Result<(), String> {
+        #[cfg(any(target_os = "macos", windows))]
+        command.env(
+            "TILLER_NATIVE_IDENTITY_HELPER",
+            std::env::current_exe().map_err(|_| "Tiller's native helper is unavailable.")?,
+        );
+        #[cfg(windows)]
+        {
+            let pi = self.pi.as_ref().ok_or("Bundled Pi is unavailable.")?;
+            let modules = pi
+                .sdk
+                .ancestors()
+                .nth(4)
+                .ok_or("The bundled Pi path is invalid.")?;
+            let addon = modules.join("tiller-native-writer/writer.node");
+            if !addon.is_file() {
+                return Err("The bundled Windows session writer is missing.".into());
+            }
+            command.env("TILLER_NATIVE_WRITER_ADDON", addon);
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = command;
         Ok(())
     }
 

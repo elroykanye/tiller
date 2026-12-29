@@ -608,6 +608,9 @@ impl Engine {
         if let Some(dir) = managed {
             cmd.current_dir(directory)
                 .env("TILLER_HISTORY_DIRECTORY", dir);
+            if operation["action"] == "label" {
+                self.bind_native_writer_environment(&mut cmd)?;
+            }
         }
         cmd.env("WORKBENCH_PI_SDK", &pi.sdk)
             .arg(self.assets.join("pi-session.mjs"))
