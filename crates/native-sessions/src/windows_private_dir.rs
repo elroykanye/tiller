@@ -43,10 +43,10 @@ use windows_sys::{
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            FILE_TRAVERSE, FILE_WRITE_DATA, FlushFileBuffers, GetFileInformationByHandle,
-            GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS,
-            VOLUME_NAME_GUID,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, FlushFileBuffers,
+            GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE,
+            VOLUME_NAME_DOS, VOLUME_NAME_GUID,
         },
         System::IO::IO_STATUS_BLOCK,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -267,6 +267,29 @@ pub fn create_new_file(
         ));
     }
     Ok(std::fs::File::from(file))
+}
+
+/// Verify an existing private file's identity and inherited user-only ACL.
+pub fn verify_private_file(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let handle: OwnedHandle = file.into();
+    let user = token_user()?;
+    verify_acl(&handle, token_sid(&user), AclKind::ChildFile)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is live and info is writable.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || info.nNumberOfLinks != 1
+    {
+        return Err(io::Error::other("Expected a private single-link file"));
+    }
+    Ok(())
 }
 
 /// Return the filesystem identity of an existing, verified private directory.

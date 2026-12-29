@@ -24,6 +24,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p tiller-connectors tests::approval_history_survives_session_cleanup_and_omits_arguments
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p tiller-connectors --test mcp_key_refs the_adoption_key_is_private_random_and_kept
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   macos-settings-proof:
     if: "contains(github.event.head_commit.message, '[macos-settings-proof]')"
     runs-on: macos-latest
