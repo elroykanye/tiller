@@ -33,6 +33,11 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    #[cfg(target_os = "linux")]
+    if argument.as_deref() == Some(OsStr::new("--internal-background-supervisor")) {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        std::process::exit(tiller_background_tasks::run_linux_supervisor(&args)?);
+    }
     if argument.as_deref() == Some(OsStr::new("--internal-process-identity")) {
         let mut args = env::args_os().skip(2);
         let pid = args

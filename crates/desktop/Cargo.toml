@@ -9,6 +9,7 @@ name = "tiller"
 path = "src/main.rs"
 
 [dependencies]
+tiller-background-tasks = { path = "../background-tasks" }
 tiller-native-sessions = { path = "../native-sessions" }
 tiller-connectors = { path = "../connectors" }
 tiller-channel = { path = "../channel" }

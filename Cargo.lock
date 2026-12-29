@@ -3499,6 +3499,7 @@ version = "0.2.1"
 dependencies = [
  "libc",
  "serde",
+ "serde_json",
  "tempfile",
  "tiller-native-sessions",
  "tokio",
@@ -3565,6 +3566,7 @@ dependencies = [
  "tao",
  "tar",
  "tempfile",
+ "tiller-background-tasks",
  "tiller-channel",
  "tiller-connectors",
  "tiller-native-sessions",

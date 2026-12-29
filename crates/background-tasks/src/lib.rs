@@ -5,6 +5,10 @@
 
 mod command;
 pub use command::TaskCommand;
+#[cfg(target_os = "linux")]
+mod supervisor_linux;
+#[cfg(target_os = "linux")]
+pub use supervisor_linux::run as run_linux_supervisor;
 
 #[cfg(unix)]
 #[path = "process_unix.rs"]

@@ -9,6 +9,17 @@ permissions:
   contents: read
 
 jobs:
+  linux-task-supervisor-proof:
+    if: "contains(github.event.head_commit.message, '[task-supervisor-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise the dedicated supervisor with real processes
+        run: cargo test --locked -p tiller-background-tasks --test linux_supervisor
   windows-connectors-proof:
     if: "contains(github.event.head_commit.message, '[windows-connectors-proof]')"
     runs-on: windows-latest
