@@ -130,7 +130,7 @@ mod tests {
             let profile = root.path().join("profile");
             let _guards = windows_private_dir::ensure_tree(&profile).unwrap();
             let address = endpoint(&profile).unwrap();
-            assert_eq!(address, endpoint(&profile).unwrap());
+            assert_eq!(address, endpoint(&profile.canonicalize().unwrap()).unwrap());
             let listener = bind(&address).unwrap();
             assert!(bind(&address).is_err());
             for message in [b"first".as_slice(), b"second".as_slice()] {

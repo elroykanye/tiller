@@ -45,7 +45,7 @@ use windows_sys::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY,
             FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
             FlushFileBuffers, GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL,
-            SYNCHRONIZE,
+            SYNCHRONIZE, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
         },
         System::IO::IO_STATUS_BLOCK,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -209,9 +209,29 @@ pub fn directory_endpoint_key(path: &Path) -> io::Result<String> {
     use sha2::{Digest, Sha256};
     let directory = open_existing(path)?;
     let (volume, file) = identity(&directory)?;
+    // Prefer a volume GUID so drive-letter aliases name the same endpoint.
+    // Network filesystems without a GUID can use their normalized UNC name.
+    let path = match final_directory_path(&directory, VOLUME_NAME_GUID) {
+        Ok(path) => path,
+        Err(error) if matches!(error.raw_os_error(), Some(3 | 50 | 87)) => {
+            final_directory_path(&directory, VOLUME_NAME_DOS)?
+        }
+        Err(error) => return Err(error),
+    };
+    let mut digest = Sha256::new();
+    digest.update(b"tiller-desktop-endpoint-v1\0");
+    digest.update(volume.to_le_bytes());
+    digest.update(file.to_le_bytes());
+    for unit in path {
+        digest.update(unit.to_le_bytes());
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+fn final_directory_path(directory: &OwnedHandle, flags: u32) -> io::Result<Vec<u16>> {
     // SAFETY: the handle is live; a null buffer requests the required length.
     let needed =
-        unsafe { GetFinalPathNameByHandleW(directory.as_raw_handle(), ptr::null_mut(), 0, 0) };
+        unsafe { GetFinalPathNameByHandleW(directory.as_raw_handle(), ptr::null_mut(), 0, flags) };
     if needed == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -225,22 +245,19 @@ pub fn directory_endpoint_key(path: &Path) -> io::Result<String> {
             directory.as_raw_handle(),
             path.as_mut_ptr(),
             path.len() as u32,
-            0,
+            flags,
         )
     };
-    if length == 0 || length as usize >= path.len() {
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length as usize >= path.len() {
         return Err(io::Error::other(
             "Unable to resolve private directory identity",
         ));
     }
-    let mut digest = Sha256::new();
-    digest.update(b"tiller-desktop-endpoint-v1\0");
-    digest.update(volume.to_le_bytes());
-    digest.update(file.to_le_bytes());
-    for unit in &path[..length as usize] {
-        digest.update(unit.to_le_bytes());
-    }
-    Ok(format!("{:x}", digest.finalize()))
+    path.truncate(length as usize);
+    Ok(path)
 }
 
 fn open_directory(
