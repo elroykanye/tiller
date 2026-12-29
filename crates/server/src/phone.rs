@@ -1,12 +1,46 @@
 //! The phone surface has its own router. Binding is limited to a local tailnet IP.
 use super::*;
 use std::net::Ipv4Addr;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::process::Stdio;
+use tokio::net::TcpListener;
+#[cfg(unix)]
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    net::{TcpListener, UnixListener},
+    net::UnixListener,
 };
+
+fn system_tailscale() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let candidates: Vec<PathBuf> = [
+        "/usr/bin/tailscale",
+        "/usr/local/bin/tailscale",
+        "/snap/bin/tailscale",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    #[cfg(target_os = "macos")]
+    let candidates: Vec<PathBuf> = [
+        "/usr/local/bin/tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    #[cfg(windows)]
+    let candidates: Vec<PathBuf> = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(|root| PathBuf::from(root).join("Tailscale/tailscale.exe"))
+        .collect();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let candidates: Vec<PathBuf> = Vec::new();
+    candidates.into_iter().find(|path| path.is_file())
+}
 
 pub(super) struct Remote {
     addr: String,
@@ -59,27 +93,32 @@ pub(super) async fn configure(
             }
         }
         Action::Enable if state.is_none() => {
-            let embedded = app.runtime.join("bundles/tiller-tailnet");
-            match fs::symlink_metadata(&embedded) {
-                Ok(meta)
-                    if meta.is_file()
-                        && meta.nlink() == 1
-                        && meta.permissions().mode() & 0o077 == 0 =>
-                {
-                    *state = Some(start_embedded(&app, &embedded).await?);
-                    return Ok(Json(state.as_ref().map(receipt).unwrap()));
-                }
-                Err(problem) if problem.kind() == io::ErrorKind::NotFound => (),
-                _ => {
-                    return Err(error(
-                        StatusCode::CONFLICT,
-                        "The bundled Tailscale transport is not a private executable.",
-                    ));
+            #[cfg(unix)]
+            {
+                let embedded = app.runtime.join("bundles/tiller-tailnet");
+                match fs::symlink_metadata(&embedded) {
+                    Ok(meta)
+                        if meta.is_file()
+                            && meta.nlink() == 1
+                            && meta.permissions().mode() & 0o077 == 0 =>
+                    {
+                        *state = Some(start_embedded(&app, &embedded).await?);
+                        return Ok(Json(state.as_ref().map(receipt).unwrap()));
+                    }
+                    Err(problem) if problem.kind() == io::ErrorKind::NotFound => (),
+                    _ => {
+                        return Err(error(
+                            StatusCode::CONFLICT,
+                            "The bundled Tailscale transport is not a private executable.",
+                        ));
+                    }
                 }
             }
-            let cmd=["/usr/bin/tailscale","/usr/local/bin/tailscale","/snap/bin/tailscale"].into_iter().find(|p|FsPath::new(p).is_file()).ok_or_else(||error(StatusCode::CONFLICT,"Connect this computer and your phone to Tailscale to enable private phone access."))?;
+            let cmd=system_tailscale().ok_or_else(||error(StatusCode::CONFLICT,"Connect this computer and your phone to Tailscale to enable private phone access."))?;
             let mut lookup = tokio::process::Command::new(cmd);
             lookup.args(["ip", "-4"]).kill_on_drop(true);
+            #[cfg(target_os = "macos")]
+            lookup.env("TAILSCALE_BE_CLI", "1");
             let output = tokio::time::timeout(std::time::Duration::from_secs(3), lookup.output())
                 .await
                 .ok()
@@ -153,7 +192,9 @@ fn private_routes(app: &Arc<App>) -> Router {
         .layer(DefaultBodyLimit::max(12288))
         .with_state(Arc::downgrade(app))
 }
+#[cfg(unix)]
 struct SocketCleanup(PathBuf);
+#[cfg(unix)]
 impl Drop for SocketCleanup {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -171,6 +212,7 @@ fn safe_login(value: &str) -> bool {
             && value.len() <= 2048
     })
 }
+#[cfg(unix)]
 async fn start_embedded(app: &Arc<App>, binary: &FsPath) -> Result<Remote, Denied> {
     let folder = app.runtime.join("tailnet");
     fs::DirBuilder::new()
@@ -779,6 +821,7 @@ mod tests {
             "the stored title is left as it is"
         );
     }
+    #[cfg(unix)]
     #[tokio::test]
     async fn embedded_phone_transport_uses_private_socket_and_stops_cleanly() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
