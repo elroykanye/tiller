@@ -66,6 +66,8 @@ mod watchers;
 mod workspace_backup;
 mod workspace_change;
 mod workspace_sync;
+#[cfg(windows)]
+mod windows_rename;
 
 use axum::{
     Json, Router,

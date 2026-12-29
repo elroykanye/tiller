@@ -3,7 +3,7 @@ use super::{TreeEntry, ignored_folders, safe_name};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use std::{
     io,
-    os::windows::io::AsRawHandle,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Component, Path},
 };
 
@@ -33,12 +33,32 @@ fn parent<'a>(
     ))
 }
 
-fn sync_directory(dir: &cap_std::fs::Dir) -> io::Result<()> {
+fn open_sync_directory(dir: &cap_std::fs::Dir) -> io::Result<OwnedHandle> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReOpenFile(
+            handle: *mut std::ffi::c_void,
+            access: u32,
+            share: u32,
+            flags: u32,
+        ) -> *mut std::ffi::c_void;
+    }
+    // Reopen the already-validated directory itself, not its potentially replaced path.
+    // FILE_ADD_FILE supplies the write access needed to flush directory metadata.
+    let handle = unsafe { ReOpenFile(dir.as_raw_handle(), 0x0002, 0x7, 0x0220_0000) };
+    if handle as isize == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: ReOpenFile returned a new owned handle.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+fn sync_directory(dir: &OwnedHandle) -> io::Result<()> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn FlushFileBuffers(handle: *mut std::ffi::c_void) -> i32;
     }
-    // SAFETY: the directory handle is held for the duration of this call.
+    // SAFETY: the owned handle remains open throughout the call.
     if unsafe { FlushFileBuffers(dir.as_raw_handle()) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -47,6 +67,8 @@ fn sync_directory(dir: &cap_std::fs::Dir) -> io::Result<()> {
 
 pub(crate) fn tree_create(root: &Path, path: &str, directory: bool) -> Result<(), String> {
     let (parent, name) = parent(root, path)?;
+    let sync = open_sync_directory(&parent)
+        .map_err(|_| "The parent folder could not be opened for syncing.")?;
     if directory {
         parent
             .create_dir(name)
@@ -64,8 +86,22 @@ pub(crate) fn tree_create(root: &Path, path: &str, directory: bool) -> Result<()
             .sync_all()
             .map_err(|_| "The file was created, but its contents could not be synced.")?;
     }
-    sync_directory(&parent)
+    sync_directory(&sync)
         .map_err(|_| "The item was created, but the folder could not be synced.".to_owned())
+}
+
+pub(crate) fn tree_rename(root: &Path, source: &str, destination: &str) -> Result<(), String> {
+    let (from, name) = parent(root, source)?;
+    let (to, target) = parent(root, destination)?;
+    let from_sync = open_sync_directory(&from)
+        .map_err(|_| "The source folder could not be opened for syncing.")?;
+    let to_sync = open_sync_directory(&to)
+        .map_err(|_| "The destination folder could not be opened for syncing.")?;
+    crate::windows_rename::rename_noreplace(&from, name, &to, target)
+        .map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
+    sync_directory(&from_sync)
+        .and_then(|_| sync_directory(&to_sync))
+        .map_err(|_| "The item was renamed, but its folders could not be synced.".to_owned())
 }
 
 pub(crate) fn tree(root: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {

@@ -1,5 +1,6 @@
 mod guarded_dir;
 mod project_path;
+mod windows_rename;
 mod project {
     pub(super) use crate::project_path::safe_name;
     use std::path::Path;
@@ -43,7 +44,7 @@ mod project {
     pub(super) use editor::{editor_file, save_editor_file};
     #[path = "tree.rs"]
     mod tree_windows;
-    pub(super) use tree_windows::{tree, tree_create};
+    pub(super) use tree_windows::{tree, tree_create, tree_rename};
     pub(super) fn root(path: &Path) -> &Path {
         path
     }
@@ -93,6 +94,15 @@ fn tree_creation_stays_inside_the_selected_project() {
     assert!(path.join("folder/new.txt").is_file());
     assert!(project::tree_create(&path, "folder/new.txt", false).is_err());
     assert!(project::tree_create(&path, "../outside", false).is_err());
+    std::fs::write(path.join("folder/occupied.txt"), b"existing").unwrap();
+    assert!(project::tree_rename(&path, "folder/new.txt", "folder/occupied.txt").is_err());
+    assert_eq!(
+        std::fs::read(path.join("folder/occupied.txt")).unwrap(),
+        b"existing"
+    );
+    assert!(path.join("folder/new.txt").is_file());
+    project::tree_rename(&path, "folder/new.txt", "folder/renamed.txt").unwrap();
+    assert!(path.join("folder/renamed.txt").is_file());
 }
 
 #[test]

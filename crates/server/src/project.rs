@@ -19,7 +19,7 @@ pub(super) use editor_windows::{editor_file, save_editor_file};
 #[path = "project_tree_windows.rs"]
 mod tree_windows;
 #[cfg(windows)]
-pub(super) use tree_windows::{tree, tree_create};
+pub(super) use tree_windows::{tree, tree_create, tree_rename};
 
 fn git_command() -> Command {
     let mut command = Command::new("git");
@@ -831,6 +831,7 @@ pub fn tree_create(dir: &Path, path: &str, directory: bool) -> Result<(), String
     Ok(())
 }
 
+#[cfg(not(windows))]
 pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), String> {
     use rustix::fs::{AtFlags, FileType, RenameFlags, fsync, renameat_with, statat};
     let (from, name) = tree_parent(dir, source)?;

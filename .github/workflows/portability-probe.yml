@@ -25,6 +25,7 @@ jobs:
           New-Item -ItemType Directory -Force (Join-Path $root 'src/project') | Out-Null
           Copy-Item tests/windows_editor_probe.rs (Join-Path $root 'src/lib.rs')
           Copy-Item crates/server/src/guarded_dir.rs, crates/server/src/project_path.rs (Join-Path $root 'src')
+          Copy-Item crates/server/src/windows_rename.rs (Join-Path $root 'src/windows_rename.rs')
           Copy-Item crates/server/src/project_editor_windows.rs (Join-Path $root 'src/project/editor.rs')
           Copy-Item crates/server/src/project_tree_windows.rs (Join-Path $root 'src/project/tree.rs')
           $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
