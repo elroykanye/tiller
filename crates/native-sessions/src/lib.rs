@@ -125,6 +125,59 @@ impl ManagedWriterGuard {
         )
     }
 
+    /// Preserve a torn tail before truncating it to the last complete entry.
+    #[cfg(windows)]
+    pub fn recover_history_tail(&self, name: &str) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        if !name.ends_with(&format!("_{}.jsonl", self.session_id)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid session history name",
+            ));
+        }
+        let mut file = windows_private_dir::open_history_for_recovery(
+            &self._directory,
+            std::ffi::OsStr::new(name),
+        )?;
+        let size = file.metadata()?.len();
+        let mut end = size;
+        let mut block = [0u8; 8192];
+        while end > 0 {
+            let start = end.saturating_sub(block.len() as u64);
+            let count = (end - start) as usize;
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut block[..count])?;
+            if let Some(pos) = block[..count].iter().rposition(|byte| *byte == b'\n') {
+                end = start + pos as u64 + 1;
+                break;
+            }
+            end = start;
+        }
+        if end == size {
+            return Ok(());
+        }
+        if end == 0 {
+            return Err(io::Error::other(
+                "The session has an incomplete header; its original bytes were preserved",
+            ));
+        }
+        let length = usize::try_from(size - end)
+            .map_err(|_| io::Error::other("Interrupted history is too large"))?;
+        let mut tail = Vec::new();
+        tail.try_reserve_exact(length)
+            .map_err(|_| io::Error::other("Interrupted history is too large"))?;
+        tail.resize(length, 0);
+        file.seek(SeekFrom::Start(end))?;
+        file.read_exact(&mut tail)?;
+        self.save_session_file(
+            &format!("{name}.interrupted-{}", Uuid::new_v4()),
+            &tail,
+            false,
+        )?;
+        file.set_len(end)?;
+        file.sync_all()
+    }
+
     /// Atomically save a session-owned file relative to the retained directory.
     #[cfg(windows)]
     pub fn save_session_file(&self, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
@@ -368,6 +421,35 @@ mod claim_decision_tests {
                 .is_err()
         );
         assert_eq!(fs::read(alias).unwrap(), b"second");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_preserves_torn_history_bytes_before_truncating() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(&root.path().join("profile"));
+        let session = registry.create(root.path()).unwrap();
+        let dir = registry.directory(&session.id).unwrap();
+        let name = format!("fixture_{}.jsonl", session.id);
+        let path = dir.join(&name);
+        fs::write(&path, b"header\npartial\xff\0").unwrap();
+        let guard = registry.lock_fresh_writer(&session.id).unwrap();
+        guard.recover_history_tail(&name).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"header\n");
+        let backup = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&format!("{name}.interrupted-"))
+            })
+            .unwrap();
+        assert_eq!(fs::read(backup).unwrap(), b"partial\xff\0");
+        fs::write(&path, b"incomplete header").unwrap();
+        assert!(guard.recover_history_tail(&name).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"incomplete header");
     }
 
     #[cfg(windows)]

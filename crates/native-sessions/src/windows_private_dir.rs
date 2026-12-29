@@ -402,12 +402,20 @@ pub(crate) fn append_existing_file(
     file.sync_all()
 }
 
+pub(crate) fn open_history_for_recovery(
+    directory: &OwnedHandle,
+    name: &std::ffi::OsStr,
+) -> io::Result<std::fs::File> {
+    open_private_file_relative(directory, name, PrivateFileMode::Recovery)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrivateFileMode {
     Create,
     SessionStage,
     Lock,
     Append,
+    Recovery,
 }
 
 fn open_private_file_relative(
@@ -467,7 +475,7 @@ fn open_private_file_relative(
             }) | FILE_READ_ATTRIBUTES
                 | READ_CONTROL
                 | SYNCHRONIZE
-                | if mode == PrivateFileMode::Lock {
+                | if matches!(mode, PrivateFileMode::Lock | PrivateFileMode::Recovery) {
                     FILE_READ_DATA
                 } else {
                     0
@@ -487,7 +495,7 @@ fn open_private_file_relative(
             match mode {
                 PrivateFileMode::Create | PrivateFileMode::SessionStage => FILE_CREATE,
                 PrivateFileMode::Lock => FILE_OPEN_IF,
-                PrivateFileMode::Append => FILE_OPEN,
+                PrivateFileMode::Append | PrivateFileMode::Recovery => FILE_OPEN,
             },
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             ptr::null(),
