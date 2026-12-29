@@ -16,7 +16,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  documentation:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docs.yml
   deploy:
+    needs: documentation
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
