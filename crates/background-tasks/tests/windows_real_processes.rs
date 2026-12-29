@@ -72,10 +72,15 @@ async fn real_windows_tasks_stream_exit_and_stop_a_detached_child() {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     while stdout.is_empty() || stderr.is_empty() {
-        let chunk = timeout(Duration::from_secs(10), streamed.output.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let chunk = match timeout(Duration::from_secs(10), streamed.output.recv()).await {
+            Ok(Ok(chunk)) => chunk,
+            result => panic!(
+                "Missing streamed output: {result:?}; stdout={stdout:?}, stderr={stderr:?}, task={:?}, completion={:?}, output_file={:?}",
+                manager.list("chat-stream").await,
+                events.try_recv(),
+                std::fs::read(&streamed.output_file)
+            ),
+        };
         match chunk.stream {
             OutputStream::Stdout => stdout.extend(chunk.bytes),
             OutputStream::Stderr => stderr.extend(chunk.bytes),
