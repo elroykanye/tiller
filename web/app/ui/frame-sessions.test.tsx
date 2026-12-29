@@ -171,7 +171,7 @@ it('recovers the pending copy after storage fails while a send rejects', async (
 it('does not block another task when one send has an uncertain outcome', async () => {
   const user = userEvent.setup();
   const onSend = vi.fn().mockRejectedValueOnce(new Error('Connection lost')).mockResolvedValue(undefined);
-  render(<CalmFrame workspace={sampleWorkspace} conversations={sampleConversations} routes={{ onSend }} />);
+  render(<CalmFrame workspace={sampleWorkspace} conversations={{ ...sampleConversations, png: { running: false, contextPercent: null, entries: [] } }} routes={{ onSend }} />);
   const tasks = within(screen.getByRole('navigation', { name: 'Tasks' }));
   const first = tasks.getByRole('button', { name: /Fix session restore/ });
   await user.click(first); await user.type(screen.getByRole('textbox', { name: 'Message' }), 'first{Enter}');

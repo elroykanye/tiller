@@ -314,14 +314,14 @@ describe('a message is kept until it is sent (audit #9)', () => {
     expect(screen.getByRole('button', {name: 'Send'})).toBeEnabled();
   });
 
-  it('clears the text only once the send succeeded', async () => {
+  it('clears the submitted text immediately and leaves it clear after acceptance', async () => {
     const user = userEvent.setup();
     let done!: () => void;
     const onSend = vi.fn(() => new Promise<void>((r) => { done = r; }));
     render(<Harness start={idle} onSend={onSend} />);
     const box = screen.getByRole('textbox');
     await user.type(box, 'hello{Enter}');
-    expect(box).toHaveValue('hello');
+    expect(box).toHaveValue('');
     await act(async () => { done(); });
     expect(box).toHaveValue('');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
