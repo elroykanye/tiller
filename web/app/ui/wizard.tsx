@@ -84,7 +84,7 @@ function fromSpec(spec: TemplateSpec): Partial<WState> {
     name: spec.name, managerModel: spec.managerModel, source: spec.source.kind,
     query: spec.source.kind === 'jira' ? spec.source.query : '', goal: spec.source.kind === 'goal' ? spec.source.text : '',
     picked: spec.source.kind === 'picked' ? spec.source.taskIds : [], jobs: [...spec.jobs], rules: { ...spec.rules },
-    lanes: spec.lanes.map((l) => ({ ...l, dockerImage: l.dockerImage ?? null, dailyTokens: l.dailyTokens ?? 0 })), slots: spec.limits.slots, dailyTokens: spec.limits.dailyTokens ?? null,
+    lanes: spec.lanes.map((l) => ({ ...l, dockerImage: l.dockerImage ?? null, dailyTokens: l.dailyTokens ?? 0 })), slots: spec.limits.slots, dailyTokens: spec.limits.dailyTokens ?? 0,
     exhaustion: spec.limits.exhaustion, smallerModels: { ...spec.limits.smallerModels }, timezone: spec.limits.timezone,
     managerCheckSeconds: spec.limits.managerCheckSeconds, dailyGptTokens: spec.limits.dailyGptTokens,
   };
@@ -94,8 +94,8 @@ function initial(p: TeamWizardProps): WState {
   const base: WState = {
     step: 0, tpl: null, name: 'New team', managerModel: p.models[0] ?? null, source: 'conversation',
     query: 'sprint in openSprints() AND assignee = currentUser()', goal: '', picked: [], jobs: ['hourly', 'idle', 'handover'],
-    // Null is not chosen; zero is an explicitly selected unlimited local budget.
-    rules: { ...AUTH_DEFAULT }, lanes: [], dailyTokens: null, exhaustion: 'pause', smallerModels: {},
+    // Zero disables the local limit; null represents an incomplete custom amount.
+    rules: { ...AUTH_DEFAULT }, lanes: [], dailyTokens: 0, exhaustion: 'pause', smallerModels: {},
     timezone: p.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
   if (p.mode === 'edit' && p.team) {
@@ -330,13 +330,13 @@ export function TeamWizard(props: TeamWizardProps) {
           {/* The engine's empty starter is the same choice as Start empty below, which configures; it is shown once. */}
           {templates.filter((t) => !(t.builtin && t.spec.lanes.length === 0)).map((t) => (
             <button key={t.id} type="button" role="radio" aria-checked={w.tpl === t.id}
-              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), dailyTokens: x.dailyTokens,
+              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), dailyTokens: t.builtin ? x.dailyTokens : (t.spec.limits.dailyTokens ?? 0),
                 ...(t.builtin ? { timezone: x.timezone } : {}), tpl: t.id })); }}>
               <b>{t.name}</b>{t.builtin ? 'Built-in starter' : 'Saved template'} · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
             </button>
           ))}
-          <button type="button" role="radio" aria-checked={w.tpl === 'empty'} onClick={() => { setError(null); up({ tpl: 'empty', lanes: [], source: 'conversation' }); }}>
+          <button type="button" role="radio" aria-checked={w.tpl === 'empty'} onClick={() => { setError(null); setW((x) => ({ ...x, tpl: 'empty', lanes: [], source: 'conversation', ...(x.tpl === 'empty' ? {} : { dailyTokens: 0, dailyGptTokens: 0 }) })); }}>
             <b>Start empty</b>Just the manager. Add lanes yourself.
             <span className="c-pills"><span data-manager="true">Manager</span></span>
           </button>

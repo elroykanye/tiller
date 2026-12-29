@@ -29,6 +29,22 @@ async function choose(label: string, option: string, n = 0) {
 }
 
 describe('New team', () => {
+  it('starts an empty team without token limits by default', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    for (let i = 0; i < 4; i++) await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(sent(p)[0]).toMatchObject({ kind: 'create', spec: { limits: { dailyTokens: 0, dailyGptTokens: 0 } } });
+  });
+  it('keeps the saved limits when editing a saved template before creation', async () => {
+    const p = setup();
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    for (let i = 0; i < 4; i++) await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
+    const spec = (sent(p)[0] as Extract<Command, { kind: 'create' }>).spec;
+    expect(spec.limits.dailyTokens).toBe(1_000_000);
+    expect(spec.lanes.every((lane) => lane.dailyTokens === 400_000)).toBe(true);
+  });
   it('starts an empty team from chat even after selecting a different starter', async () => {
     const p = setup();
     await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
@@ -181,15 +197,12 @@ describe('New team', () => {
     expect(sent(p)[0]).toMatchObject({ kind: 'create', spec: { managerModel: { provider: 'openrouter', id: 'vendor/model-277' } } });
   });
 
-  it('has no team budget until you choose one, even from a template, and says so on Create team (MGR: no invented 2M)', async () => {
+  it('keeps a saved template budget and lets the user change it', async () => {
     const props: TeamWizardProps = { mode: 'create', templates: [five], models, dispatch: vi.fn(), onClose: vi.fn(), timeZone: 'Africa/Lagos' };
     render(<TeamWizard {...props} />);
     await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
     await userEvent.click(screen.getByRole('button', { name: /Limits/ }));
-    expect(box('Daily token budget').value).toBe('');
-    await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
-    expect(props.dispatch).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toBe('Choose a daily token budget for the team.');
+    expect(box('Daily token budget').value).toBe('1M tokens');
     await choose('Daily token budget', '5M tokens');
     await userEvent.click(screen.getByRole('button', { name: 'Create team' }));
     expect((sent(props)[0] as Extract<Command, { kind: 'create' }>).spec.limits.dailyTokens).toBe(5_000_000);
@@ -572,17 +585,12 @@ describe('a built-in starter exactly as the engine sends it', () => {
   const startNow = () => userEvent.click(screen.getByRole('button', { name: 'Start now' }));
   const created = (p: TeamWizardProps) => (sent(p)[0] as Extract<Command, { kind: 'create' }>).spec;
 
-  it('Start now asks for the missing budget on the same page, then creates the team with it', async () => {
+  it('Start now creates a starter without local token limits by default', async () => {
     const p = setup({ templates: [noBudget('two', 'Manager and two lanes')], models: signedIn });
     await pick();
     await startNow();
-    expect(p.dispatch).not.toHaveBeenCalled();
-    expect(p.onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert')).toHaveTextContent('Choose a daily token budget for the team.');
-    await choose('Daily token budget', '1M tokens');
-    await startNow();
     expect(created(p)).toMatchObject({ source: { kind: 'conversation' }, managerModel: signedIn[0],
-      limits: { dailyTokens: 1_000_000, timezone: 'Africa/Lagos' } });
+      limits: { dailyTokens: 0, timezone: 'Africa/Lagos' } });
     expect(created(p).lanes.map((l) => l.dailyTokens)).toEqual([0, 0]);
     expect(p.onClose).toHaveBeenCalled();
   });
