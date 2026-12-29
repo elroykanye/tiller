@@ -183,9 +183,10 @@ pub(crate) fn rename_noreplace(
         )
     };
     if result < 0 {
-        return Err(io::Error::from_raw_os_error(
-            unsafe { RtlNtStatusToDosError(result) } as i32,
-        ));
+        let error = io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(result) } as i32);
+        return Err(io::Error::other(format!(
+            "opening the source failed: {error}"
+        )));
     }
     if raw.is_null() {
         return Err(io::Error::other("Project item did not open"));
@@ -220,7 +221,10 @@ pub(crate) fn rename_noreplace(
         if SetFileInformationByHandle(handle.as_raw_handle(), 3, rename.cast(), buffer_size as u32)
             == 0
         {
-            return Err(io::Error::last_os_error());
+            return Err(io::Error::other(format!(
+                "renaming the source failed: {}",
+                io::Error::last_os_error()
+            )));
         }
     }
     Ok(())

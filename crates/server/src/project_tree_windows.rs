@@ -79,7 +79,7 @@ pub(crate) fn tree_rename(root: &Path, source: &str, destination: &str) -> Resul
         format!("The destination folder could not be opened for syncing: {error}")
     })?;
     crate::windows_rename::rename_noreplace(&from, name, &to, target)
-        .map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
+        .map_err(|error| format!("Could not rename the item: {error}"))?;
     sync_directory(&from_sync)
         .and_then(|_| sync_directory(&to_sync))
         .map_err(|_| "The item was renamed, but its folders could not be synced.".to_owned())
