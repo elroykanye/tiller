@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template, TemplateSpec } from '../../lib/teams-api';
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
-import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, modelLabel, openInbox, parseTokenAmount, setAuth, type Dispatch } from './team-model';
+import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, gptUsage, modelLabel, openInbox, parseTokenAmount, setAuth, type Dispatch } from './team-model';
 import { providerName } from './run-model';
 import { formatTokens } from './teams-adapter';
 import { Button, Select, type ComboboxItem, type ComboboxParsedItem, type OptionsFilter } from '@mantine/core';
@@ -412,7 +412,7 @@ export function TeamWizard(props: TeamWizardProps) {
             data={[{ value: '0', label: 'No separate ChatGPT limit' }, ...[...new Set([...BUDGETS, ...(w.dailyGptTokens ? [w.dailyGptTokens] : [])])].sort((a,b) => a-b).map(n => ({ value: String(n), label: `${tokens(n)} tokens` })), { value: 'custom', label: 'Enter an amount' }]}
             onPick={(value) => { setCustomGptBudget(value === 'custom'); if (value === 'custom') setCustomGptAmount(''); else up({ dailyGptTokens: Number(value) }); }} />
           {customGptBudget && <label><span className="c-label">ChatGPT tokens per day</span><input className="c-field" aria-label="ChatGPT tokens per day" inputMode="numeric" value={customGptAmount} onChange={(event) => { const text=event.target.value; setCustomGptAmount(text); const n=parseTokenAmount(text); if (n !== null) up({ dailyGptTokens: n }); }} /></label>}
-          {edit && team && <p className="c-lnote">Recorded for {team.budget.day}: {team.budget.estimated ? 'approximately ' : ''}{(team.budget.providerUsage?.providers['openai-codex'] ?? 0).toLocaleString('en-US')} tokens attributed to ChatGPT.{!timezoneChanged && (!customGptBudget || parseTokenAmount(customGptAmount) !== null) && (w.dailyGptTokens ?? 0) > 0 ? ` With the selected limit, ${Math.max(0, (w.dailyGptTokens ?? 0) - (team.budget.providerUsage?.providers['openai-codex'] ?? 0)).toLocaleString('en-US')} attributed tokens remain before new ChatGPT work pauses.` : ''}</p>}
+          {edit && team && <p className="c-lnote">Recorded for {team.budget.day}: {team.budget.estimated ? 'approximately ' : ''}{gptUsage(team.budget).toLocaleString('en-US')} tokens attributed to ChatGPT.{!timezoneChanged && (!customGptBudget || parseTokenAmount(customGptAmount) !== null) && (w.dailyGptTokens ?? 0) > 0 ? ` With the selected limit, ${Math.max(0, (w.dailyGptTokens ?? 0) - gptUsage(team.budget)).toLocaleString('en-US')} attributed tokens remain before new ChatGPT work pauses.` : ''}</p>}
           <p className="c-lnote">This is Tiller's local count for ChatGPT in this team, not your subscription allowance or a measure of money spent. It includes repeated cached context and resets at midnight in the team's time zone. The team and lane limits still apply even when this separate limit is off.</p>
           <p className="c-lnote">Other teams and usage without a recorded provider are excluded, so this cannot enforce an account-wide limit. At the limit, existing Claude lanes can continue, but a ChatGPT manager cannot make new calls. Requests already running may exceed it.</p>
         </div>

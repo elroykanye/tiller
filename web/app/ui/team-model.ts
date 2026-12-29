@@ -11,6 +11,11 @@ import type { TaskState } from './sample';
 export type LaneShown = 'running' | 'waiting' | 'queued' | 'paused' | 'pausing' | 'stopped' | 'interrupted' | 'idle';
 export type ManagerShown = 'running' | 'waiting' | 'paused' | 'planning' | 'plan_stopped' | 'stopped';
 
+export function gptUsage(budget: Budget): number {
+  const providers = budget.providerUsage?.providers;
+  return (providers?.['openai-codex'] ?? 0) + (providers?.GPT ?? 0);
+}
+
 /** Accept whole token counts, optionally grouped with commas; never guess decimal amounts. */
 export function parseTokenAmount(text: string): number | null {
   const value = text.trim();

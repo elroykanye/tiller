@@ -363,15 +363,16 @@ pub fn budget_exhausted(b: &Value) -> bool {
 /// Only attributed ChatGPT subscription usage belongs to this cap. Unknown
 /// history stays unknown rather than being silently charged to either vendor.
 pub fn provider_budget_exhausted(team: &Value, provider: &str) -> bool {
-    if provider != "openai-codex" {
+    if !matches!(provider, "openai-codex" | "GPT") {
         return false;
     }
     let limit = team["limits"]["dailyGptTokens"].as_u64().unwrap_or(0);
-    limit > 0
-        && team["budget"]["providerUsage"]["providers"][provider]
-            .as_u64()
-            .unwrap_or(0)
-            >= limit
+    let usage = &team["budget"]["providerUsage"]["providers"];
+    let gpt_usage = usage["openai-codex"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_add(usage["GPT"].as_u64().unwrap_or(0));
+    limit > 0 && gpt_usage >= limit
 }
 use self::budget_exhausted as consumed;
 fn budget_decision(budget: &Value, lane: Option<&str>, at: &str) -> Value {
@@ -473,10 +474,37 @@ mod local_budget_tests {
     }
 
     #[test]
+    fn gpt_aliases_share_cap_and_preserve_historical_usage() {
+        let mut team = json!({"limits":{"dailyGptTokens":100},"budget":{"providerUsage":{"providers":{"openai-codex":60,"GPT":40,"Claude":900}}}});
+        assert!(provider_budget_exhausted(&team, "GPT"));
+        assert!(provider_budget_exhausted(&team, "openai-codex"));
+        assert!(!provider_budget_exhausted(&team, "Claude"));
+        team["limits"]["dailyGptTokens"] = json!(101);
+        assert!(!provider_budget_exhausted(&team, "GPT"));
+        assert!(!provider_budget_exhausted(&team, "openai-codex"));
+    }
+
+    #[test]
+    fn new_usage_is_charged_once_alongside_old_alias_usage() {
+        let mut budget =
+            json!({"used":40,"providerUsage":{"providers":{"GPT":40},"unattributed":0}});
+        charge_provider(&mut budget, 60, Some("openai-codex"));
+        assert_eq!(
+            budget["providerUsage"]["providers"],
+            json!({"GPT":40,"openai-codex":60})
+        );
+        let team = json!({"limits":{"dailyGptTokens":100},"budget":budget});
+        assert!(provider_budget_exhausted(&team, "GPT"));
+        assert!(provider_budget_exhausted(&team, "openai-codex"));
+    }
+
+    #[test]
     fn gpt_cap_holds_gpt_dispatch_without_holding_claude() {
         let team = json!({"state":"active","source":{"kind":"conversation"},"limits":{"dailyGptTokens":100},
             "budget":{"used":600,"limit":0,"providerUsage":{"unattributed":50,"providers":{"openai-codex":100,"claude-code-cli":450}}}});
         let mut lane = json!({"state":"idle","taskId":null,"mailSlot":null,"budget":{"used":0,"limit":0},"session":{"model":{"provider":"openai-codex","id":"gpt"}}});
+        assert!(!mail_slot_available(&team, &lane));
+        lane["session"]["model"]["provider"] = json!("GPT");
         assert!(!mail_slot_available(&team, &lane));
         lane["session"]["model"]["provider"] = json!("claude-code-cli");
         assert!(mail_slot_available(&team, &lane));

@@ -10,7 +10,7 @@ import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
 import { Button, TextInput } from '@mantine/core';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
-  envLabel, inboxWho, laneDisplayState, laneModelText, modeLabel, openInbox, providerName, readableNumbers, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
+  envLabel, gptUsage, inboxWho, laneDisplayState, laneModelText, modeLabel, openInbox, providerName, readableNumbers, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
   nextLaneSpec, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
@@ -295,7 +295,7 @@ export function TeamBoard(props: TeamBoardProps) {
     const capUsed = l.budget.limit > 0 && l.budget.used >= l.budget.limit;
     const provider = l.session?.model?.provider ?? ('provider' in l.model ? l.model.provider : undefined);
     const gptLimit = team.limits.dailyGptTokens ?? 0;
-    const gptHeld = provider === 'openai-codex' && gptLimit > 0 && (team.budget.providerUsage?.providers['openai-codex'] ?? 0) >= gptLimit;
+    const gptHeld = (provider === 'openai-codex' || provider === 'GPT') && gptLimit > 0 && gptUsage(team.budget) >= gptLimit;
     const empty = ds === 'paused' ? (capUsed ? 'Paused: its daily token cap is used up.' : 'Paused. Resume to continue.')
       // The handover is the text the engine kept on the lane (written when a turn ends on a stop). A lane with no work stops
       // at once (crates/teams/src/commands.rs request_stop), so it has nothing to hand over; one stopped mid-task was cut off.
@@ -356,7 +356,7 @@ export function TeamBoard(props: TeamBoardProps) {
             <span className="c-chip"><Icon name="layers" />Manager · {team.managerModel.id}</span>
             <button type="button" className="c-chip" data-tip="Who decides what" onClick={props.onWhoDecides ?? onTeamSettings}><Icon name="user" />Who decides · {askCount(team)} ask you</button>
             <span className="c-chip"><Budget b={team.budget} label="team budget today" className="c-team-bud" /></span>
-            {(team.limits.dailyGptTokens ?? 0) > 0 && (team.budget.providerUsage?.providers['openai-codex'] ?? 0) >= team.limits.dailyGptTokens! && <button type="button" className="c-chip" onClick={onTeamSettings}>ChatGPT daily limit reached · Change limit</button>}
+            {(team.limits.dailyGptTokens ?? 0) > 0 && gptUsage(team.budget) >= team.limits.dailyGptTokens! && <button type="button" className="c-chip" onClick={onTeamSettings}>ChatGPT daily limit reached · Change limit</button>}
           </div></div>
           <div className="c-team-btns">
             <Button variant="default" type="button" disabled={stopping} onClick={() => dispatch({ kind: canResume ? 'resume_team' : 'pause_team' })}>

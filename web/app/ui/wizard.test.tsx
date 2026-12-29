@@ -378,7 +378,7 @@ describe('Team settings', () => {
     const t = team();
     t.budget.used = 1_200_000;
     t.budget.estimated = true;
-    t.budget.providerUsage = { providers: { 'openai-codex': 800_000 }, unattributed: 100_000 };
+    t.budget.providerUsage = { providers: { 'openai-codex': 700_000, GPT: 100_000 }, unattributed: 100_000 };
     t.limits.dailyTokens = 5_000_000;
     t.limits.dailyGptTokens = 2_000_000;
     setup({ mode: 'edit', team: t });

@@ -158,6 +158,10 @@ mod usage_entry_tests {
         assert!(team_cache_warm_allowed(&team, Some("l")));
         team["lanes"][0]["session"]["model"]["provider"] = json!("openai-codex");
         assert!(!team_cache_warm_allowed(&team, Some("l")));
+        team["manager"]["model"]["provider"] = json!("GPT");
+        team["lanes"][0]["session"]["model"]["provider"] = json!("GPT");
+        assert!(!team_cache_warm_allowed(&team, None));
+        assert!(!team_cache_warm_allowed(&team, Some("l")));
     }
 
     #[test]
@@ -166,6 +170,7 @@ mod usage_entry_tests {
             "budget":{"used":300,"limit":0,"providerUsage":{"providers":{"openai-codex":100}}},
             "lanes":[{"id":"l","state":"running","budget":{"used":3,"limit":10}}]});
         assert!(!team_compaction_allowed(&team, Some("l"), "openai-codex"));
+        assert!(!team_compaction_allowed(&team, Some("l"), "GPT"));
         assert!(team_compaction_allowed(&team, Some("l"), "claude-code-cli"));
         team["lanes"][0]["budget"]["used"] = json!(10);
         assert!(!team_compaction_allowed(

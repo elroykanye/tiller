@@ -25,8 +25,8 @@ describe('TeamBoard header', () => {
   it('explains when the ChatGPT limit holds a lane and links to team settings', async () => {
     const t=team();
     t.limits.dailyGptTokens=100;
-    t.budget.providerUsage={providers:{'openai-codex':100,'claude-code-cli':500},unattributed:0};
-    t.lanes[0].session!.model={provider:'openai-codex',id:'gpt'};
+    t.budget.providerUsage={providers:{'openai-codex':60,GPT:40,'claude-code-cli':500},unattributed:0};
+    t.lanes[0].session!.model={provider:'GPT',id:'gpt'};
     const {props}=setup({team:t});
     expect(within(col(t.lanes[0].name)).getByText(/ChatGPT daily limit reached/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button',{name:'ChatGPT daily limit reached · Change limit'}));
