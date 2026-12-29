@@ -44,6 +44,7 @@ mod project_path;
 mod project_gate;
 mod project_inspector;
 mod project_roots;
+mod process_check;
 mod provider_keys;
 mod record_paths;
 mod records_sync;

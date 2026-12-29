@@ -27,6 +27,9 @@ jobs:
           Copy-Item crates/server/src/chat_transport.rs (Join-Path $root 'src/transport.rs')
           Copy-Item crates/server/src/key_broker.rs (Join-Path $root 'src/key_broker.rs')
           Add-Content -Encoding utf8 (Join-Path $root 'src/lib.rs') (Get-Content -Raw tests/key_broker_probe.rs)
+          Copy-Item crates/server/src/process_check.rs (Join-Path $root 'src/process_check.rs')
+          Copy-Item crates/server/src/gate_process_windows.rs (Join-Path $root 'src/gate_process_windows.rs')
+          Add-Content -Encoding utf8 (Join-Path $root 'src/lib.rs') (Get-Content -Raw tests/process_check_probe.rs)
           $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
           @"
           [package]
@@ -36,7 +39,7 @@ jobs:
           [dependencies]
           tempfile = "3"
           uuid = { version = "1", features = ["v4"] }
-          tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "sync", "time"] }
+          tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "sync", "time", "process"] }
           tiller-native-sessions = { path = "$native" }
           "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
           cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
