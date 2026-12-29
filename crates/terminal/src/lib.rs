@@ -4,6 +4,8 @@
 #[path = "linux.rs"]
 mod platform;
 #[cfg(windows)]
+mod windows_history;
+#[cfg(windows)]
 mod windows_job;
 
 use portable_pty::PtySize;

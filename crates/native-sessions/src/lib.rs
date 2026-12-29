@@ -21,6 +21,20 @@ pub fn open_evidence_no_follow(path: &Path) -> io::Result<File> {
     secure_file::open_no_follow(File::options().read(true), path)
 }
 
+/// Open or create an append-only file in a caller-owned protected directory.
+/// The final component must be a regular file, not a link or reparse point.
+pub fn open_private_append_no_follow(path: &Path) -> io::Result<File> {
+    let file = secure_file::open_no_follow(File::options().append(true).create(true), path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata()?.nlink() != 1 {
+            return Err(io::Error::other("Expected a private file with one link"));
+        }
+    }
+    Ok(file)
+}
+
 #[derive(Clone)]
 pub struct Registry(
     PathBuf,

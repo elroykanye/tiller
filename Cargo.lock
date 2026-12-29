@@ -3319,6 +3319,7 @@ dependencies = [
  "rustix",
  "sha2 0.10.9",
  "tempfile",
+ "tiller-native-sessions",
  "uuid",
  "windows-sys 0.61.2",
 ]

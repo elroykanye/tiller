@@ -61,6 +61,22 @@ jobs:
           node-version: '24'
       - name: Check provider key input framing
         run: node --test crates/providers/tests/provider-key-stdin.test.mjs
+      - name: Verify private terminal history
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-history-proof'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item crates/terminal/src/windows_history.rs (Join-Path $root 'src/lib.rs')
+          $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\', '/')
+          @"
+          [package]
+          name = "tiller-windows-history-proof"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          tiller-native-sessions = { path = "$native" }
+          tempfile = "3"
+          "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $env:GITHUB_WORKSPACE 'target')
       - name: Verify provider keys reach catalog and RPC
         run: |
           $env:NODE_EXE = (Get-Command node).Source
