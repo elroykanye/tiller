@@ -36,9 +36,9 @@ use windows_sys::{
             CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
             GetSecurityDescriptorControl, GetSidLengthRequired, GetTokenInformation, INHERITED_ACE,
             IsValidAcl, IsValidSid, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SID,
-            TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
-            WinBuiltinAdministratorsSid,
+            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+            SID, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner,
+            TokenUser, WinBuiltinAdministratorsSid,
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
@@ -136,6 +136,21 @@ fn descriptor(sid: PSID) -> io::Result<LocalMemory> {
     Ok(LocalMemory(result))
 }
 
+/// Run an object-creation operation with a non-inheritable, user-only ACL.
+/// The descriptor and token identity remain alive throughout the callback.
+pub fn with_user_only_security_attributes<T>(
+    create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
+    let user = token_user()?;
+    let security = descriptor(token_sid(&user))?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: security.0,
+        bInheritHandle: 0,
+    };
+    create(&attributes)
+}
+
 /// Creates or verifies the final directory without changing an existing ACL.
 /// The returned handle retains the object but does not prevent a rename.
 pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
@@ -164,6 +179,24 @@ pub fn open_existing(path: &Path) -> io::Result<OwnedHandle> {
     let handle = open_directory(path, None, false)?;
     verify_acl(&handle, sid, AclKind::Root)?;
     Ok(handle)
+}
+
+/// Return the filesystem identity of an existing, verified private directory.
+/// This can name a local endpoint without relying on aliases or path spelling.
+pub fn directory_identity(path: &Path) -> io::Result<(u32, u64)> {
+    let directory = open_existing(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: directory is a live handle and info is writable.
+    if unsafe { GetFileInformationByHandle(directory.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file_id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if file_id == 0 {
+        return Err(io::Error::other(
+            "Private directory has no stable file identity",
+        ));
+    }
+    Ok((info.dwVolumeSerialNumber, file_id))
 }
 
 fn open_directory(
@@ -505,6 +538,14 @@ mod tests {
         drop(guard);
         let reopened = open_existing(&stage).unwrap();
         drop(reopened);
+        assert_eq!(
+            directory_identity(&stage).unwrap(),
+            directory_identity(&stage).unwrap()
+        );
+        assert_ne!(
+            directory_identity(&profile).unwrap(),
+            directory_identity(&stage).unwrap()
+        );
         let missing = profile.join("missing");
         assert!(open_existing(&missing).is_err());
         assert!(!missing.exists());

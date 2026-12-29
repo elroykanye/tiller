@@ -9,6 +9,35 @@ permissions:
   contents: read
 
 jobs:
+  windows-pipe-proof:
+    if: "contains(github.event.head_commit.message, '[windows-pipe-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise private pipe creation and connection lifecycle
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-pipe-proof'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item crates/desktop/src/service_windows_transport.rs (Join-Path $root 'src/transport.rs')
+          'mod transport;' | Set-Content -Encoding utf8 (Join-Path $root 'src/lib.rs')
+          $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\', '/')
+          @"
+          [package]
+          name = "tiller-windows-pipe-proof"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          tiller-native-sessions = { path = "$native" }
+          tokio = { version = "1", features = ["full"] }
+          [dev-dependencies]
+          tempfile = "3"
+          "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $env:GITHUB_WORKSPACE 'target')
   macos-ui-proof:
     if: "contains(github.event.head_commit.message, '[mac-ui-proof]')"
     runs-on: macos-latest
