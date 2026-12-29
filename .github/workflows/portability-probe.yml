@@ -48,8 +48,21 @@ jobs:
       CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Verify task status and safe output reads
+        run: |
+          cargo test --locked -p tiller-background-tasks --lib
+          cargo test --locked -p tiller-native-sessions secure_file::tests::opens_regular_files_and_rejects_unsafe_aliases -- --exact
       - name: Exercise background task lifecycle with real processes
         run: cargo test --locked -p tiller-background-tasks --test real_processes
+      - name: Check task warning display
+        run: |
+          npm ci --prefix web
+          npm test --prefix web -- app/ui/background-settings.test.tsx
   windows-pipe-proof:
     if: "contains(github.event.head_commit.message, '[windows-pipe-proof]')"
     runs-on: windows-latest

@@ -195,6 +195,8 @@ pub struct TaskManager {
     permission: Arc<dyn CommandPermission>,
     completion: mpsc::UnboundedSender<CompletionEvent>,
     shared: Arc<Shared>,
+    #[cfg(test)]
+    settlement_errors: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl TaskManager {
@@ -213,6 +215,8 @@ impl TaskManager {
             shared: Arc::new(Shared {
                 tasks: RwLock::new(HashMap::new()),
             }),
+            #[cfg(test)]
+            settlement_errors: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
     }
 
@@ -306,6 +310,8 @@ impl TaskManager {
             file,
             output_tx,
             stop_rx,
+            #[cfg(test)]
+            settlement_errors: self.settlement_errors.clone(),
         };
         tokio::spawn(monitor.run(stdout, stderr));
         Ok(LaunchedTask {
@@ -461,6 +467,8 @@ struct Monitor {
     file: File,
     output_tx: broadcast::Sender<OutputChunk>,
     stop_rx: mpsc::UnboundedReceiver<StopRequest>,
+    #[cfg(test)]
+    settlement_errors: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Monitor {
@@ -493,7 +501,7 @@ impl Monitor {
 
         loop {
             if exit.is_some() && closed == 2 {
-                match platform::settled(&self.process) {
+                match self.settled() {
                     Ok(true) => {
                         if settlement_warning {
                             set_warning(&self.shared, self.task_id, None).await;
@@ -603,12 +611,73 @@ impl Monitor {
             let _ = acknowledgement.send(true);
         }
     }
+
+    fn settled(&self) -> io::Result<bool> {
+        #[cfg(test)]
+        if self
+            .settlement_errors
+            .fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |count| count.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return Err(io::Error::other("Injected settlement query failure"));
+        }
+        platform::settled(&self.process)
+    }
 }
 
 async fn set_warning(shared: &Shared, task_id: Uuid, warning: Option<&str>) {
     let mut tasks = shared.tasks.write().await;
     if let Some(task) = tasks.get_mut(&task_id) {
         task.summary.warning = warning.map(str::to_owned);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod settlement_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn failed_settlement_query_warns_before_real_completion() {
+        let project = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let manager =
+            TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), tx).unwrap();
+        manager.settlement_errors.store(1, Ordering::SeqCst);
+        let task = manager
+            .launch(LaunchRequest {
+                chat_id: "chat".into(),
+                project_dir: project.path().into(),
+                script: "printf finished".into(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if manager.list("chat").await[0].warning.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("missing settlement warning");
+        assert!(
+            events.try_recv().is_err(),
+            "unconfirmed task emitted completion"
+        );
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.task_id, task.task_id);
+        assert!(event.status.success);
+        assert!(manager.list("chat").await[0].warning.is_none());
     }
 }
 

@@ -25,6 +25,11 @@ pub fn open_evidence_no_follow(path: &Path) -> io::Result<File> {
     secure_file::open_no_follow(File::options().read(true), path)
 }
 
+/// Open a regular single-link file without following a final symlink.
+pub fn open_single_link_read(path: &Path) -> io::Result<File> {
+    secure_file::open_single_link_read(path)
+}
+
 /// Open or create an append-only file in a caller-owned protected directory.
 /// The final component must be a regular file, not a link or reparse point.
 pub fn open_private_append_no_follow(path: &Path) -> io::Result<File> {

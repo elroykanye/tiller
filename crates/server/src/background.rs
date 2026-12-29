@@ -475,11 +475,10 @@ pub(super) async fn cancel(app: &App, chat: &str, id: Uuid) -> Result<Value, Str
 }
 pub(super) async fn inspect(app: &App, chat: &str, id: Option<Uuid>) -> Result<Value, String> {
     use std::io::{Read, Seek, SeekFrom};
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let tasks = app.background.manager.list(chat).await;
     let Some(id) = id else {
         return Ok(
-            json!({"tasks":tasks.iter().map(|t|json!({"id":t.task_id,"phase":t.phase,"status":t.status,"elapsed_ms":t.elapsed_ms})).collect::<Vec<_>>()}),
+            json!({"tasks":tasks.iter().map(|t|json!({"id":t.task_id,"phase":t.phase,"status":t.status,"warning":t.warning,"elapsed_ms":t.elapsed_ms})).collect::<Vec<_>>()}),
         );
     };
     let task = tasks
@@ -487,16 +486,8 @@ pub(super) async fn inspect(app: &App, chat: &str, id: Option<Uuid>) -> Result<V
         .find(|t| t.task_id == id)
         .ok_or("Task not found in this chat.")?;
     let read = || -> io::Result<Value> {
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-            )
-            .open(&task.output_file)?;
+        let mut file = tiller_native_sessions::open_single_link_read(&task.output_file)?;
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 {
-            return Err(io::Error::other("Unexpected task log"));
-        }
         let start = meta.len().saturating_sub(16384);
         file.seek(SeekFrom::Start(start))?;
         let mut bytes = Vec::new();
@@ -506,6 +497,7 @@ pub(super) async fn inspect(app: &App, chat: &str, id: Option<Uuid>) -> Result<V
     let mut result = read().map_err(|_| "Task output unavailable.")?;
     result["phase"] = json!(task.phase);
     result["status"] = json!(task.status);
+    result["warning"] = json!(task.warning);
     Ok(result)
 }
 

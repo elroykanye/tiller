@@ -6,6 +6,25 @@ use std::{
 };
 
 #[cfg(unix)]
+pub(crate) fn open_single_link_read(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(io::Error::other("Expected a regular single-link file"));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_single_link_read(path: &Path) -> io::Result<File> {
+    open_no_follow(OpenOptions::new().read(true), path)
+}
+
+#[cfg(unix)]
 pub(crate) fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = options.custom_flags(libc::O_NOFOLLOW).open(path)?;
@@ -87,11 +106,16 @@ mod tests {
         file.read_to_string(&mut contents).unwrap();
         assert_eq!(contents, "receipt");
         drop(file);
+        assert!(open_single_link_read(&original).is_ok());
         #[cfg(unix)]
         {
             let link = dir.path().join("symbolic");
             std::os::unix::fs::symlink(&original, &link).unwrap();
             assert!(open_no_follow(OpenOptions::new().read(true), &link).is_err());
+            assert!(open_single_link_read(&link).is_err());
+            let hardlink = dir.path().join("hardlink");
+            std::fs::hard_link(&original, &hardlink).unwrap();
+            assert!(open_single_link_read(&original).is_err());
         }
         #[cfg(windows)]
         {
@@ -106,6 +130,7 @@ mod tests {
             let link = dir.path().join("hardlink");
             std::fs::hard_link(&original, &link).unwrap();
             assert!(open_no_follow(OpenOptions::new().read(true), &link).is_err());
+            assert!(open_single_link_read(&original).is_err());
             assert_eq!(std::fs::read(&original).unwrap(), b"receipt");
         }
     }
