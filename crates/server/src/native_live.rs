@@ -184,7 +184,10 @@ fn start(app: &Arc<App>) -> io::Result<()> {
     Ok(())
 }
 
-async fn read_frame(reader: &mut BufReader<UnixStream>, limit: u64) -> io::Result<Option<Value>> {
+async fn read_frame(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    limit: u64,
+) -> io::Result<Option<Value>> {
     let mut line = Vec::new();
     let read = reader.take(limit + 1).read_until(b'\n', &mut line).await?;
     if read == 0 {
@@ -203,6 +206,16 @@ async fn serve(stream: UnixStream, app: Arc<App>) -> io::Result<()> {
         .peer_cred()?
         .pid()
         .ok_or_else(|| io::Error::other("Missing peer PID"))?;
+    serve_authenticated(stream, pid, app).await
+}
+
+// The platform transport must obtain the peer PID from the connected kernel
+// endpoint before entering the shared protocol.
+async fn serve_authenticated(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    pid: i32,
+    app: Arc<App>,
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let hello = timeout(Duration::from_secs(3), read_frame(&mut reader, 4096))
         .await??

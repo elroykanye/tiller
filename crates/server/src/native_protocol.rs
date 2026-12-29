@@ -148,11 +148,21 @@ pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
     Ok(())
 }
 
-async fn serve(mut stream: UnixStream, app: Arc<App>) -> io::Result<()> {
+async fn serve(stream: UnixStream, app: Arc<App>) -> io::Result<()> {
     let pid = stream
         .peer_cred()?
         .pid()
         .ok_or_else(|| io::Error::other("Missing local peer PID"))?;
+    serve_authenticated(stream, pid, app).await
+}
+
+// Only a transport that has obtained the peer PID from the kernel may call
+// this shared request handler.
+async fn serve_authenticated(
+    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    pid: i32,
+    app: Arc<App>,
+) -> io::Result<()> {
     let mut line = Vec::new();
     let mut reader = BufReader::new((&mut stream).take(32769));
     timeout(Duration::from_secs(3), reader.read_until(b'\n', &mut line)).await??;

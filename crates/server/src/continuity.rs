@@ -160,6 +160,31 @@ fn notes(dir: &FsPath) -> io::Result<Vec<Note>> {
     n.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(n)
 }
+
+#[cfg(test)]
+mod note_file_tests {
+    use super::*;
+
+    #[test]
+    fn notes_include_regular_files_but_skip_hard_links_and_large_files() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("notes");
+        fs::create_dir(&directory).unwrap();
+        let valid = directory.join("valid.md");
+        fs::write(
+            &valid,
+            "---\nname: valid\ntype: note\ndescription: example\n---\nBody\n",
+        )
+        .unwrap();
+        fs::write(directory.join("large.md"), vec![b'x'; 20001]).unwrap();
+        let items = notes(root.path()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "valid");
+        let alias = root.path().join("alias");
+        fs::hard_link(&valid, &alias).unwrap();
+        assert!(notes(root.path()).unwrap().is_empty());
+    }
+}
 fn handovers(dir: &FsPath) -> io::Result<Vec<Handover>> {
     let mut h = entries::<Handover>(&dir.join("handovers"))?;
     h.sort_by_key(|h| std::cmp::Reverse(h.created));

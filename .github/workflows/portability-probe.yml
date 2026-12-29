@@ -27,6 +27,9 @@ jobs:
           cargo test --locked -p tiller-server record_paths::tests
           cargo test --locked -p tiller-server records_sync::tests::rejects_bad_remote_and_protected_records
           cargo test --locked -p tiller-server records_sync::tests::snapshots_only_the_selected_projects_activity_and_decisions
+          cargo test --locked -p tiller-server note_file_tests
+          cargo test --locked -p tiller-server native_live::tests::overlong_and_incomplete_frames_are_rejected
+          cargo test --locked -p tiller-server native_protocol::team_manager_can_request_exact_script_approval_from_a_delivered_message
   background-windows-proof:
     if: "contains(github.event.head_commit.message, '[background-windows-proof]')"
     runs-on: windows-latest
