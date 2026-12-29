@@ -3,7 +3,7 @@ use std::{
     env, fs,
     io::{self, Read},
     os::unix::fs::MetadataExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -417,55 +417,7 @@ pub async fn prepare(source: &Path, dest: &Path, base: Option<&str>) -> Result<S
     Ok(base)
 }
 
-pub(super) fn safe_name(path: &Path) -> bool {
-    !path.as_os_str().is_empty()
-        && path.components().all(|part| match part {
-            Component::Normal(value) => {
-                let name = value.to_string_lossy().to_ascii_lowercase();
-                #[cfg(windows)]
-                {
-                    let stem = name.split('.').next().unwrap_or("");
-                    let reserved =
-                        matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
-                            || ["com", "lpt"].iter().any(|prefix| {
-                                stem.strip_prefix(prefix).is_some_and(|digit| {
-                                    matches!(
-                                        digit,
-                                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
-                                    )
-                                })
-                            });
-                    if reserved || name.contains(':') || name.ends_with('.') || name.ends_with(' ')
-                    {
-                        return false;
-                    }
-                }
-                !matches!(
-                    name.as_str(),
-                    ".git"
-                        | ".pi"
-                        | ".secrets"
-                        | ".elivo-secrets"
-                        | ".credentials"
-                        | ".ssh"
-                        | ".aws"
-                        | ".gnupg"
-                        | ".npmrc"
-                        | ".netrc"
-                        | "auth.json"
-                        | "credentials.json"
-                        | ".credentials.json"
-                        | "credentials.db"
-                        | "node_modules"
-                        | ".env"
-                ) && !name.starts_with(".env.")
-                    && ![".key", ".pem", ".pfx", ".p12"]
-                        .iter()
-                        .any(|ext| name.ends_with(ext))
-            }
-            _ => false,
-        })
-}
+pub(super) use super::project_path::safe_name;
 
 async fn all_files_with_status(dir: &Path) -> Result<(Vec<String>, bool), String> {
     if !git(dir, &["rev-parse", "--show-toplevel"])

@@ -34,6 +34,7 @@ mod pi_context;
 mod pi_project_options;
 mod pi_runtime;
 mod project;
+mod project_path;
 mod project_gate;
 mod project_inspector;
 mod project_roots;
