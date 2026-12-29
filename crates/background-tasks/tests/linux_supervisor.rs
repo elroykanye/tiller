@@ -1,7 +1,8 @@
 #![cfg(target_os = "linux")]
 
 use std::{
-    io::Read,
+    io::{Read, Write},
+    net::Shutdown,
     os::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
@@ -11,7 +12,7 @@ use std::{
 };
 
 fn launch(script: &str) -> (Child, UnixStream, String) {
-    let (reader, writer) = UnixStream::pair().unwrap();
+    let (mut reader, writer) = UnixStream::pair().unwrap();
     reader
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -19,14 +20,9 @@ fn launch(script: &str) -> (Child, UnixStream, String) {
     let attempt = uuid::Uuid::new_v4().to_string();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tiller-background-supervisor"));
     command
-        .args([
-            attempt.as_str(),
-            &std::process::id().to_string(),
-            "200",
-            "/bin/sh",
-            "-c",
-            script,
-        ])
+        .args([attempt.as_str(), &std::process::id().to_string(), "200"])
+        .env_clear()
+        .env("SUPERVISOR_ONLY", "hidden")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -45,6 +41,18 @@ fn launch(script: &str) -> (Child, UnixStream, String) {
     }
     let child = command.spawn().unwrap();
     drop(writer);
+    let request = serde_json::json!({
+        "program": b"/bin/sh".as_slice(),
+        "arguments": [b"-c".as_slice(), script.as_bytes()],
+        "environment": [[b"PATH".as_slice(), b"/usr/bin:/bin".as_slice()],
+                        [b"TASK_ONLY".as_slice(), b"expected".as_slice()]],
+    });
+    let bytes = serde_json::to_vec(&request).unwrap();
+    reader
+        .write_all(&(bytes.len() as u32).to_be_bytes())
+        .unwrap();
+    reader.write_all(&bytes).unwrap();
+    reader.shutdown(Shutdown::Write).unwrap();
     (child, reader, attempt)
 }
 
@@ -75,6 +83,14 @@ fn supervisor_reports_the_original_exit_after_all_children_finish() {
     assert_eq!(result["code"], 23);
     assert_eq!(result["stopped"], false);
     assert_eq!(result["local_descendants_reaped"], true);
+}
+
+#[test]
+fn supervisor_does_not_leak_its_environment_into_the_task() {
+    let (mut child, reader, _) =
+        launch("test -z \"$SUPERVISOR_ONLY\" && test \"$TASK_ONLY\" = expected");
+    assert!(wait(&mut child, Duration::from_secs(5)).success());
+    assert_eq!(receipt(reader)["code"], 0);
 }
 
 #[test]

@@ -122,6 +122,46 @@ impl TaskCommand {
         }
         command
     }
+
+    /// Capture the exact task environment as bytes for a clean supervisor.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn into_linux_wire(self) -> std::io::Result<Vec<u8>> {
+        use std::{collections::BTreeMap, os::unix::ffi::OsStringExt};
+        let mut environment: BTreeMap<OsString, OsString> = if self.clear_environment {
+            BTreeMap::new()
+        } else {
+            std::env::vars_os().collect()
+        };
+        for change in self.environment {
+            match change {
+                EnvironmentChange::Set(key, value) => {
+                    environment.insert(key, value);
+                }
+                EnvironmentChange::Remove(key) => {
+                    environment.remove(&key);
+                }
+            }
+        }
+        let request = crate::supervisor_linux::CommandRequest {
+            program: self.program.into_vec(),
+            arguments: self
+                .arguments
+                .into_iter()
+                .map(|argument| match argument {
+                    Argument::Standard(value) => value.into_vec(),
+                })
+                .collect(),
+            environment: environment
+                .into_iter()
+                .map(|(key, value)| (key.into_vec(), value.into_vec()))
+                .collect(),
+        };
+        let bytes = serde_json::to_vec(&request)?;
+        if bytes.len() > crate::supervisor_linux::MAX_COMMAND_BYTES {
+            return Err(std::io::Error::other("Task command is too large"));
+        }
+        Ok(bytes)
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -130,6 +170,29 @@ mod tests {
     use crate::{LaunchRequest, TaskManager};
     use std::{sync::Arc, time::Duration};
     use tokio::{sync::mpsc, time::timeout};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervisor_command_preserves_non_utf8_and_environment_policy() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut command = TaskCommand::new(OsString::from_vec(b"/tmp/tool-\xff".to_vec()));
+        command
+            .env("BEFORE", "discarded")
+            .env_clear()
+            .env("KEPT", "expected")
+            .env("REMOVED", "value")
+            .env_remove("REMOVED")
+            .arg(OsString::from_vec(b"arg-\xfe".to_vec()));
+        let wire = command.into_linux_wire().unwrap();
+        let request: crate::supervisor_linux::CommandRequest =
+            serde_json::from_slice(&wire).unwrap();
+        assert_eq!(request.program, b"/tmp/tool-\xff");
+        assert_eq!(request.arguments, [b"arg-\xfe".to_vec()]);
+        assert_eq!(
+            request.environment,
+            [(b"KEPT".to_vec(), b"expected".to_vec())]
+        );
+    }
 
     #[tokio::test]
     async fn clearing_the_environment_keeps_only_subsequent_changes() {

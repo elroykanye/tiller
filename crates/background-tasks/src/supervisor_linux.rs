@@ -1,11 +1,15 @@
 //! A dedicated subreaper for one task; never installed in the host process.
 use std::{
     ffi::OsString,
-    fs::{self, File},
-    io::{self, Write},
+    fs,
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::process::{CommandExt, ExitStatusExt},
+        unix::{
+            ffi::OsStringExt,
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -13,6 +17,15 @@ use std::{
 };
 
 static STOP: AtomicBool = AtomicBool::new(false);
+pub(crate) const MAX_COMMAND_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CommandRequest {
+    pub program: Vec<u8>,
+    pub arguments: Vec<Vec<u8>>,
+    pub environment: Vec<(Vec<u8>, Vec<u8>)>,
+}
 
 extern "C" fn request_stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
@@ -62,9 +75,9 @@ fn stop_adopted_children() -> io::Result<()> {
 }
 
 /// Run one background task under a private receipt channel.
-/// Arguments are attempt UUID, parent PID, receipt descriptor, executable and arguments.
+/// Arguments are attempt UUID, parent PID and a private bidirectional descriptor.
 pub fn run(args: &[OsString]) -> io::Result<i32> {
-    let [attempt, parent, descriptor, program, arguments @ ..] = args else {
+    let [attempt, parent, descriptor] = args else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Missing task supervisor arguments",
@@ -90,7 +103,7 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the caller passed ownership of this descriptor for this process.
-    let mut receipt = unsafe { File::from_raw_fd(descriptor) };
+    let mut receipt = unsafe { UnixStream::from_raw_fd(descriptor) };
     STOP.store(false, Ordering::Relaxed);
     if unsafe { libc::signal(libc::SIGUSR1, request_stop as libc::sighandler_t) } == libc::SIG_ERR
         || unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR
@@ -102,14 +115,59 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
     if unsafe { libc::getppid() } != parent || STOP.load(Ordering::Relaxed) {
         return Err(io::Error::other("Task parent disappeared before launch"));
     }
-    let mut command = Command::new(program);
+    receipt.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut length = [0u8; 4];
+    receipt.read_exact(&mut length)?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length == 0 || length > MAX_COMMAND_BYTES {
+        return Err(io::Error::other("Invalid task command frame"));
+    }
+    let mut bytes = vec![0; length];
+    receipt.read_exact(&mut bytes)?;
+    let request = serde_json::from_slice::<CommandRequest>(&bytes);
+    bytes.fill(0);
+    let request = request?;
+    let mut extra = [0u8; 1];
+    if receipt.read(&mut extra)? != 0 {
+        return Err(io::Error::other("Unexpected task command data"));
+    }
+    receipt.set_read_timeout(None)?;
+    if request.program.is_empty()
+        || request.program.contains(&0)
+        || request.arguments.len() > 4096
+        || request.environment.len() > 65536
+        || request.arguments.iter().any(|value| value.contains(&0))
+        || request.environment.iter().any(|(key, value)| {
+            key.is_empty() || key.contains(&0) || key.contains(&b'=') || value.contains(&0)
+        })
+    {
+        return Err(io::Error::other("Invalid task command"));
+    }
+    let mut command = Command::new(OsString::from_vec(request.program));
     command
-        .args(arguments)
+        .args(request.arguments.into_iter().map(OsString::from_vec))
+        .env_clear()
+        .envs(
+            request
+                .environment
+                .into_iter()
+                .map(|(key, value)| (OsString::from_vec(key), OsString::from_vec(value))),
+        )
         .stdin(Stdio::null())
         .process_group(0);
+    if unsafe { libc::getppid() } != parent || STOP.load(Ordering::Relaxed) {
+        return Err(io::Error::other("Task parent disappeared before launch"));
+    }
+    let supervisor_pid = unsafe { libc::getpid() };
     // SAFETY: restoring SIGPIPE's disposition is async-signal-safe before exec.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != supervisor_pid {
+                return Err(io::Error::from_raw_os_error(libc::ECHILD));
+            }
             if libc::signal(libc::SIGPIPE, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
