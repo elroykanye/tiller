@@ -43,7 +43,7 @@ mod project {
     pub(super) use editor::{editor_file, save_editor_file};
     #[path = "tree.rs"]
     mod tree_windows;
-    pub(super) use tree_windows::tree;
+    pub(super) use tree_windows::{tree, tree_create};
     pub(super) fn root(path: &Path) -> &Path {
         path
     }
@@ -82,6 +82,17 @@ fn tree_ignores_secrets_and_junctions() {
             .any(|entry| entry.path == "src\\main.txt" && entry.kind == "file")
     );
     assert!(project::tree(&path, "outside").is_err());
+}
+
+#[test]
+fn tree_creation_stays_inside_the_selected_project() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    project::tree_create(&path, "folder", true).unwrap();
+    project::tree_create(&path, "folder/new.txt", false).unwrap();
+    assert!(path.join("folder/new.txt").is_file());
+    assert!(project::tree_create(&path, "folder/new.txt", false).is_err());
+    assert!(project::tree_create(&path, "../outside", false).is_err());
 }
 
 #[test]

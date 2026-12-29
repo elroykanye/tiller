@@ -19,7 +19,7 @@ pub(super) use editor_windows::{editor_file, save_editor_file};
 #[path = "project_tree_windows.rs"]
 mod tree_windows;
 #[cfg(windows)]
-pub(super) use tree_windows::tree;
+pub(super) use tree_windows::{tree, tree_create};
 
 fn git_command() -> Command {
     let mut command = Command::new("git");
@@ -810,6 +810,7 @@ fn tree_parent<'a>(
     ))
 }
 
+#[cfg(not(windows))]
 pub fn tree_create(dir: &Path, path: &str, directory: bool) -> Result<(), String> {
     use rustix::fs::{Mode, OFlags, fsync, mkdirat, openat};
     let (parent, name) = tree_parent(dir, path)?;
