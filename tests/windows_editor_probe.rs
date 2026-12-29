@@ -90,6 +90,20 @@ fn tree_ignores_secrets_and_junctions() {
         std::fs::read(outside.path().join("keep.txt")).unwrap(),
         b"keep"
     );
+    std::fs::create_dir(path.join("nested")).unwrap();
+    let nested_link = path.join("nested/link");
+    let status = std::process::Command::new("cmd.exe")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(&nested_link)
+        .arg(outside.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(project::tree_delete(&path, "nested").is_err());
+    assert_eq!(
+        std::fs::read(outside.path().join("keep.txt")).unwrap(),
+        b"keep"
+    );
 }
 
 #[test]
