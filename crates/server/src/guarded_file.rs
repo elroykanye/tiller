@@ -62,7 +62,6 @@ fn open_impl(path: &Path, require_single_link: bool) -> io::Result<File> {
 
 #[cfg(windows)]
 fn open_impl(path: &Path, require_single_link: bool) -> io::Result<File> {
-    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("Missing capture file"))?;
@@ -70,12 +69,7 @@ fn open_impl(path: &Path, require_single_link: bool) -> io::Result<File> {
         .parent()
         .ok_or_else(|| io::Error::other("Missing capture directory"))?;
     let dir = super::guarded_dir::open_absolute(parent)?;
-    let mut options = cap_std::fs::OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    check(
-        dir.open_with(name, &options)?.into_std(),
-        require_single_link,
-    )
+    super::guarded_dir::open_regular(&dir, Path::new(name), u64::MAX, require_single_link)
 }
 
 fn check(file: File, require_single_link: bool) -> io::Result<File> {

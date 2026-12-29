@@ -1240,6 +1240,7 @@ fn read_limited(file: fs::File, limit: u64, description: &str) -> Result<Vec<u8>
     Ok(bytes)
 }
 
+#[cfg(not(windows))]
 fn open_readable_file(
     dir: &Path,
     requested: &str,
@@ -1254,6 +1255,22 @@ fn open_readable_file(
         description,
         rustix::fs::ResolveFlags::empty(),
     )
+}
+
+#[cfg(windows)]
+fn open_readable_file(
+    dir: &Path,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<fs::File, String> {
+    if !safe_name(Path::new(requested)) {
+        return Err("This file is outside the project browser.".into());
+    }
+    let root = super::guarded_dir::open_absolute(dir)
+        .map_err(|_| "The project folder could not be opened.")?;
+    super::guarded_dir::open_regular(&root, Path::new(requested), limit, true)
+        .map_err(|_| description.to_owned())
 }
 
 fn open_readable_at(
