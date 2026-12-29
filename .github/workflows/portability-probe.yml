@@ -9,6 +9,26 @@ permissions:
   contents: read
 
 jobs:
+  macos-peer-proof:
+    if: "contains(github.event.head_commit.message, '[mac-peer-proof]')"
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify signed desktop service peers
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/tiller-macos-peer"
+          mkdir -p "$root/src"
+          cp crates/desktop/src/macos_peer.rs "$root/src/macos_peer.rs"
+          cp tests/macos-peer-proof.rs "$root/src/main.rs"
+          printf '[package]\nname = "tiller-macos-peer"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nsecurity-framework = "=3.7.0"\ncore-foundation = "=0.10.1"\nlibc = "=0.2.191"\ntempfile = "3"\n' > "$root/Cargo.toml"
+          cargo build --manifest-path "$root/Cargo.toml"
+          codesign --force --sign - --identifier org.tiller.peer-proof "$root/target/debug/tiller-macos-peer"
+          "$root/target/debug/tiller-macos-peer"
   profile-path-proof:
     if: "contains(github.event.head_commit.message, '[profile-path-proof]')"
     strategy:
