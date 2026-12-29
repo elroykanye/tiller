@@ -254,6 +254,7 @@ mod tests {
         let runtime = root.path().join("runtime");
         fs::create_dir(&project).unwrap();
         fs::create_dir(&runtime).unwrap();
+        let project = project.canonicalize().unwrap();
         assert!(
             std::process::Command::new("git")
                 .args(["init", "-q"])
@@ -284,6 +285,8 @@ mod tests {
         fs::create_dir(&parent).unwrap();
         fs::create_dir(&nested).unwrap();
         fs::create_dir(&runtime).unwrap();
+        let parent = parent.canonicalize().unwrap();
+        let nested = nested.canonicalize().unwrap();
         for dir in [&parent, &nested] {
             assert!(
                 std::process::Command::new("git")
@@ -300,6 +303,7 @@ mod tests {
         );
         let standalone = root.path().join("standalone");
         fs::create_dir(&standalone).unwrap();
+        let standalone = standalone.canonicalize().unwrap();
         assert!(
             std::process::Command::new("git")
                 .args(["init", "-q"])
