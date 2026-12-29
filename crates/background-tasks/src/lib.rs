@@ -277,15 +277,25 @@ impl TaskManager {
         request: LaunchRequest,
         command: TaskCommand,
     ) -> Result<LaunchedTask, TaskError> {
+        self.launch_command_with(request, |_| command).await
+    }
+
+    /// Build the command only after the project and command have been authorized.
+    pub async fn launch_command_with(
+        &self,
+        request: LaunchRequest,
+        command: impl FnOnce(&LaunchRequest) -> TaskCommand,
+    ) -> Result<LaunchedTask, TaskError> {
         #[cfg(target_os = "linux")]
         if let Some(supervisor) = self.linux_supervisor.clone() {
             return self
-                .launch_prepared(request, |_| {
-                    Ok(PreparedCommand::Supervised(command, supervisor))
+                .launch_prepared(request, |request| {
+                    Ok(PreparedCommand::Supervised(command(request), supervisor))
                 })
                 .await;
         }
-        self.launch_with(request, |_| command.into_command()).await
+        self.launch_with(request, |request| command(request).into_command())
+            .await
     }
 
     /// Construct the host sandbox after canonicalizing and authorizing the request.

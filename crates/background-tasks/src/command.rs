@@ -34,6 +34,29 @@ impl TaskCommand {
         }
     }
 
+    /// Copy a Unix command's program, arguments and environment overrides.
+    /// The caller must state whether the source command cleared its environment;
+    /// the task manager supplies the working directory and standard streams.
+    #[cfg(unix)]
+    pub fn from_unix_command(command: &std::process::Command, cleared: bool) -> Self {
+        let mut task = Self::new(command.get_program());
+        if cleared {
+            task.env_clear();
+        }
+        task.args(command.get_args());
+        for (key, value) in command.get_envs() {
+            match value {
+                Some(value) => {
+                    task.env(key, value);
+                }
+                None => {
+                    task.env_remove(key);
+                }
+            }
+        }
+        task
+    }
+
     pub fn arg(&mut self, value: impl AsRef<OsStr>) -> &mut Self {
         self.arguments
             .push(Argument::Standard(value.as_ref().to_owned()));
@@ -192,6 +215,26 @@ mod tests {
             request.environment,
             [(b"KEPT".to_vec(), b"expected".to_vec())]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn copied_command_keeps_an_explicitly_cleared_environment() {
+        let mut source = std::process::Command::new("/bin/sh");
+        source
+            .env_clear()
+            .env("ONLY", "expected")
+            .args(["-c", "true"]);
+        let wire = TaskCommand::from_unix_command(&source, true)
+            .into_linux_wire()
+            .unwrap();
+        let request: crate::supervisor_linux::CommandRequest =
+            serde_json::from_slice(&wire).unwrap();
+        assert_eq!(
+            request.environment,
+            [(b"ONLY".to_vec(), b"expected".to_vec())]
+        );
+        assert_eq!(request.arguments, [b"-c".to_vec(), b"true".to_vec()]);
     }
 
     #[tokio::test]

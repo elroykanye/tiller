@@ -74,6 +74,8 @@ jobs:
           cargo test --locked -p tiller-connectors --lib
           cargo test --locked -p tiller-server record_paths::tests
           cargo test --locked -p tiller-server pi_project_options::tests
+          cargo test --locked -p tiller-server background::tests
+          cargo test --locked -p tiller-background-tasks copied_command_keeps_an_explicitly_cleared_environment
           cargo test --locked -p tiller-server records_sync::tests::rejects_bad_remote_and_protected_records
           cargo test --locked -p tiller-server records_sync::tests::snapshots_only_the_selected_projects_activity_and_decisions
           cargo test --locked -p tiller-server note_file_tests

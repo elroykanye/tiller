@@ -10582,7 +10582,7 @@ impl Runner {
         let pdf_references = pdf_reference::Cache::open(&runtime);
         let image_references = image_reference::Library::open(&runtime)?;
         let operations = SyncMutex::new(operations::Policy::load(&runtime)?);
-        let background = background::Tasks::open(&runtime)?;
+        let background = background::Tasks::open(&runtime, engine.supervisor_executable())?;
         let (native_wake_tx, native_wake_rx) = tokio::sync::mpsc::unbounded_channel();
         let app = Arc::new(App {
             operations,

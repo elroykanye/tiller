@@ -8,7 +8,7 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
-    pub(super) fn open(runtime: &FsPath) -> io::Result<Self> {
+    pub(super) fn open(runtime: &FsPath, supervisor: Option<PathBuf>) -> io::Result<Self> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let pending = runtime.join("background-wakes");
         fs::create_dir_all(&pending)?;
@@ -36,6 +36,14 @@ impl Tasks {
         )
         .map_err(io::Error::other)?
         .with_output_filter(tiller_channel::private);
+        #[cfg(target_os = "linux")]
+        let manager = if let Some(path) = supervisor {
+            manager.with_linux_supervisor(path, vec!["--internal-background-supervisor".into()])?
+        } else {
+            manager
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = supervisor;
         Ok(Self {
             manager,
             events: SyncMutex::new(Some(receiver)),
@@ -134,40 +142,50 @@ async fn start_process(
             if project::shell_trap(&plan.setup) {
                 return Err("The setup command can terminate its own shell.".to_string());
             }
-            compute::command(app, Some(&project_id), &root, &plan, false).map_err(|e| e.to_string())
+            compute::command_with_environment(app, Some(&project_id), &root, &plan, false)
+                .map_err(|e| e.to_string())
         })
         .transpose()?;
+    let request = LaunchRequest {
+        chat_id: id.into(),
+        project_dir: root,
+        script,
+    };
+    let build_command = |r: &LaunchRequest| {
+        if let Some(w) = watch {
+            let mut observer = tokio::process::Command::new("/usr/bin/python3");
+            observer
+                .env_clear()
+                .args(["-I", "-S", "-c", include_str!("../assets/watch_file.py")])
+                .arg(&r.project_dir)
+                .arg(w.path)
+                .arg(w.interval_seconds.to_string())
+                .arg(w.timeout_seconds.to_string());
+            return (observer, true);
+        }
+        if let Some(command) = verification {
+            return command;
+        }
+        let mut sandbox = project::project_sandbox(&r.project_dir, app.engine.bundled_node());
+        sandbox.env("TILLER_PRIVATE_ROOT", &app.runtime);
+        sandbox.args(["/usr/bin/sh", "-c", &r.script]);
+        (sandbox, true)
+    };
+    #[cfg(target_os = "linux")]
     let task = app
         .background
         .manager
-        .launch_with(
-            LaunchRequest {
-                chat_id: id.into(),
-                project_dir: root,
-                script,
-            },
-            |r| {
-                if let Some(w) = watch {
-                    let mut observer = tokio::process::Command::new("/usr/bin/python3");
-                    observer
-                        .env_clear()
-                        .args(["-I", "-S", "-c", include_str!("../assets/watch_file.py")])
-                        .arg(&r.project_dir)
-                        .arg(w.path)
-                        .arg(w.interval_seconds.to_string())
-                        .arg(w.timeout_seconds.to_string());
-                    return observer;
-                }
-                if let Some(command) = verification {
-                    return command;
-                }
-                let mut sandbox =
-                    project::project_sandbox(&r.project_dir, app.engine.bundled_node());
-                sandbox.env("TILLER_PRIVATE_ROOT", &app.runtime);
-                sandbox.args(["/usr/bin/sh", "-c", &r.script]);
-                sandbox
-            },
-        )
+        .launch_command_with(request, |r| {
+            let (command, cleared) = build_command(r);
+            tiller_background_tasks::TaskCommand::from_unix_command(command.as_std(), cleared)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    let task = app
+        .background
+        .manager
+        .launch_with(request, |r| build_command(r).0)
         .await
         .map_err(|e| e.to_string())?;
     Ok(
@@ -410,7 +428,7 @@ pub(super) async fn verify_change(
         project_dir: root,
         script: plan.test.clone(),
     };
-    let command = super::compute::command(
+    let (command, cleared) = super::compute::command_with_environment(
         &app,
         run.project_id.as_deref(),
         &request.project_dir,
@@ -418,10 +436,24 @@ pub(super) async fn verify_change(
         false,
     )
     .map_err(|e| problem(e.to_string()))?;
+    #[cfg(target_os = "linux")]
     let task = app
         .background
         .manager
-        .launch_with(request, |_| command)
+        .launch_command(
+            request,
+            tiller_background_tasks::TaskCommand::from_unix_command(command.as_std(), cleared),
+        )
+        .await
+        .map_err(|e| problem(e.to_string()))?;
+    #[cfg(not(target_os = "linux"))]
+    let task = app
+        .background
+        .manager
+        .launch_with(request, |_| {
+            let _ = cleared;
+            command
+        })
         .await
         .map_err(|e| problem(e.to_string()))?;
     let dir = app.runtime.join("run-checks").join(&run.id);
