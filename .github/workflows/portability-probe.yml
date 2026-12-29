@@ -9,6 +9,32 @@ permissions:
   contents: read
 
 jobs:
+  node-runtime:
+    if: "contains(github.event.head_commit.message, '[node-proof]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, platform: win, arch: x64, executable: node.exe}
+          - {os: windows-11-arm, platform: win, arch: arm64, executable: node.exe}
+          - {os: macos-latest, platform: darwin, arch: arm64, executable: node}
+          - {os: macos-15-intel, platform: darwin, arch: x64, executable: node}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify archive handling
+        run: python tests/test_stage_node_runtime.py
+      - name: Stage and run the pinned Node binary
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/tiller-node-stage/node_modules"
+          python scripts/stage-node-runtime.py --stage "$RUNNER_TEMP/tiller-node-stage" --platform '${{ matrix.platform }}' --arch '${{ matrix.arch }}'
+          binary="$RUNNER_TEMP/tiller-node-stage/node_modules/node-${{ matrix.platform }}-${{ matrix.arch }}/bin/${{ matrix.executable }}"
+          test "$("$binary" --version)" = 'v24.21.0'
   process-identity:
     if: "contains(github.event.head_commit.message, '[identity-proof]')"
     strategy:
