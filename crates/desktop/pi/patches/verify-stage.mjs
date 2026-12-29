@@ -5,10 +5,16 @@ import {isAbsolute, join, resolve} from 'node:path';
 
 const windowsAclCheck = String.raw`
 $ErrorActionPreference = 'Stop'
+try {
+$step = 'read-path'
 $path = [Console]::In.ReadLine()
+$step = 'current-user'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$step = 'get-acl'
 $acl = Get-Acl -LiteralPath $path
+$step = 'get-owner'
 $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+$step = 'get-rules'
 $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
 if (!$owner.Equals($user)) { exit 11 }
 if (!$acl.AreAccessRulesProtected) { exit 12 }
@@ -20,6 +26,10 @@ if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType
 if ($rule.FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl) { exit 17 }
 if ([int]$rule.InheritanceFlags -ne 3) { exit 18 }
 if ([int]$rule.PropagationFlags -ne 0) { exit 19 }
+} catch {
+  [Console]::Out.WriteLine(('TILLER_ACL_EXCEPTION:{0}:{1}' -f $step, $_.Exception.GetType().Name))
+  exit 20
+}
 `;
 
 export async function verifyStage(input) {
@@ -36,7 +46,8 @@ export async function verifyStage(input) {
       input: stage + '\n', encoding: 'utf8', timeout: 10000, windowsHide: true,
     });
     if (result.error || result.status !== 0) {
-      const detail = result.error?.code ?? result.status ?? 'unknown';
+      const exception = result.stdout?.match(/TILLER_ACL_EXCEPTION:([a-z-]+):([A-Za-z0-9]+)/);
+      const detail = exception ? `${exception[1]}-${exception[2]}` : result.error?.code ?? result.status ?? 'unknown';
       throw new Error(`Pi staging directory must be private and owned (ACL check ${detail})`);
     }
   } else if ((info.mode & 0o077) !== 0 || (typeof process.getuid === 'function' && info.uid !== process.getuid())) {
