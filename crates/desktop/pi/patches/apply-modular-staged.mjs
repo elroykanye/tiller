@@ -1,16 +1,12 @@
 // Apply only to a private, disposable npm-ci staging tree. A failure must prevent archive publication.
+import {verifyStage} from './verify-stage.mjs';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-if (!process.argv[2]) throw new Error('An isolated npm staging directory is required');
-const stage = resolve(process.argv[2]);
-const stageStat = await lstat(stage);
-if (!stageStat.isDirectory() || stageStat.isSymbolicLink() || (stageStat.mode & 0o077) !== 0 ||
-    (typeof process.getuid === 'function' && stageStat.uid !== process.getuid())) throw new Error('Pi staging directory must be private and owned');
-const realStage = await realpath(stage);
+const {stage, realStage} = await verifyStage(process.argv[2]);
 const manifest = JSON.parse(await readFile(join(here, 'pi-turn-owner-1.4.0-modular.manifest.json'), 'utf8'));
 const patch = await readFile(join(here, 'pi-turn-owner-1.4.0-modular.patch'), 'utf8');
 const lock = JSON.parse(await readFile(join(stage, 'package-lock.json'), 'utf8'));

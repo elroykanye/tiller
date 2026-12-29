@@ -1,17 +1,13 @@
 // Candidate only: port the reviewed modular hooks into the pinned Pi 1.4.0 bundled chunks.
 // The build is not wired to this script until both paths are independently reviewed and tested.
+import {verifyStage} from './verify-stage.mjs';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-if (!process.argv[2]) throw new Error('An isolated npm staging directory is required');
-const stage = resolve(process.argv[2]);
-const stageStat = await lstat(stage);
-if (!stageStat.isDirectory() || stageStat.isSymbolicLink() || (stageStat.mode & 0o077) !== 0 ||
-    (typeof process.getuid === 'function' && stageStat.uid !== process.getuid())) throw new Error('Pi staging directory must be private and owned');
-const realStage = await realpath(stage);
+const {stage, realStage} = await verifyStage(process.argv[2]);
 async function safeFile(relative) {
   let current = stage;
   const parts = relative.split('/');

@@ -53,6 +53,7 @@ fn bundle_pi() {
         "patches/apply-modular-staged.mjs",
         "patches/apply-bundle-candidate.mjs",
         "patches/apply-gpt-ordering-staged.mjs",
+        "patches/verify-stage.mjs",
     ] {
         let file = root.join(name);
         println!("cargo:rerun-if-changed={}", file.display());
