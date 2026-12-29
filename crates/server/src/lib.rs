@@ -2,6 +2,7 @@ mod agent_profiles;
 mod artifacts;
 mod atomic_publish;
 mod background;
+mod guarded_file;
 mod chat_context;
 mod chat_titles;
 mod chat_workflow;

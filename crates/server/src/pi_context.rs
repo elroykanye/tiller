@@ -14,9 +14,6 @@ use std::{
 use tiller_providers::{PiRequest, Response};
 use uuid::Uuid;
 
-#[path = "pi_context_storage.rs"]
-pub(super) mod storage;
-
 const RETAINED: usize = 64;
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 
@@ -83,7 +80,7 @@ fn prune(directory: &FsPath, newest: &FsPath) {
 }
 
 fn read(path: &FsPath) -> io::Result<Vec<PiRequest>> {
-    let file = storage::open(path)?;
+    let file = super::guarded_file::open(path)?;
     let metadata = file.metadata()?;
     if metadata.len() > MAX_FILE {
         return Err(io::Error::other("Invalid Pi context capture"));

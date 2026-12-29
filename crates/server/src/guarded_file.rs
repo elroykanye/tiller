@@ -1,4 +1,4 @@
-//! Open a captured context without following links in its path.
+//! Open an absolute file path without following links in any component.
 use std::{fs::File, io, path::Path};
 
 pub(super) fn open(path: &Path) -> io::Result<File> {

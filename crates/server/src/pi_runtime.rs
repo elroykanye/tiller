@@ -460,7 +460,7 @@ pub(super) async fn preview_resource(
     {
         return Err(missing());
     }
-    let file = super::pi_context::storage::open_regular(path).map_err(|_| missing())?;
+    let file = super::guarded_file::open_regular(path).map_err(|_| missing())?;
     let mut content = Vec::new();
     file.take(64 * 1024 + 1)
         .read_to_end(&mut content)
