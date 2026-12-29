@@ -61,8 +61,8 @@ jobs:
           "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
           cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $env:GITHUB_WORKSPACE 'target')
   macos-ui-proof:
-    if: "contains(github.event.head_commit.message, '[mac-ui-proof]')"
-    runs-on: macos-latest
+    if: "contains(github.event.head_commit.message, '[mac-ui-proof]') || contains(github.event.head_commit.message, '[mac-intel-ui-proof]')"
+    runs-on: ${{ contains(github.event.head_commit.message, '[mac-intel-ui-proof]') && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 20
     env:
       RUSTC_WRAPPER: ''
