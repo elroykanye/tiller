@@ -315,6 +315,25 @@ pub fn directory_endpoint_key(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+/// Named endpoints used by the native session's authenticated services.
+#[derive(Clone, Copy)]
+pub enum NativeEndpoint {
+    Service,
+    Live,
+}
+
+/// Resolve a per-profile pipe name from the verified private profile identity.
+pub fn native_endpoint(profile: &Path, endpoint: NativeEndpoint) -> io::Result<PathBuf> {
+    let key = directory_endpoint_key(profile)?;
+    let kind = match endpoint {
+        NativeEndpoint::Service => "service",
+        NativeEndpoint::Live => "live",
+    };
+    Ok(PathBuf::from(format!(
+        r"\\.\pipe\Tiller-native-v1-{kind}-{key}"
+    )))
+}
+
 fn final_directory_path(directory: &OwnedHandle, flags: u32) -> io::Result<Vec<u16>> {
     // SAFETY: the handle is live; a null buffer requests the required length.
     let needed =
@@ -701,6 +720,17 @@ mod tests {
         assert_ne!(
             directory_endpoint_key(&profile).unwrap(),
             directory_endpoint_key(&stage).unwrap()
+        );
+        let service = native_endpoint(&profile, NativeEndpoint::Service).unwrap();
+        let live = native_endpoint(&profile, NativeEndpoint::Live).unwrap();
+        assert_ne!(service, live);
+        assert_eq!(
+            service,
+            native_endpoint(&profile.canonicalize().unwrap(), NativeEndpoint::Service).unwrap()
+        );
+        assert_ne!(
+            service,
+            native_endpoint(&stage, NativeEndpoint::Service).unwrap()
         );
         let missing = profile.join("missing");
         assert!(open_existing(&missing).is_err());
