@@ -9,6 +9,60 @@ permissions:
   contents: read
 
 jobs:
+  windows-filesystem-proof:
+    if: "contains(github.event.head_commit.message, '[windows-filesystem-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify Windows filesystem behavior
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-filesystem'
+          $context = Join-Path $root 'context'
+          $workspace = Join-Path $root 'workspace'
+          New-Item -ItemType Directory -Force (Join-Path $context 'src'), (Join-Path $workspace 'src') | Out-Null
+          Copy-Item crates/server/src/guarded_file.rs (Join-Path $context 'src/storage.rs')
+          'mod storage;' | Set-Content -Encoding utf8 (Join-Path $context 'src/lib.rs')
+          $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
+          @"
+          [package]
+          name = "tiller-windows-context-proof"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          tiller-native-sessions = { path = "$native" }
+          cap-std = "=4.0.3"
+          cap-fs-ext = "=4.0.3"
+          tempfile = "3"
+          "@ | Set-Content -Encoding utf8 (Join-Path $context 'Cargo.toml')
+          Copy-Item tests/windows_workspace_probe.rs (Join-Path $workspace 'src/lib.rs')
+          Copy-Item crates/providers/src/file_stamp.rs (Join-Path $workspace 'src/file_stamp.rs')
+          Copy-Item crates/server/src/workspace_change.rs (Join-Path $workspace 'src/workspace_change.rs')
+          @"
+          [package]
+          name = "tiller-windows-workspace-proof"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          sha2 = "0.10"
+          tempfile = "3"
+          "@ | Set-Content -Encoding utf8 (Join-Path $workspace 'Cargo.toml')
+          $target = Join-Path $root 'target'
+          cargo test --manifest-path (Join-Path $context 'Cargo.toml') --target-dir $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path (Join-Path $workspace 'Cargo.toml') --target-dir $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --edition 2024 --test tests/atomic_publish_probe.rs -o (Join-Path $root 'atomic-publish-test.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $root 'atomic-publish-test.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   macos-context-proof:
     if: "contains(github.event.head_commit.message, '[macos-context-proof]')"
     runs-on: macos-latest
