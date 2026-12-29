@@ -9,6 +9,35 @@ permissions:
   contents: read
 
 jobs:
+  linux-terminal-core-proof:
+    if: "contains(github.event.head_commit.message, '[terminal-core-proof]')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify shared terminal behavior with Linux adapter
+        run: cargo test --locked -p tiller-terminal
+  windows-provider-keys-proof:
+    if: "contains(github.event.head_commit.message, '[provider-keys-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check provider key input framing
+        run: node --test crates/providers/tests/provider-key-stdin.test.mjs
+      - name: Verify provider keys reach catalog and RPC
+        run: |
+          $env:NODE_EXE = (Get-Command node).Source
+          cargo test --locked -p tiller-providers --test windows_provider_keys
   windows-owner-proof:
     if: "contains(github.event.head_commit.message, '[windows-owner-proof]')"
     runs-on: windows-latest
