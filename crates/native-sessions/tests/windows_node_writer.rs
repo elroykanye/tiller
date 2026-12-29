@@ -100,3 +100,59 @@ fn node_holds_the_real_session_reservation_until_exit() {
     abrupt.wait().unwrap();
     drop(registry.lock_fresh_writer(&session.id).unwrap());
 }
+
+#[test]
+#[ignore = "requires the hosted Node addon fixture"]
+fn managed_node_writer_uses_windows_session_operations() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Registry::at(&root.path().join("profile"));
+    let session = registry.create(root.path()).unwrap();
+    let dir = registry.directory(&session.id).unwrap();
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut child = Command::new(std::env::var_os("NODE_EXE").unwrap())
+        .arg("--expose-gc")
+        .arg(repo.join("tests/windows_native_writer_integration.mjs"))
+        .current_dir(root.path())
+        .env(
+            "TILLER_TEST_WRITER_MODULE",
+            repo.join("crates/providers/assets/native-writer.mjs"),
+        )
+        .env("TILLER_TEST_SESSION", &dir)
+        .env("TILLER_TEST_SESSION_ID", &session.id)
+        .env(
+            "TILLER_NATIVE_WRITER_ADDON",
+            std::env::var_os("TILLER_TEST_WRITER_ADDON").unwrap(),
+        )
+        .env(
+            "TILLER_NATIVE_IDENTITY_HELPER",
+            std::env::var_os("TILLER_TEST_IDENTITY_HELPER").unwrap(),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    assert!(registry.lock_fresh_writer(&session.id).is_err());
+    let history =
+        std::fs::read_to_string(dir.join(format!("fixture_{}.jsonl", session.id))).unwrap();
+    let records: Vec<serde_json::Value> = history
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[2]["content"], "second");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(
+            &std::fs::read(dir.join("context-usage.json")).unwrap()
+        )
+        .unwrap()["input"],
+        42
+    );
+    child.stdin.take().unwrap().write_all(b"done\n").unwrap();
+    assert!(child.wait().unwrap().success());
+    drop(registry.lock_fresh_writer(&session.id).unwrap());
+}

@@ -31,6 +31,9 @@ jobs:
           Copy-Item (Join-Path $root 'target/debug/tiller_windows_writer_addon.dll') $addon
           $env:TILLER_TEST_WRITER_ADDON = $addon
           $env:NODE_EXE = (Get-Command node).Source
+          $env:TILLER_TEST_IDENTITY_HELPER = Join-Path $root 'identity.exe'
+          rustc --edition 2024 tests/windows_identity_fixture.rs -o $env:TILLER_TEST_IDENTITY_HELPER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p tiller-native-sessions --test windows_node_writer --target-dir (Join-Path $root 'target') -- --ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   windows-addon-lock-proof:
