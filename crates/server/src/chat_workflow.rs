@@ -25,7 +25,6 @@ use tiller_core::{ExchangeStatus, SessionExchange, TaskOffer};
 use tiller_providers::{ChatTools, HarnessSettings, Response, ToolAccess};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
     sync::oneshot,
 };
 
@@ -120,20 +119,17 @@ pub(super) fn enqueue(
 }
 
 pub(super) struct Operation {
-    _directory: tempfile::TempDir,
-    listener: UnixListener,
+    transport: super::chat_transport::Listener,
     pub path: PathBuf,
     dispatched: AtomicBool,
 }
 
 impl Operation {
     pub fn open() -> io::Result<Self> {
-        let directory = tempfile::Builder::new().prefix("tiller-chat-").tempdir()?;
-        let path = directory.path().join("workflow.sock");
-        let listener = UnixListener::bind(&path)?;
+        let transport = super::chat_transport::Listener::open()?;
+        let path = transport.path.clone();
         Ok(Self {
-            _directory: directory,
-            listener,
+            transport,
             path,
             dispatched: AtomicBool::new(false),
         })
@@ -196,7 +192,7 @@ enum Request {
     },
 }
 
-async fn read_request(stream: &mut UnixStream) -> Option<Request> {
+async fn read_request(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<Request> {
     let mut payload = String::new();
     tokio::time::timeout(
         Duration::from_secs(2),
@@ -221,7 +217,7 @@ pub(super) async fn serve(
     let mut started = false;
     let mut children = 0;
     for _ in 0..12 {
-        let Ok((mut stream, _)) = operation.listener.accept().await else {
+        let Ok(mut stream) = operation.transport.accept().await else {
             return;
         };
         let output = match read_request(&mut stream).await {

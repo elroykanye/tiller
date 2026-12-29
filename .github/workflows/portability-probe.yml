@@ -9,6 +9,36 @@ permissions:
   contents: read
 
 jobs:
+  windows-chat-transport-proof:
+    if: "contains(github.event.head_commit.message, '[windows-chat-transport-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise per-turn chat transport
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-chat-transport'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item tests/chat_transport_probe.rs (Join-Path $root 'src/lib.rs')
+          Copy-Item crates/server/src/chat_transport.rs (Join-Path $root 'src/transport.rs')
+          $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
+          @"
+          [package]
+          name = "tiller-chat-transport-proof"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          tempfile = "3"
+          uuid = { version = "1", features = ["v4"] }
+          tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "sync", "time"] }
+          tiller-native-sessions = { path = "$native" }
+          "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   macos-desktop-build:
     if: "contains(github.event.head_commit.message, '[macos-desktop-build]')"
     runs-on: macos-15-intel

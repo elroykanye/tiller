@@ -6,6 +6,7 @@ mod guarded_file;
 mod native_peer;
 mod chat_context;
 mod chat_titles;
+mod chat_transport;
 mod chat_workflow;
 mod checkouts;
 mod cluster;
