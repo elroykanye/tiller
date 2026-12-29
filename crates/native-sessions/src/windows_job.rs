@@ -11,6 +11,18 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::{
+    Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        },
+        Threading::{
+            GetProcessId, GetProcessIdOfThread, OpenThread, ResumeThread,
+            THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+        },
+    },
+};
 
 pub struct ProcessJob(OwnedHandle);
 
@@ -43,30 +55,84 @@ impl ProcessJob {
         Ok(Self(handle))
     }
 
+    /// Attach a newly created suspended process before allowing it to execute.
+    ///
+    /// # Safety
+    /// The caller must have created this process with `CREATE_SUSPENDED`, must
+    /// not have resumed it, and must terminate and reap it if this returns an
+    /// error. The process handle must stay live through this call.
+    pub unsafe fn attach_and_resume_suspended(process: BorrowedHandle<'_>) -> io::Result<Self> {
+        let job = Self::attach(process)?;
+        // SAFETY: the caller supplies a live process handle.
+        let pid = unsafe { GetProcessId(process.as_raw_handle()) };
+        if pid == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a successful snapshot returns a new owned kernel handle.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut entry = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut primary = None;
+        // SAFETY: snapshot is live and entry points to writable storage.
+        let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
+        while more != 0 {
+            if entry.th32OwnerProcessID == pid {
+                if primary.replace(entry.th32ThreadID).is_some() {
+                    return Err(io::Error::other(
+                        "The suspended process has multiple threads",
+                    ));
+                }
+            }
+            // SAFETY: snapshot and entry remain valid through enumeration.
+            more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+            return Err(error);
+        }
+        let tid = primary.ok_or_else(|| io::Error::other("Suspended process has no thread"))?;
+        // SAFETY: OpenThread returns null on failure or a new owned thread handle.
+        let raw = unsafe {
+            OpenThread(
+                THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
+                0,
+                tid,
+            )
+        };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: thread is live; its owner must remain the held process.
+        if unsafe { GetProcessIdOfThread(thread.as_raw_handle()) } != pid {
+            return Err(io::Error::other(
+                "Suspended process thread changed ownership",
+            ));
+        }
+        // SAFETY: thread is the unique thread of the caller's suspended child.
+        let previous = unsafe { ResumeThread(thread.as_raw_handle()) };
+        if previous == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        if previous != 1 {
+            return Err(io::Error::other("Unexpected suspended thread state"));
+        }
+        Ok(job)
+    }
+
     /// Wait for the job's active count to reach zero. Individual process handles
     /// can become signalled later; callers requiring confirmed exit must wait for them.
     pub fn terminate_and_wait_for_empty_job(&self, wait: Duration) -> io::Result<()> {
-        // SAFETY: this object owns a live job handle.
-        if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        self.terminate()?;
         let deadline = Instant::now() + wait;
         loop {
-            let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-            // SAFETY: accounting points to a writable structure of the required size.
-            if unsafe {
-                QueryInformationJobObject(
-                    self.0.as_raw_handle(),
-                    JobObjectBasicAccountingInformation,
-                    (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    std::mem::size_of_val(&accounting) as u32,
-                    ptr::null_mut(),
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if accounting.ActiveProcesses == 0 {
+            if self.active_processes()? == 0 {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -77,5 +143,34 @@ impl ProcessJob {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Request termination without blocking the caller's event loop.
+    pub fn terminate(&self) -> io::Result<()> {
+        // SAFETY: this object owns a live job handle.
+        if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// The active count describes job membership; it does not replace waiting
+    /// on individual process handles when their actual exit must be observed.
+    pub fn active_processes(&self) -> io::Result<u32> {
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: accounting points to a writable structure of the required size.
+        if unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                std::mem::size_of_val(&accounting) as u32,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(accounting.ActiveProcesses)
     }
 }
