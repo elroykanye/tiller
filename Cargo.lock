@@ -3180,6 +3180,7 @@ name = "tiller-desktop"
 version = "0.2.1"
 dependencies = [
  "axum",
+ "core-foundation",
  "flate2",
  "futures-util",
  "gtk",
@@ -3188,6 +3189,7 @@ dependencies = [
  "include_dir",
  "libc",
  "mime_guess",
+ "security-framework",
  "serde_json",
  "tar",
  "tempfile",

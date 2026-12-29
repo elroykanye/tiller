@@ -9,6 +9,14 @@ permissions:
   contents: read
 
 jobs:
+  macos-peer-lock:
+    if: "contains(github.event.head_commit.message, '[mac-peer-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the workspace lockfile
+        run: cargo metadata --locked --no-deps --format-version 1 > /dev/null
   macos-peer-proof:
     if: "contains(github.event.head_commit.message, '[mac-peer-proof]')"
     runs-on: macos-15-intel
@@ -28,7 +36,9 @@ jobs:
           printf '[package]\nname = "tiller-macos-peer"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nsecurity-framework = "=3.7.0"\ncore-foundation = "=0.10.1"\nlibc = "=0.2.191"\ntempfile = "3"\n' > "$root/Cargo.toml"
           cargo build --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
           codesign --force --sign - --identifier org.tiller.peer-proof "$root/target/debug/tiller-macos-peer"
-          "$root/target/debug/tiller-macos-peer"
+          cp "$root/target/debug/tiller-macos-peer" "$root/target/debug/tiller-other-build"
+          codesign --force --sign - --identifier org.tiller.other-build "$root/target/debug/tiller-other-build"
+          TILLER_OTHER_BINARY="$root/target/debug/tiller-other-build" "$root/target/debug/tiller-macos-peer"
   profile-path-proof:
     if: "contains(github.event.head_commit.message, '[profile-path-proof]')"
     strategy:

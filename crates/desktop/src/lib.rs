@@ -1,4 +1,6 @@
 mod bundle;
+#[cfg(target_os = "macos")]
+mod macos_peer;
 mod origin;
 pub mod service;
 use axum::{

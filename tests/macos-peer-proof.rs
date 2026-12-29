@@ -12,6 +12,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let executable = args.next().unwrap();
     if let Some(path) = args.next() {
         let mut stream = UnixStream::connect(path)?;
+        if args.next().is_none() {
+            assert!(
+                macos_peer::same_binary(&stream)?,
+                "the signed service was rejected by its client"
+            );
+        }
         stream.write_all(b"x")?;
         std::thread::sleep(Duration::from_secs(2));
         return Ok(());
@@ -39,6 +45,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "a different executable was accepted"
     );
     foreign.wait()?;
+    let other = std::env::var_os("TILLER_OTHER_BINARY").ok_or("missing alternate build")?;
+    let mut other = Command::new(other).arg(&socket).arg("unchecked").spawn()?;
+    let (mut stream, _) = listener.accept()?;
+    stream.read_exact(&mut ready)?;
+    assert!(
+        !macos_peer::same_binary(&stream).unwrap_or(false),
+        "a different build was accepted"
+    );
+    other.wait()?;
     println!("Accepted the same signed executable and rejected a different executable");
     Ok(())
 }

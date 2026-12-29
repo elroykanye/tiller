@@ -10,7 +10,7 @@ use hyper::{client::conn, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use std::{
     env, fs, io,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -19,7 +19,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tower::ServiceExt;
 
 const SOCKET: &str = "desktop-v1.sock";
+#[cfg(target_os = "linux")]
 fn same_binary(stream: &UnixStream) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
     let pid = stream
         .peer_cred()?
         .pid()
@@ -27,6 +29,11 @@ fn same_binary(stream: &UnixStream) -> io::Result<bool> {
     let peer = fs::metadata(format!("/proc/{pid}/exe"))?;
     let this = fs::metadata("/proc/self/exe")?;
     Ok(this.dev() == peer.dev() && this.ino() == peer.ino())
+}
+
+#[cfg(target_os = "macos")]
+fn same_binary(stream: &UnixStream) -> io::Result<bool> {
+    super::macos_peer::same_binary(stream)
 }
 
 pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
