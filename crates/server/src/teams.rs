@@ -6551,7 +6551,7 @@ mod manager_defect_tests {
     }
 
     #[tokio::test]
-    async fn every_built_in_starter_creates_a_team_once_it_has_a_budget_and_models() {
+    async fn built_in_starters_create_without_a_budget_or_with_an_explicit_one() {
         let runtime = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
@@ -6584,10 +6584,25 @@ mod manager_defect_tests {
         assert_eq!(starters.len(), 3);
         for (n, starter) in starters.iter().enumerate() {
             let mut spec = starter["spec"].clone();
+            let Json(unlimited) = send("here", &format!("unset-{n}"), spec.clone())
+                .await
+                .unwrap_or_else(|(_, Json(e))| panic!("{}: {e}", starter["name"]));
+            let Json(snapshot) = read(app, "here", |store| store.snapshot("here"))
+                .await
+                .unwrap();
+            let team = snapshot["teams"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|team| team["id"] == unlimited["teamId"])
+                .unwrap();
+            assert_eq!(team["budget"]["limit"], 0);
             assert!(
-                send("here", &format!("unset-{n}"), spec.clone())
-                    .await
-                    .is_err()
+                team["lanes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|lane| lane["budget"]["limit"] == 0)
             );
             spec["limits"]["dailyTokens"] = json!(1_000_000);
             let Json(receipt) = send("here", &format!("create-{n}"), spec.clone())
