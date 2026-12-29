@@ -10,31 +10,18 @@ use hyper::{client::conn, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
-use tokio::net::{UnixListener, UnixStream};
 use tower::ServiceExt;
 
-const SOCKET: &str = "desktop-v1.sock";
-#[cfg(target_os = "linux")]
-fn same_binary(stream: &UnixStream) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let pid = stream
-        .peer_cred()?
-        .pid()
-        .ok_or_else(|| io::Error::other("Missing peer identity"))?;
-    let peer = fs::metadata(format!("/proc/{pid}/exe"))?;
-    let this = fs::metadata("/proc/self/exe")?;
-    Ok(this.dev() == peer.dev() && this.ino() == peer.ino())
-}
+#[cfg(unix)]
+#[path = "service_unix.rs"]
+mod platform;
 
-#[cfg(target_os = "macos")]
-fn same_binary(stream: &UnixStream) -> io::Result<bool> {
-    super::macos_peer::same_binary(stream)
-}
+#[cfg(unix)]
+const SOCKET: &str = "desktop-v1.sock";
 
 pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // Bundled Pi is installed before the runner opens; protect the profile
@@ -48,16 +35,12 @@ pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         super::ORIGIN.into(),
         Some(super::install_pi(profile)?),
     )?;
-    let socket = profile.join(SOCKET);
-    if socket.try_exists()? {
-        fs::remove_file(&socket)?;
-    }
-    let listener = UnixListener::bind(&socket)?;
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    let socket = platform::endpoint(profile);
+    let listener = platform::bind(&socket)?;
     runner.start_queued().await;
     loop {
-        let (stream, _) = listener.accept().await?;
-        if !same_binary(&stream).unwrap_or(false) {
+        let stream = platform::accept(&listener).await?;
+        if !platform::same_binary(&stream).unwrap_or(false) {
             continue;
         }
         let routes = runner.router();
@@ -78,8 +61,8 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         tiller_native_sessions::windows_private_dir::ensure_tree(&std::path::absolute(profile)?)?;
     #[cfg(not(windows))]
     fs::create_dir_all(profile)?;
-    let socket = profile.join(SOCKET);
-    let stream = match UnixStream::connect(&socket).await {
+    let socket = platform::endpoint(profile);
+    let stream = match platform::connect(&socket).await {
         Ok(stream) => stream,
         Err(e)
             if matches!(
@@ -98,7 +81,7 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         }
         Err(e) => return Err(e),
     };
-    if !same_binary(&stream)? {
+    if !platform::same_binary(&stream)? {
         return Err(io::Error::other(
             "A different Tiller build owns this profile. Close its service before switching builds.",
         ));
@@ -123,8 +106,8 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         let path = socket.clone();
         async move {
             let result = async {
-                let stream = UnixStream::connect(path).await?;
-                if !same_binary(&stream)? {
+                let stream = platform::connect(&path).await?;
+                if !platform::same_binary(&stream)? {
                     return Err(io::Error::other("Desktop service changed identity"));
                 }
                 let (mut sender, connection) = conn::http1::handshake(TokioIo::new(stream))
@@ -169,10 +152,10 @@ async fn wait_for_service(
     socket: &Path,
     child: &mut std::process::Child,
     cap: Duration,
-) -> io::Result<UnixStream> {
+) -> io::Result<platform::Stream> {
     let deadline = tokio::time::Instant::now() + cap;
     loop {
-        match UnixStream::connect(socket).await {
+        match platform::connect(socket).await {
             Ok(stream) => return Ok(stream),
             Err(e)
                 if matches!(
@@ -198,10 +181,11 @@ async fn wait_for_service(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::Instant;
+    use tokio::net::UnixListener;
 
     fn run<F: std::future::Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_multi_thread()
