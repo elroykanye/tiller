@@ -6,6 +6,8 @@
 #[cfg(unix)]
 #[path = "process_unix.rs"]
 mod platform;
+#[cfg(windows)]
+pub mod windows_command;
 
 use serde::{Deserialize, Serialize};
 use std::{
