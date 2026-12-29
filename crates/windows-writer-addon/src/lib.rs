@@ -50,14 +50,25 @@ unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) 
 }
 
 unsafe extern "C" fn append_history(env: Env, info: Info) -> Value {
-    unsafe { write_session(env, info, false) }
+    unsafe { write_session(env, info, WriteKind::Append) }
 }
 
 unsafe extern "C" fn save_session(env: Env, info: Info) -> Value {
-    unsafe { write_session(env, info, true) }
+    unsafe { write_session(env, info, WriteKind::Save) }
 }
 
-unsafe fn write_session(env: Env, info: Info, replace_file: bool) -> Value {
+unsafe extern "C" fn recover_history(env: Env, info: Info) -> Value {
+    unsafe { write_session(env, info, WriteKind::Recover) }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Append,
+    Save,
+    Recover,
+}
+
+unsafe fn write_session(env: Env, info: Info, kind: WriteKind) -> Value {
     type GetArgs = unsafe extern "C" fn(
         Env,
         Info,
@@ -102,7 +113,11 @@ unsafe fn write_session(env: Env, info: Info, replace_file: bool) -> Value {
     let undefined: GetUndefined = unsafe { mem::transmute(undefined) };
     let throw: Throw = unsafe { mem::transmute(throw) };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, ()> {
-        let expected = if replace_file { 4 } else { 3 };
+        let expected = match kind {
+            WriteKind::Append => 3,
+            WriteKind::Save => 4,
+            WriteKind::Recover => 2,
+        };
         let mut count = expected;
         let mut values = [ptr::null_mut(); 4];
         if unsafe {
@@ -149,10 +164,12 @@ unsafe fn write_session(env: Env, info: Info, replace_file: bool) -> Value {
         let name = read_string(values[1])?;
         let name = std::str::from_utf8(&name).map_err(|_| ())?;
         let mut is_buf = false;
-        if unsafe { is_buffer(env, values[2], &mut is_buf) } != 0 {
+        if kind != WriteKind::Recover && unsafe { is_buffer(env, values[2], &mut is_buf) } != 0 {
             return Err(());
         }
-        let record = if is_buf {
+        let record = if kind == WriteKind::Recover {
+            Vec::new()
+        } else if is_buf {
             let mut data = ptr::null_mut();
             let mut len = 0;
             if unsafe { get_buffer(env, values[2], &mut data, &mut len) } != 0
@@ -174,7 +191,7 @@ unsafe fn write_session(env: Env, info: Info, replace_file: bool) -> Value {
         }
         // The address is registered until finalization, which uses the same mutex.
         let lease = unsafe { &*pointer.cast::<Lease>() };
-        if replace_file {
+        if kind == WriteKind::Save {
             let mut replace = false;
             if unsafe { boolean(env, values[3], &mut replace) } != 0 {
                 return Err(());
@@ -183,11 +200,13 @@ unsafe fn write_session(env: Env, info: Info, replace_file: bool) -> Value {
                 ._writer
                 .save_session_file(name, &record, replace)
                 .map_err(|_| ())?;
-        } else {
+        } else if kind == WriteKind::Append {
             lease
                 ._writer
                 .append_history_entry(name, &record)
                 .map_err(|_| ())?;
+        } else {
+            lease._writer.recover_history_tail(name).map_err(|_| ())?;
         }
         let mut output = ptr::null_mut();
         if unsafe { undefined(env, &mut output) } != 0 {
@@ -472,6 +491,21 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
         return ptr::null_mut();
     }
     let mut sync = ptr::null_mut();
+    let mut recover = ptr::null_mut();
+    if unsafe {
+        create(
+            env,
+            c"recoverHistory".as_ptr(),
+            14,
+            Some(recover_history),
+            ptr::null_mut(),
+            &mut recover,
+        )
+    } != 0
+        || unsafe { set(env, exports, c"recoverHistory".as_ptr(), recover) } != 0
+    {
+        return ptr::null_mut();
+    }
     if unsafe {
         create(
             env,
