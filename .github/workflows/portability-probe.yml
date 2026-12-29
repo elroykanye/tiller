@@ -9,6 +9,39 @@ permissions:
   contents: read
 
 jobs:
+  windows-editor-proof:
+    if: "contains(github.event.head_commit.message, '[windows-editor-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise Windows editor file handling
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-editor'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src/project') | Out-Null
+          Copy-Item tests/windows_editor_probe.rs (Join-Path $root 'src/lib.rs')
+          Copy-Item crates/server/src/guarded_dir.rs, crates/server/src/project_path.rs (Join-Path $root 'src')
+          Copy-Item crates/server/src/project_editor_windows.rs (Join-Path $root 'src/project/editor.rs')
+          $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
+          @"
+          [package]
+          name = "tiller-windows-editor-proof"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          tiller-native-sessions = { path = "$native" }
+          cap-std = "=4.0.3"
+          cap-fs-ext = "=4.0.3"
+          sha2 = "=0.10.9"
+          tempfile = "3"
+          uuid = { version = "1", features = ["v4"] }
+          "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   windows-chat-transport-proof:
     if: "contains(github.event.head_commit.message, '[windows-chat-transport-proof]')"
     runs-on: windows-latest

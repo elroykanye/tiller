@@ -10,6 +10,12 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+#[cfg(windows)]
+#[path = "project_editor_windows.rs"]
+mod editor_windows;
+#[cfg(windows)]
+pub(super) use editor_windows::{editor_file, save_editor_file};
+
 fn git_command() -> Command {
     let mut command = Command::new("git");
     command.env_clear().kill_on_drop(true);
@@ -945,6 +951,7 @@ pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<rustix::fd::Ow
     )
 }
 
+#[cfg(not(windows))]
 fn editor_parent<'a>(
     dir: &Path,
     requested: &'a str,
@@ -972,6 +979,7 @@ fn editor_parent<'a>(
     Ok((parent, path.file_name().ok_or(outside)?))
 }
 
+#[cfg(not(windows))]
 fn editor_contents(
     parent: &rustix::fd::OwnedFd,
     name: &std::ffi::OsStr,
@@ -1032,11 +1040,13 @@ fn editor_line_ending(text: &str) -> Result<&'static str, EditorError> {
     Ok("\r\n")
 }
 
+#[cfg(not(windows))]
 pub fn editor_file(dir: &Path, requested: &str) -> Result<EditorFile, EditorError> {
     let (parent, name) = editor_parent(dir, requested)?;
     editor_contents(&parent, name, false).map(|(file, _)| file)
 }
 
+#[cfg(not(windows))]
 pub fn save_editor_file(
     dir: &Path,
     requested: &str,

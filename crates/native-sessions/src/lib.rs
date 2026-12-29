@@ -6,6 +6,8 @@ mod secure_file;
 #[cfg(windows)]
 pub mod windows_job;
 #[cfg(windows)]
+pub mod windows_file_revision;
+#[cfg(windows)]
 pub mod windows_pipe;
 #[cfg(windows)]
 pub mod windows_private_dir;
