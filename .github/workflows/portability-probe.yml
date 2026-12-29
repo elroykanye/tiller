@@ -9,6 +9,19 @@ permissions:
   contents: read
 
 jobs:
+  server-background-proof:
+    if: "contains(github.event.head_commit.message, '[server-background-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise background delivery and HTTP
+        run: |
+          cargo test --locked -p tiller-server --lib background::delivery_tests
+          cargo test --locked -p tiller-server --test background_http
   linux-task-supervisor-proof:
     if: "contains(github.event.head_commit.message, '[task-supervisor-proof]')"
     runs-on: ubuntu-24.04
@@ -74,7 +87,7 @@ jobs:
           cargo test --locked -p tiller-connectors --lib
           cargo test --locked -p tiller-server record_paths::tests
           cargo test --locked -p tiller-server pi_project_options::tests
-          cargo test --locked -p tiller-server background::tests
+          cargo test --locked -p tiller-server background::delivery_tests
           cargo test --locked -p tiller-background-tasks copied_command_keeps_an_explicitly_cleared_environment
           cargo test --locked -p tiller-server records_sync::tests::rejects_bad_remote_and_protected_records
           cargo test --locked -p tiller-server records_sync::tests::snapshots_only_the_selected_projects_activity_and_decisions
