@@ -31,7 +31,9 @@ pub(super) fn shell_command(request: &LaunchRequest) -> io::Result<WindowsTaskCo
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| io::Error::other("Windows system directory is unavailable"))?;
-    let mut command = WindowsTaskCommand::new(root.join("System32/cmd.exe"));
+    // cmd.exe parses its own full command line, including argv[0]. A forward
+    // slash in the executable path can be mistaken for its /C switch.
+    let mut command = WindowsTaskCommand::new(root.join("System32").join("cmd.exe"));
     command.args(["/D", "/S", "/C"]);
     // cmd.exe parses its command string itself; normal argv escaping would
     // change embedded quotes. /S removes only the outer wrapper.
