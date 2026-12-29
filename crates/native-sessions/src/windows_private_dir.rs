@@ -42,11 +42,12 @@ use windows_sys::{
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-            FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA,
-            FlushFileBuffers, GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL,
-            SYNCHRONIZE, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+            FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+            FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            FILE_WRITE_DATA, FlushFileBuffers, GetFileInformationByHandle,
+            GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS,
+            VOLUME_NAME_GUID,
         },
         System::IO::IO_STATUS_BLOCK,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -277,7 +278,7 @@ pub fn create_new_file(
     directory: &OwnedHandle,
     name: &std::ffi::OsStr,
 ) -> io::Result<std::fs::File> {
-    open_private_file_relative(directory, name, true)
+    open_private_file_relative(directory, name, PrivateFileMode::Create)
 }
 
 /// Open a session lock through an already retained private directory handle.
@@ -288,19 +289,39 @@ pub fn open_lock_file(
     directory: &OwnedHandle,
     name: &std::ffi::OsStr,
 ) -> io::Result<std::fs::File> {
-    open_private_file_relative(directory, name, false)
+    open_private_file_relative(directory, name, PrivateFileMode::Lock)
+}
+
+/// Append and flush an existing, single-link session file through its retained
+/// directory. The caller must hold the corresponding managed writer guard.
+pub(crate) fn append_existing_file(
+    directory: &OwnedHandle,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = open_private_file_relative(directory, name, PrivateFileMode::Append)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrivateFileMode {
+    Create,
+    Lock,
+    Append,
 }
 
 fn open_private_file_relative(
     directory: &OwnedHandle,
     name: &std::ffi::OsStr,
-    create_only: bool,
+    mode: PrivateFileMode,
 ) -> io::Result<std::fs::File> {
     let user = token_user()?;
     let sid = token_sid(&user);
     match verify_acl(directory, sid, AclKind::Root) {
         Ok(()) => (),
-        Err(error) if create_only => return Err(error),
+        Err(error) if mode == PrivateFileMode::Create => return Err(error),
         Err(_) => verify_acl(directory, sid, AclKind::ChildDirectory)?,
     }
     let mut components = Path::new(name).components();
@@ -341,24 +362,31 @@ fn open_private_file_relative(
     let status = unsafe {
         NtCreateFile(
             &mut raw,
-            FILE_WRITE_DATA
-                | FILE_READ_ATTRIBUTES
+            (if mode == PrivateFileMode::Append {
+                FILE_APPEND_DATA
+            } else {
+                FILE_WRITE_DATA
+            }) | FILE_READ_ATTRIBUTES
                 | READ_CONTROL
                 | SYNCHRONIZE
-                | if create_only { 0 } else { FILE_READ_DATA },
+                | if mode == PrivateFileMode::Lock {
+                    FILE_READ_DATA
+                } else {
+                    0
+                },
             &attributes,
             &mut status_block,
             ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            if create_only {
+            if mode == PrivateFileMode::Create {
                 FILE_SHARE_READ
             } else {
                 FILE_SHARE_READ | FILE_SHARE_WRITE
             },
-            if create_only {
-                FILE_CREATE
-            } else {
-                FILE_OPEN_IF
+            match mode {
+                PrivateFileMode::Create => FILE_CREATE,
+                PrivateFileMode::Lock => FILE_OPEN_IF,
+                PrivateFileMode::Append => FILE_OPEN,
             },
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             ptr::null(),

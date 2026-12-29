@@ -100,6 +100,30 @@ pub struct ManagedWriterGuard {
     _admission: File,
     #[cfg(windows)]
     _directory: std::os::windows::io::OwnedHandle,
+    #[cfg(windows)]
+    session_id: String,
+}
+
+impl ManagedWriterGuard {
+    /// Append one complete Pi history entry while this exact session is owned.
+    #[cfg(windows)]
+    pub fn append_history_entry(&self, name: &str, record: &[u8]) -> io::Result<()> {
+        if !name.ends_with(&format!("_{}.jsonl", self.session_id))
+            || record.last() != Some(&b'\n')
+            || record[..record.len().saturating_sub(1)].contains(&b'\n')
+            || serde_json::from_slice::<Value>(record).is_err()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid Pi history entry",
+            ));
+        }
+        windows_private_dir::append_existing_file(
+            &self._directory,
+            std::ffi::OsStr::new(name),
+            record,
+        )
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -183,6 +207,31 @@ mod claim_decision_tests {
             io::ErrorKind::WouldBlock
         );
         assert_eq!(fs::read(claim).unwrap(), b"pending");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn writer_appends_only_valid_entries_to_its_own_single_link_history() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(&root.path().join("profile"));
+        let session = registry.create(root.path()).unwrap();
+        let dir = registry.directory(&session.id).unwrap();
+        let name = format!("fixture_{}.jsonl", session.id);
+        let path = dir.join(&name);
+        fs::write(&path, b"header\n").unwrap();
+        let guard = registry.lock_fresh_writer(&session.id).unwrap();
+        guard
+            .append_history_entry(&name, b"{\"type\":\"message\"}\n")
+            .unwrap();
+        assert!(guard.append_history_entry("other.jsonl", b"{}\n").is_err());
+        assert!(guard.append_history_entry(&name, b"{}\n{}\n").is_err());
+        let alias = dir.join("alias.jsonl");
+        fs::hard_link(&path, &alias).unwrap();
+        assert!(guard.append_history_entry(&name, b"{}\n").is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"header\n{\"type\":\"message\"}\n"
+        );
     }
 
     #[cfg(windows)]
@@ -1145,6 +1194,7 @@ impl Registry {
             _writer: writer,
             _admission: admission,
             _directory: directory,
+            session_id: id.to_owned(),
         })
     }
 
