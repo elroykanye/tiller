@@ -422,6 +422,24 @@ pub(super) fn safe_name(path: &Path) -> bool {
         && path.components().all(|part| match part {
             Component::Normal(value) => {
                 let name = value.to_string_lossy().to_ascii_lowercase();
+                #[cfg(windows)]
+                {
+                    let stem = name.split('.').next().unwrap_or("");
+                    let reserved =
+                        matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+                            || ["com", "lpt"].iter().any(|prefix| {
+                                stem.strip_prefix(prefix).is_some_and(|digit| {
+                                    matches!(
+                                        digit,
+                                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+                                    )
+                                })
+                            });
+                    if reserved || name.contains(':') || name.ends_with('.') || name.ends_with(' ')
+                    {
+                        return false;
+                    }
+                }
                 !matches!(
                     name.as_str(),
                     ".git"
@@ -2321,6 +2339,21 @@ mod tests {
         ] {
             assert!(!safe_name(Path::new(name)), "{name}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_browser_rejects_windows_aliases_and_devices() {
+        for name in [
+            ".git./config",
+            ".env ",
+            "file.txt:secret",
+            "CON.txt",
+            "sub/LPT1.log",
+        ] {
+            assert!(!safe_name(Path::new(name)), "{name}");
+        }
+        assert!(safe_name(Path::new("src/console.txt")));
     }
 
     #[test]
