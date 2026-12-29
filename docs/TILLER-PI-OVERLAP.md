@@ -1,5 +1,7 @@
 # Tiller engine and Pi overlap audit
 
+> Historical record. Screens, commands and outstanding work reflect the revision discussed here. For current instructions, see the [user guide](USER-GUIDE.md) and [development guide](DEVELOPMENT.md).
+
 Audited 7 December 2026 against the bundled `@earendil-works/pi-coding-agent` 1.4.0 and Tiller commit `dcd4244`. This is a source audit, not a claim that every path has passed a live subscription or desktop acceptance test. Pi's example extensions are examples; their presence in the bundle does not mean that a session loaded or enabled them.
 
 **Uses Pi** means Pi owns the behavior and Tiller is an adapter or view. **Duplicates Pi, delete** identifies a specific implementation to replace, not permission to drop data, security checks, or user features. **Keep** means Tiller's product, service, policy, or integration behavior; it may invoke Pi hooks and tools. Some rows deliberately cover different layers of one feature.

@@ -1,5 +1,7 @@
 # Development
 
+For a source build, start with [local setup](#local-setup). To run a packaged copy, use [Install](INSTALL.md). Contributors can jump to [tests](#tests), [packaging](#build-a-linux-package) or the [API guide](API.md).
+
 ## Repository layout
 
 | Crate | Responsibility | Depends on (within this repo) |
@@ -24,16 +26,31 @@ To reuse the MCP catalog and approval store in your own Rust backend, add this d
 
 ```toml
 [dependencies]
-tiller-connectors = { git = "https://github.com/elroykanye/tiller", tag = "v0.2.0" }
+tiller-connectors = { git = "https://github.com/elroykanye/tiller", tag = "v0.2.1" }
 ```
 
 ## Local setup
 
-For a source build, install GTK 3 and WebKitGTK 4.1 development libraries, Node.js 22.19 or later, Rust, tar, and gzip. Run `./scripts/setup` to build `target/debug/tiller`. Run `./scripts/launch` to open Tiller. Linux x86-64 and ARM64 builds embed the pinned Pi 1.4.0 CLI and SDK, Node.js, and the Claude bridge. Tiller unpacks them into its private data directory the first time it runs. Provider runs also use Git and unprivileged Bubblewrap. Claude sign-in and runs use the official Claude Code CLI installed on the machine.
+Use Ubuntu 24.04 on x86-64 or ARM64 with Git, a C toolchain, pkg-config, GTK 3 and WebKitGTK 4.1 development libraries, tar, gzip and Rust with edition 2024 support. Use Node.js 22.19 or later with npm. [CI](../.github/workflows/ci.yml) uses Node.js 24 and lists the Ubuntu packages for the desktop checks.
+
+From the repository root, install the locked web dependencies and build the debug executable, then open a desktop window.
+
+```sh
+./scripts/setup
+./scripts/launch
+```
+
+The launcher defaults to `runtime/` in the checkout. It sources `runtime/local.env` as shell code if present. Review that file before launching. A direct invocation of `target/debug/tiller` can use the installed profile if the checkout has no `runtime/` directory. For an isolated profile, set `WORKBENCH_RUNTIME` explicitly and use a disposable project. A different profile alone does not isolate your home directory or external accounts.
+
+Linux x86-64 and ARM64 builds embed the pinned Pi 1.4.0 CLI and SDK, Node.js, and the Claude bridge. Tiller unpacks them into its private data directory the first time it runs. Provider runs also use Git and unprivileged Bubblewrap. Claude sign-in and runs use the official Claude Code CLI installed on the machine.
 
 Rebuild in place with `./scripts/build-preview`. It serializes preview builds, reuses this checkout’s `target/`, and prunes old objects before a build when the directory reaches 8 GiB. Development and test profiles omit debug symbols and incremental caches. The local compiler guard samples the build directory every 15 seconds and stops new compiler invocations at 12 GiB. A build already in flight can exceed that threshold. Run `./scripts/prune-builds` between builds to clear generated objects and keep the desktop launch binaries.
 
 The desktop window serves its embedded assets through a private WebKit scheme and dispatches API requests directly to Rust. The Next.js server and HTTP runner are optional tools for frontend development and third-party integrations. The desktop binary uses GTK 3 and WebKitGTK runtime libraries.
+
+## Pi tools and permissions
+
+The [Claude bridge](../crates/desktop/pi/claude-code-pi/src/index.ts) streams partial output, stages system instructions separately and excludes prior thinking blocks from replayed user messages. See the [0.2.0 investigation](investigations/SAFEGUARD-FLAG-2026-12-20.md) for the observed failure and limits of the reproduction.
 
 | Pi 1.4.0 capability | Tiller integration |
 | --- | --- |
@@ -43,6 +60,8 @@ The desktop window serves its embedded assets through a private WebKit scheme an
 | Native absolute file paths | In Project settings, Additional folders grants read access and optionally native edits or a read-only Bash mount. The Pi tool `project_roots` lists granted file paths and command mount paths. A worker receives only the supplemental folders and operations selected for its assignment. Grant changes apply to future tool calls. |
 | Custom messages, steering and the settled-turn event | Tiller routes deliveries between existing chats and binds assignment authority to stored receipts. A verified result for an active human task can enter the Manager's run after a Pi tool batch finishes. The original human entry still authorizes tools. Ordinary mail and results for other tasks wait for settlement. A closing headless writer stops accepting mail, and Tiller checks for unread deliveries after a clean exit. |
 | Process output and Bash cancellation | Tiller's background task handle supplies individual ownership, completion, and stop control. Pi's Bash abort operates at session scope. |
+
+Read access outside a project follows the [file policy](../SECURITY.md#what-pi-can-read). Removing a folder grant can restrict edits or shell access while an ordinary file there remains readable.
 
 Additional folders must use a supported working filesystem and a canonical path. Tiller binds each grant to the folder's device and inode, rejects descendant mount crossings, and ignores any grant whose folder was replaced. Moving a project's main folder clears its grants. Workspace backups carry no additional folder grants.
 
@@ -58,6 +77,8 @@ A Manager assigning an existing same-folder lane can include `sandbox_checks` wh
 
 After an assigned lane settles, its result can carry the assignment receipt back to the Manager. `review_assignment` sends the original request and worker report to an existing reviewer in the same project. The review request carries no new file or command permissions. `return_assignment` accepts a worker result or its bound review and sends correction feedback to the original worker under the original task ID, root, scope, and expiry. The Manager can return each worker result once. A retry with the same feedback reuses the delivery. Returned work checks the original grant again before authorizing edits or local checks. A turn that ends in an error, is stopped, or records a permission denial does not create a correction grant.
 
+## Provider and profile settings
+
 For routine use, open **Settings → Accounts**. ChatGPT uses Pi’s OAuth flow. Claude uses Claude Code’s subscription sign-in via the pinned `claude-code-pi` extension. The runner passes an environment allowlist to providers that excludes API keys and billing overrides.
 
 | Setting | Purpose |
@@ -67,11 +88,12 @@ For routine use, open **Settings → Accounts**. ChatGPT uses Pi’s OAuth flow.
 | `WORKBENCH_GPT_MODEL` and `WORKBENCH_CLAUDE_MODEL` | Provider model IDs, defaulting to `gpt-6-sol` and `haiku` |
 | `WORKBENCH_PI_SDK` | Installed Pi SDK used by the standalone HTTP runner |
 | `WORKBENCH_RUNTIME` | Overrides the desktop data directory. A binary in the checkout uses the existing `runtime/`. An installed copy defaults to `$XDG_DATA_HOME/tiller` or `~/.local/share/tiller`. |
+| `WORKBENCH_ROOT` | Standalone server only. The server uses the `runtime/` subdirectory under this root, defaulting to the checkout root. |
 | `WORKBENCH_UI_ORIGIN` | Accepted browser origin for writes to the optional HTTP server, defaulting to `http://127.0.0.1:8790` |
 
 Pi and Claude Code own their credentials. Subscription authorization can open the system browser when a provider needs it. For standalone HTTP use, install Pi and set a Claude bridge path separately.
 
-For a native accessibility layout check, run the desktop smoke test with `TILLER_NATIVE_ZOOM_125=1` along with `TILLER_NATIVE_SMOKE=1` in a graphical session or under Xvfb. This sets the embedded WebKit view to 125% zoom.
+For a native accessibility layout check, run the desktop smoke test with `TILLER_NATIVE_ZOOM_125=1` along with `TILLER_NATIVE_SMOKE=1` through `scripts/check-native-smoke` on its private Xvfb display. This sets the embedded WebKit view to 125% zoom.
 
 ## Build a Linux package
 
@@ -79,11 +101,13 @@ On Ubuntu 24.04, also install `binutils`, `dpkg-dev`, and `desktop-file-utils`. 
 
 The package includes `/usr/share/doc/tiller/copyright`. To preview it, run `node scripts/dependency-notices.mjs` after building the locked desktop dependencies. The report uses the Rust dependency graph and installed npm lockfile entries. Package assembly reads the Pi inventory directly from the executable’s embedded archive. Known compiler and image optimization packages are excluded from the browser inventory. For upstream notices missing from an archive, `packaging/third-party/index.json` records the exact package version and source. Entries with only a published license declaration are described explicitly.
 
+### Dependency notice investigations
+
 `client-only@0.0.1` enters the build through Next.js 16.4.6 and styled-jsx 5.1.6. Its default entry point is empty. In a clean production export, no browser file contained the server-only error from the npm archive. In a second export with `productionBrowserSourceMaps: true`, none of the 128 browser JavaScript maps named the npm package or the copy vendored by Next.js. Every mapped JavaScript file referenced a map present in the export. The four JavaScript files without a map link were three generated Next.js manifests and a byte-identical copy of Next.js's `polyfill-nomodule.js`. Recheck after updating Next.js or changing the export configuration. [React server module conventions](https://github.com/reactjs/rfcs/blob/main/text/0227-server-module-conventions.md) · [Next.js production browser source maps](https://nextjs.org/docs/pages/api-reference/config/next-config-js/productionBrowserSourceMaps)
 
 `proxy-agent-negotiate@1.1.0` is in the bundled Pi archive through the HTTP and HTTPS proxy agents. Its npm attestation gives the exact source commit, and the manifest declares MIT. Neither the published archive nor that release's package or repository root has the full notice. Upgrading to Pi AI 1.7.0 still resolves the same proxy agents. The HTTPS proxy agent's 9.1.0 release also fixes a socket race, so dropping to 9.0.0 would lose that fix. [Upstream notice request](https://github.com/TooTallNate/proxy-agents/issues/479) · [HTTPS proxy agent changelog](https://github.com/TooTallNate/proxy-agents/blob/b7e5f7ccce1a3ac5b339cc4c587974e8989cbc16/packages/https-proxy-agent/CHANGELOG.md)
 
-The **Linux packages** GitHub workflow builds and attests amd64 and arm64 artifacts on demand. A tag such as `v0.2.0` must match the workspace version in `Cargo.toml`. A tag build verifies both attestations and stages a GitHub release for review. [Installation and verification](INSTALL.md)
+The **Linux packages** GitHub workflow builds and attests amd64 and arm64 artifacts on demand. A tag such as `v0.2.1` must match the workspace version in `Cargo.toml`. A tag build verifies both attestations and stages a GitHub release for review. [Installation and verification](INSTALL.md)
 
 ## OAuth setup for distributors
 
@@ -101,14 +125,34 @@ Register these applications once for a Tiller distribution. Tiller keeps browser
 
 ## Tests
 
+Several tests load the bundled Pi dependencies directly. A fresh checkout needs the archive from the debug executable built by `./scripts/setup`. In a clean checkout with no existing `crates/desktop/pi/node_modules`, follow the same extraction pattern as CI. Keep the extracted directory until the suites finish.
+
+```sh
+(
+  set -eu
+  modules=crates/desktop/pi/node_modules
+  bundle=$(mktemp -d)
+  printf 'Extracting Pi into %s\n' "$bundle"
+  target/debug/tiller --print-pi-archive > "$bundle/pi.tar.gz"
+  tar -xzf "$bundle/pi.tar.gz" -C "$bundle"
+  ln -sT "$bundle/node_modules" "$modules"
+  trap 'if [ "$(readlink "$modules")" = "$bundle/node_modules" ]; then unlink "$modules"; fi' EXIT
+  export WORKBENCH_CLAUDE="$PWD/tests/fixtures/claude-signed-in"
+  cargo test --locked --workspace
+  node --test tests/*.test.mjs
+)
+```
+
+The fixture answers a Claude sign-in status check. It does not establish a live subscription. If the link already exists, inspect its owner and target before proceeding. The subshell removes only the link it created. Remove the extracted temporary bundle after use.
+
 | Command | What it covers |
 | --- | --- |
 | `npm run check --prefix web` | TypeScript for the interface |
-| `npm test --prefix web` | The Vitest suite for the interface (about 1,070 tests; CI does not run it yet) |
+| `npm test --prefix web` | Full interface suite. CI runs selected Vitest files for draft send and recovery |
 | `cargo test --locked --workspace` | Every Rust crate |
 | `node --test tests/*.test.mjs` | Guard, sandbox and provider-key tests, including real Bubblewrap runs |
 | `scripts/check-native-smoke` | The real desktop window on its own Xvfb, with a throwaway HOME, D-Bus session and keyring (`XVFB=/path/to/Xvfb`; CI runs it) |
-| `scripts/check-native-tour` | A walk through every screen against the design, with frames and a report |
+| `scripts/check-native-tour` | Optional visual comparison. Requires ffmpeg and a separately supplied prototype HTML file via `PROTOTYPE`. The prototype is outside this checkout |
 
 Native checks refuse display `:0` and run on a private X display, so they never touch your own screen.
 

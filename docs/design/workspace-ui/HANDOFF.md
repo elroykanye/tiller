@@ -1,5 +1,7 @@
 # Tiller workspace UI implementation brief
 
+> Archived design proposal. The instructions below applied to the original implementation. Use the [user guide](../../USER-GUIDE.md) for the current interface.
+
 Implement the role-specific UI inside the current Tiller desktop workbench. The user approved the revision rendered inside Tiller's own Next.js frontend. Use the three screenshots alongside this file as visual references. The separate “role studios” HTML and the earlier three-home dashboard are superseded. The screenshots use sample data.
 
 ## File ownership in the shared checkout
