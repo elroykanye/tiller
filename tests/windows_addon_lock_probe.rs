@@ -29,7 +29,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if ready.trim() != "ready" {
         let output = child.wait_with_output().await?;
         return Err(format!(
-            "Node addon did not acquire a lock: {}",
+            "Node addon did not acquire a lock (status {:?}, first output {:?}): {}",
+            output.status.code(),
+            ready,
             String::from_utf8_lossy(&output.stderr)
         )
         .into());

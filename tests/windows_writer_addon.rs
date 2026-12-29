@@ -62,6 +62,7 @@ unsafe extern "C" fn lock(env: Env, info: Info) -> Value {
         )
     };
     if args.is_null() || integer.is_null() || boolean.is_null() {
+        eprintln!("Node-API callback symbols unavailable");
         return ptr::null_mut();
     }
     let args: GetArgs = unsafe { mem::transmute(args) };
@@ -88,7 +89,9 @@ unsafe extern "C" fn lock(env: Env, info: Info) -> Value {
         return ptr::null_mut();
     }
     // SAFETY: fd is a descriptor owned by this Node process; invalid descriptors are rejected.
+    eprintln!("Node-API callback received descriptor {fd}");
     let handle = unsafe { _get_osfhandle(fd) };
+    eprintln!("Descriptor resolved: {}", handle != -1);
     let mut overlap = Overlapped {
         internal: 0,
         internal_high: 0,
@@ -107,6 +110,7 @@ unsafe extern "C" fn lock(env: Env, info: Info) -> Value {
                 &mut overlap,
             )
         } != 0;
+    eprintln!("Windows lock acquired: {locked}");
     let mut result = ptr::null_mut();
     // SAFETY: env is live and result is writable.
     if unsafe { boolean(env, locked, &mut result) } != 0 {
@@ -134,6 +138,7 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
         )
     };
     if create.is_null() || set.is_null() {
+        eprintln!("Node-API registration symbols unavailable");
         return ptr::null_mut();
     }
     let create: Create = unsafe { mem::transmute(create) };
