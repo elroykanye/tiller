@@ -54,12 +54,20 @@ jobs:
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-bundle-proof'
-          New-Item -ItemType Directory -Force (Join-Path $root 'crates/desktop/src'), (Join-Path $root 'scripts'), (Join-Path $root 'web') | Out-Null
+          New-Item -ItemType Directory -Force (Join-Path $root 'crates/desktop/src'), (Join-Path $root 'crates/server/src'), (Join-Path $root 'scripts'), (Join-Path $root 'web') | Out-Null
           Copy-Item crates/desktop/pi (Join-Path $root 'crates/desktop/pi') -Recurse
           Copy-Item crates/desktop/build.rs (Join-Path $root 'crates/desktop/build.rs')
           Copy-Item crates/desktop/src/bundle_archive.rs (Join-Path $root 'crates/desktop/src/bundle_archive.rs')
+          Copy-Item crates/desktop/src/bundle.rs, crates/desktop/src/bundle_windows.rs, crates/desktop/src/bundle_layout.rs (Join-Path $root 'crates/desktop/src')
           Copy-Item scripts/stage-node-runtime.py (Join-Path $root 'scripts/stage-node-runtime.py')
           $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\', '/')
+          @'
+          [package]
+          name = "tiller-server"
+          version = "0.1.0"
+          edition = "2024"
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'crates/server/Cargo.toml')
+          'pub struct PiRuntime { pub node: std::path::PathBuf, pub cli: std::path::PathBuf, pub sdk: std::path::PathBuf, pub claude_bridge: std::path::PathBuf }' | Set-Content -Encoding utf8 (Join-Path $root 'crates/server/src/lib.rs')
           @"
           [package]
           name = "tiller-windows-bundle-proof"
@@ -69,6 +77,8 @@ jobs:
           flate2 = "=1.1.11"
           tar = "=0.4.46"
           tempfile = "3"
+          tiller-native-sessions = { path = "$native" }
+          tiller-server = { path = "../server" }
           [build-dependencies]
           flate2 = "=1.1.11"
           tar = "=0.4.46"
@@ -76,6 +86,8 @@ jobs:
           "@ | Set-Content -Encoding utf8 (Join-Path $root 'crates/desktop/Cargo.toml')
           @'
           mod bundle_archive;
+          mod bundle_layout;
+          mod bundle;
           #[test]
           fn unpacked_bundle_has_no_links_and_runs_pinned_node() {
               use std::io::Cursor;
@@ -95,6 +107,15 @@ jobs:
               let output = std::process::Command::new(node).arg("--version").output().unwrap();
               assert!(output.status.success());
               assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "v24.21.0");
+          }
+          #[test]
+          fn installs_and_reuses_the_bundle_in_a_private_profile() {
+              let dir = tempfile::tempdir().unwrap();
+              let first = bundle::install(dir.path()).unwrap();
+              let second = bundle::install(dir.path()).unwrap();
+              assert_eq!(first.node, second.node);
+              assert!(first.node.is_file());
+              assert!(std::process::Command::new(&first.node).arg("--version").status().unwrap().success());
           }
           '@ | Set-Content -Encoding utf8 (Join-Path $root 'crates/desktop/src/lib.rs')
           '{"scripts":{"build:desktop":"node --version"}}' | Set-Content -Encoding utf8 (Join-Path $root 'web/package.json')
