@@ -68,7 +68,7 @@ fn sync_directory(dir: &OwnedHandle) -> io::Result<()> {
 pub(crate) fn tree_create(root: &Path, path: &str, directory: bool) -> Result<(), String> {
     let (parent, name) = parent(root, path)?;
     let sync = open_sync_directory(&parent)
-        .map_err(|_| "The parent folder could not be opened for syncing.")?;
+        .map_err(|error| format!("The parent folder could not be opened for syncing: {error}"))?;
     if directory {
         parent
             .create_dir(name)
@@ -94,9 +94,10 @@ pub(crate) fn tree_rename(root: &Path, source: &str, destination: &str) -> Resul
     let (from, name) = parent(root, source)?;
     let (to, target) = parent(root, destination)?;
     let from_sync = open_sync_directory(&from)
-        .map_err(|_| "The source folder could not be opened for syncing.")?;
-    let to_sync = open_sync_directory(&to)
-        .map_err(|_| "The destination folder could not be opened for syncing.")?;
+        .map_err(|error| format!("The source folder could not be opened for syncing: {error}"))?;
+    let to_sync = open_sync_directory(&to).map_err(|error| {
+        format!("The destination folder could not be opened for syncing: {error}")
+    })?;
     crate::windows_rename::rename_noreplace(&from, name, &to, target)
         .map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
     sync_directory(&from_sync)
