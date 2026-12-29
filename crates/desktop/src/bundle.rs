@@ -1,6 +1,10 @@
 use flate2::read::GzDecoder;
-use std::{env, fs, io, os::unix::fs::DirBuilderExt, path::Path};
+use std::{env, fs, io, path::Path};
 use tiller_server::PiRuntime;
+
+#[cfg(unix)]
+#[path = "bundle_unix.rs"]
+mod platform;
 
 const ID: &str = env!("TILLER_PI_BUNDLE_ID");
 pub static PI_ARCHIVE: &[u8] = include_bytes!(concat!(
@@ -12,10 +16,7 @@ pub static PI_ARCHIVE: &[u8] = include_bytes!(concat!(
 
 pub fn install(state: &Path) -> io::Result<PiRuntime> {
     let cache = state.join("bundles");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&cache)?;
+    platform::create_cache(&cache)?;
     let cache = cache.canonicalize()?;
     let root = cache.join(ID);
     let lock = fs::OpenOptions::new()
@@ -29,7 +30,7 @@ pub fn install(state: &Path) -> io::Result<PiRuntime> {
         if stage.is_dir() {
             fs::remove_dir_all(&stage)?;
         }
-        fs::DirBuilder::new().mode(0o700).create(&stage)?;
+        platform::create_stage(&stage)?;
         tar::Archive::new(GzDecoder::new(PI_ARCHIVE)).unpack(&stage)?;
         fs::rename(stage, &root)?;
     }
