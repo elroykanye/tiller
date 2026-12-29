@@ -9,6 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  windows-stage-proof:
+    if: "contains(github.event.head_commit.message, '[windows-stage-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Reject an unsafe staging directory
+        run: node --test crates/desktop/pi/patches/verify-stage.test.mjs
+      - name: Verify a newly created private stage
+        run: |
+          $env:NODE_EXE = (Get-Command node).Source
+          cargo test --locked -p tiller-native-sessions --test windows_stage_acl
   windows-bundle-build:
     if: "contains(github.event.head_commit.message, '[windows-bundle-proof]')"
     runs-on: windows-latest
@@ -33,6 +51,7 @@ jobs:
           New-Item -ItemType Directory -Force (Join-Path $root 'crates/desktop/src'), (Join-Path $root 'scripts'), (Join-Path $root 'web') | Out-Null
           Copy-Item crates/desktop/pi (Join-Path $root 'crates/desktop/pi') -Recurse
           Copy-Item crates/desktop/build.rs (Join-Path $root 'crates/desktop/build.rs')
+          Copy-Item crates/desktop/src/bundle_archive.rs (Join-Path $root 'crates/desktop/src/bundle_archive.rs')
           Copy-Item scripts/stage-node-runtime.py (Join-Path $root 'scripts/stage-node-runtime.py')
           $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\', '/')
           @"
@@ -50,10 +69,12 @@ jobs:
           tiller-native-sessions = { path = "$native" }
           "@ | Set-Content -Encoding utf8 (Join-Path $root 'crates/desktop/Cargo.toml')
           @'
+          mod bundle_archive;
           #[test]
           fn unpacked_bundle_has_no_links_and_runs_pinned_node() {
               use std::io::Cursor;
               let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/pi-", env!("TILLER_PI_BUNDLE_ID"), ".tar.gz"));
+              bundle_archive::validate_windows(bytes).unwrap();
               let mut check = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(bytes)));
               for entry in check.entries().unwrap() {
                   let entry = entry.unwrap();

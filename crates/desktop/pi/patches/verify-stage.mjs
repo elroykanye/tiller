@@ -10,12 +10,16 @@ $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = Get-Acl -LiteralPath $path
 $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
 $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-if (!$owner.Equals($user) -or !$acl.AreAccessRulesProtected -or $rules.Count -ne 1) { exit 1 }
+if (!$owner.Equals($user)) { exit 11 }
+if (!$acl.AreAccessRulesProtected) { exit 12 }
+if ($rules.Count -ne 1) { exit 13 }
 $rule = $rules[0]
-if (!$rule.IdentityReference.Equals($user) -or $rule.IsInherited -or
-    $rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or
-    $rule.FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl -or
-    [int]$rule.InheritanceFlags -ne 3 -or [int]$rule.PropagationFlags -ne 0) { exit 1 }
+if (!$rule.IdentityReference.Equals($user)) { exit 14 }
+if ($rule.IsInherited) { exit 15 }
+if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { exit 16 }
+if ($rule.FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl) { exit 17 }
+if ([int]$rule.InheritanceFlags -ne 3) { exit 18 }
+if ([int]$rule.PropagationFlags -ne 0) { exit 19 }
 `;
 
 export async function verifyStage(input) {
@@ -31,7 +35,10 @@ export async function verifyStage(input) {
     const result = spawnSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
       input: stage + '\n', encoding: 'utf8', timeout: 10000, windowsHide: true,
     });
-    if (result.error || result.status !== 0) throw new Error('Pi staging directory must be private and owned');
+    if (result.error || result.status !== 0) {
+      const detail = result.error?.code ?? result.status ?? 'unknown';
+      throw new Error(`Pi staging directory must be private and owned (ACL check ${detail})`);
+    }
   } else if ((info.mode & 0o077) !== 0 || (typeof process.getuid === 'function' && info.uid !== process.getuid())) {
     throw new Error('Pi staging directory must be private and owned');
   }

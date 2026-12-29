@@ -1,4 +1,6 @@
 mod bundle;
+#[cfg(any(windows, test))]
+mod bundle_archive;
 mod bundle_layout;
 #[cfg(target_os = "macos")]
 mod macos_peer;

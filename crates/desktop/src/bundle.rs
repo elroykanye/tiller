@@ -26,6 +26,8 @@ pub fn install(state: &Path) -> io::Result<PiRuntime> {
         .open(cache.join("install.lock"))?;
     lock.lock()?;
     if !root.is_dir() {
+        #[cfg(windows)]
+        super::bundle_archive::validate_windows(PI_ARCHIVE)?;
         let stage = cache.join(format!(".{ID}-unpacking"));
         if stage.is_dir() {
             fs::remove_dir_all(&stage)?;
