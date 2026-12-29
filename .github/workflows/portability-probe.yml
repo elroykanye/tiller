@@ -9,6 +9,30 @@ permissions:
   contents: read
 
 jobs:
+  windows-writer-addon-proof:
+    if: "contains(github.event.head_commit.message, '[windows-writer-addon-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify the real Node session reservation
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-writer-addon'
+          cargo build --locked -p tiller-windows-writer-addon --target-dir (Join-Path $root 'target')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $addon = Join-Path $root 'writer.node'
+          Copy-Item (Join-Path $root 'target/debug/tiller_windows_writer_addon.dll') $addon
+          $env:TILLER_TEST_WRITER_ADDON = $addon
+          $env:NODE_EXE = (Get-Command node).Source
+          cargo test --locked -p tiller-native-sessions --test windows_node_writer --target-dir (Join-Path $root 'target') -- --ignored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   windows-addon-lock-proof:
     if: "contains(github.event.head_commit.message, '[windows-addon-lock-proof]')"
     runs-on: windows-latest

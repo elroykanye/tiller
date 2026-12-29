@@ -1,0 +1,11 @@
+[package]
+name = "tiller-windows-writer-addon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+tiller-native-sessions = { path = "../native-sessions" }

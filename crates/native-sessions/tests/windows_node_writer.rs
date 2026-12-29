@@ -1,0 +1,42 @@
+#![cfg(windows)]
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
+use tiller_native_sessions::Registry;
+
+#[test]
+#[ignore = "requires the hosted Node addon fixture"]
+fn node_holds_the_real_session_reservation_until_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Registry::at(&root.path().join("profile"));
+    let session = registry.create(root.path()).unwrap();
+    let dir = registry.directory(&session.id).unwrap();
+    let node = std::env::var_os("NODE_EXE").expect("hosted Node executable");
+    let addon = std::env::var_os("TILLER_TEST_WRITER_ADDON").expect("hosted writer addon");
+    let mut child = Command::new(node)
+        .args(["--expose-gc", "-e", "globalThis.lease=require(process.env.ADDON).lock(process.env.SESSION); global.gc(); console.log('ready'); process.stdin.once('data',()=>process.exit(0));"])
+        .env("ADDON", addon)
+        .env("SESSION", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    assert_eq!(
+        registry
+            .lock_fresh_writer(&session.id)
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(std::fs::rename(&dir, dir.with_extension("moved")).is_err());
+    child.stdin.take().unwrap().write_all(b"done\n").unwrap();
+    assert!(child.wait().unwrap().success());
+    drop(registry.lock_fresh_writer(&session.id).unwrap());
+}
