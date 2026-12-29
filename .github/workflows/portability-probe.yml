@@ -9,6 +9,62 @@ permissions:
   contents: read
 
 jobs:
+  macos-pi-bundle:
+    if: "contains(github.event.head_commit.message, '[mac-bundle-proof]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, arch: arm64}
+          - {os: macos-15-intel, arch: x64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise the production Pi bundler in an isolated fixture
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/tiller-bundle-proof"
+          mkdir -p "$root/crates/desktop/src" "$root/scripts" "$root/web"
+          cp -R crates/desktop/pi "$root/crates/desktop/pi"
+          cp crates/desktop/build.rs "$root/crates/desktop/build.rs"
+          cp crates/desktop/src/bundle.rs "$root/crates/desktop/src/bundle.rs"
+          cp scripts/stage-node-runtime.py "$root/scripts/stage-node-runtime.py"
+          printf '[package]\nname = "tiller-bundle-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nflate2 = "=1.1.11"\ntar = "=0.4.46"\n[build-dependencies]\nflate2 = "=1.1.11"\ntar = "=0.4.46"\n' > "$root/crates/desktop/Cargo.toml"
+          cat > "$root/crates/desktop/src/lib.rs" <<'RS'
+          extern crate self as tiller_server;
+          pub struct PiRuntime { pub node: std::path::PathBuf, pub cli: std::path::PathBuf, pub sdk: std::path::PathBuf, pub claude_bridge: std::path::PathBuf }
+          pub mod bundle;
+          #[test]
+          fn installs_bundled_native_node() {
+              let dir = std::path::PathBuf::from(std::env::var_os("TILLER_PROOF_INSTALL_DIR").unwrap());
+              std::fs::create_dir(&dir).unwrap();
+              let runtime = bundle::install(&dir).unwrap();
+              let output = std::process::Command::new(runtime.node).arg("--version").output().unwrap();
+              assert!(output.status.success());
+              assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "v24.21.0");
+          }
+          RS
+          printf '{"scripts":{"build:desktop":"node --version"}}\n' > "$root/web/package.json"
+          TILLER_PROOF_INSTALL_DIR="$root/install" cargo test --manifest-path "$root/crates/desktop/Cargo.toml" --target-dir "$root/target"
+          archives=("$root"/target/debug/build/tiller-bundle-proof-*/out/pi-*.tar.gz)
+          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}"
+          mkdir "$root/extracted"
+          tar -xzf "${archives[0]}" -C "$root/extracted"
+          node="$root/extracted/node_modules/node-darwin-${{ matrix.arch }}/bin/node"
+          test "$("$node" --version)" = 'v24.21.0'
+          test -f "$root/extracted/node_modules/node-darwin-${{ matrix.arch }}/LICENSE"
+          test -f "$root/extracted/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+          test -f "$root/extracted/node_modules/claude-code-pi/src/index.ts"
   node-runtime:
     if: "contains(github.event.head_commit.message, '[node-proof]')"
     strategy:

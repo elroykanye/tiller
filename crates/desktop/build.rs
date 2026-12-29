@@ -60,6 +60,15 @@ fn bundle_pi() {
             .expect("bundled Pi dependency lock")
             .hash(&mut hash);
     }
+    #[cfg(target_os = "macos")]
+    {
+        "macos-pi-tar-v1".hash(&mut hash);
+        let node_stager = root.join("../../../scripts/stage-node-runtime.py");
+        println!("cargo:rerun-if-changed={}", node_stager.display());
+        fs::read(node_stager)
+            .expect("pinned macOS Node staging script")
+            .hash(&mut hash);
+    }
     env::var("TARGET").expect("Cargo target").hash(&mut hash);
     assert_eq!(
         env::var("TARGET").ok(),
@@ -120,6 +129,23 @@ fn bundle_pi() {
             "Could not verify and apply the pinned Pi patch: {name}"
         );
     }
+    #[cfg(target_os = "macos")]
+    {
+        let architecture = match env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            other => panic!("Unsupported macOS architecture: {other}"),
+        };
+        let stager = root.join("../../../scripts/stage-node-runtime.py");
+        let status = Command::new("python3")
+            .arg(stager)
+            .arg("--stage")
+            .arg(&stage)
+            .args(["--platform", "darwin", "--arch", architecture])
+            .status()
+            .expect("Python 3 is required to stage the pinned macOS Node runtime");
+        assert!(status.success(), "Could not stage the macOS Node runtime.");
+    }
     let staged_archive = archive.with_extension("tmp");
     struct StagedArchive(PathBuf);
     impl Drop for StagedArchive {
@@ -128,6 +154,7 @@ fn bundle_pi() {
         }
     }
     let _staged_archive = StagedArchive(staged_archive.clone());
+    #[cfg(not(target_os = "macos"))]
     let status = Command::new("tar")
         .arg("-C")
         .arg(&stage)
@@ -146,6 +173,50 @@ fn bundle_pi() {
         .arg("claude-code-pi")
         .status()
         .expect("tar and gzip are required to package Pi");
+    #[cfg(not(target_os = "macos"))]
     assert!(status.success(), "Could not archive the Pi runtime.");
+    #[cfg(target_os = "macos")]
+    archive_macos_bundle(&stage, &staged_archive).expect("Could not archive the Pi runtime");
     fs::rename(staged_archive, archive).expect("publish Pi bundle");
+}
+
+#[cfg(target_os = "macos")]
+fn archive_macos_bundle(stage: &Path, output: &Path) -> std::io::Result<()> {
+    use flate2::{Compression, GzBuilder};
+    use std::io;
+    use tar::{Builder, HeaderMode};
+
+    fn append<W: io::Write>(archive: &mut Builder<W>, root: &Path, path: &Path) -> io::Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() && !path.canonicalize()?.starts_with(root) {
+            return Err(io::Error::other(
+                "Pi bundle link leaves its staging directory",
+            ));
+        }
+        let name = path.strip_prefix(root).map_err(io::Error::other)?;
+        archive.append_path_with_name(path, name)?;
+        if metadata.is_dir() {
+            let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                append(archive, root, &entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
+    let root = stage.canonicalize()?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    let encoder = GzBuilder::new().mtime(0).write(file, Compression::fast());
+    let mut archive = Builder::new(encoder);
+    archive.mode(HeaderMode::Deterministic);
+    archive.follow_symlinks(false);
+    for name in ["node_modules", "claude-code-pi"] {
+        append(&mut archive, &root, &root.join(name))?;
+    }
+    archive.into_inner()?.finish()?;
+    Ok(())
 }

@@ -28,6 +28,10 @@ tempfile = "3"
 
 tiller-providers = { path = "../providers" }
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+flate2 = "1"
+tar = "0.4"
+
 [dev-dependencies]
 tiller-server = { path = "../server", features = ["test-supervisor"] }
 libc = "0.2"
