@@ -30,10 +30,8 @@ pub(super) struct Listener {
 
 pub(super) fn endpoint(profile: &Path) -> io::Result<PathBuf> {
     let profile = std::path::absolute(profile)?;
-    let (volume, file) = windows_private_dir::directory_identity(&profile)?;
-    Ok(PathBuf::from(format!(
-        r"\\.\pipe\Tiller-desktop-v1-{volume:08x}-{file:016x}"
-    )))
+    let key = windows_private_dir::directory_endpoint_key(&profile)?;
+    Ok(PathBuf::from(format!(r"\\.\pipe\Tiller-desktop-v1-{key}")))
 }
 
 fn new_pipe(address: &Path, first: bool) -> io::Result<NamedPipeServer> {

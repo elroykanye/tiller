@@ -44,7 +44,8 @@ use windows_sys::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY,
             FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            FlushFileBuffers, GetFileInformationByHandle, READ_CONTROL, SYNCHRONIZE,
+            FlushFileBuffers, GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL,
+            SYNCHRONIZE,
         },
         System::IO::IO_STATUS_BLOCK,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -182,9 +183,12 @@ pub fn open_existing(path: &Path) -> io::Result<OwnedHandle> {
 }
 
 /// Return the filesystem identity of an existing, verified private directory.
-/// This can name a local endpoint without relying on aliases or path spelling.
 pub fn directory_identity(path: &Path) -> io::Result<(u32, u64)> {
     let directory = open_existing(path)?;
+    identity(&directory)
+}
+
+fn identity(directory: &OwnedHandle) -> io::Result<(u32, u64)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: directory is a live handle and info is writable.
     if unsafe { GetFileInformationByHandle(directory.as_raw_handle(), &mut info) } == 0 {
@@ -197,6 +201,46 @@ pub fn directory_identity(path: &Path) -> io::Result<(u32, u64)> {
         ));
     }
     Ok((info.dwVolumeSerialNumber, file_id))
+}
+
+/// Name an endpoint using both the resolved directory path and file identity.
+/// This distinguishes cloned volumes with matching serial numbers and file IDs.
+pub fn directory_endpoint_key(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let directory = open_existing(path)?;
+    let (volume, file) = identity(&directory)?;
+    // SAFETY: the handle is live; a null buffer requests the required length.
+    let needed =
+        unsafe { GetFinalPathNameByHandleW(directory.as_raw_handle(), ptr::null_mut(), 0, 0) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if needed > 32_768 {
+        return Err(io::Error::other("Private directory path is too long"));
+    }
+    let mut path = vec![0u16; needed as usize + 1];
+    // SAFETY: path is writable for its stated size and the handle is live.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            directory.as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            0,
+        )
+    };
+    if length == 0 || length as usize >= path.len() {
+        return Err(io::Error::other(
+            "Unable to resolve private directory identity",
+        ));
+    }
+    let mut digest = Sha256::new();
+    digest.update(b"tiller-desktop-endpoint-v1\0");
+    digest.update(volume.to_le_bytes());
+    digest.update(file.to_le_bytes());
+    for unit in &path[..length as usize] {
+        digest.update(unit.to_le_bytes());
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn open_directory(
@@ -545,6 +589,14 @@ mod tests {
         assert_ne!(
             directory_identity(&profile).unwrap(),
             directory_identity(&stage).unwrap()
+        );
+        assert_eq!(
+            directory_endpoint_key(&stage).unwrap(),
+            directory_endpoint_key(&stage.canonicalize().unwrap()).unwrap()
+        );
+        assert_ne!(
+            directory_endpoint_key(&profile).unwrap(),
+            directory_endpoint_key(&stage).unwrap()
         );
         let missing = profile.join("missing");
         assert!(open_existing(&missing).is_err());
