@@ -11,6 +11,30 @@ const exec = promisify(execFile);
 const sdk = fileURLToPath(new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js', import.meta.url));
 const adapter = fileURLToPath(new URL('../crates/providers/assets/pi-runtime.mjs', import.meta.url));
 
+test('automatic compaction defaults on and honors explicit settings', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'tiller-compaction-default-'));
+  try {
+    const cwd = join(tmp, 'project'); const agent = join(tmp, 'agent');
+    await mkdir(join(cwd, '.pi'), {recursive:true}); await mkdir(agent);
+    const inspect = async (personal, project, override) => {
+      await writeFile(join(agent, 'settings.json'), JSON.stringify(personal));
+      await writeFile(join(cwd, '.pi', 'settings.json'), JSON.stringify(project));
+      const {stdout} = await exec(process.execPath, ['--import', adapter, '--input-type=module', '-e', `
+        import { SettingsManager } from ${JSON.stringify(new URL('../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js', import.meta.url).href)};
+        const settings=SettingsManager.create(process.cwd(),process.argv[1]); settings.setProjectTrusted(true);
+        console.log(JSON.stringify(settings.getCompactionSettings().enabled));
+      `, agent], {cwd, env:{...process.env, WORKBENCH_PI_SDK:sdk, TILLER_PI_OVERRIDES:JSON.stringify(override)}});
+      return JSON.parse(stdout.trim());
+    };
+    assert.equal(await inspect({}, {}, {}), true);
+    assert.equal(await inspect({compaction:{enabled:false}}, {}, {}), false);
+    assert.equal(await inspect({}, {compaction:{enabled:false}}, {}), false);
+    assert.equal(await inspect({}, {}, {compaction:{enabled:false}}), false);
+    assert.equal(await inspect({compaction:{enabled:false}}, {}, {compaction:{enabled:true}}), true);
+    assert.equal(await inspect({}, {compaction:{enabled:false}}, {compaction:{enabled:true}}), false);
+  } finally { await rm(tmp,{recursive:true,force:true}); }
+});
+
 test('bundled cache warmer reports idle dispatch, persisted usage, and an economic skip', async () => {
   const {stderr} = await exec(process.execPath, ['--import', adapter, '--input-type=module', '-e', `
     import assert from 'node:assert/strict';

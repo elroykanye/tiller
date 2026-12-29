@@ -56,6 +56,7 @@ pub struct Limits {
     pub slots: u8,
     #[serde(default = "default_manager_check_seconds")]
     pub manager_check_seconds: u32,
+    #[serde(default)]
     pub daily_tokens: u64,
     /// Zero means no per-team ChatGPT subscription cap.
     #[serde(default, skip_serializing_if = "is_zero")]

@@ -20,6 +20,7 @@ type RuntimeOptions = {
   websocketConnectTimeoutMs?: number;
 };
 type RuntimeResponse = { supported: boolean; overrides: RuntimeOptions };
+type CompactionObservation = { last_run_turn?: { observed_at_ms: number; settings?: { compaction_enabled?: boolean | null } | null } | null };
 const ON_OFF = [{ value: 'default', label: 'Use Pi settings' }, { value: 'true', label: 'On' }, { value: 'false', label: 'Off' }];
 
 /** Edits Pi's saved overrides while preserving settings not displayed by this panel. */
@@ -27,6 +28,7 @@ export function PiRuntimeSettings({ onProjectOverrides, onDiagnostics }: { onPro
   const draft = usePiRuntimeDraft();
   const [supported, setSupported] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [observation, setObservation] = useState<CompactionObservation | null>(null);
   const [modelDraft, setModelDraft] = useSetupDraft('runtime-model-input');
   const model = modelDraft.value ?? '';
   const modelPending = model.length > 0;
@@ -38,6 +40,11 @@ export function PiRuntimeSettings({ onProjectOverrides, onDiagnostics }: { onPro
   const tracked = useTrackedSettingsSave('pi-runtime', () => { setRefreshing(true); setRound((value) => value + 1); });
   const busy = tracked.operation.pending || refreshing || checking || refreshFailed;
   const load = draft.load;
+  useEffect(() => {
+    let active = true;
+    void boundedSettingsRead<CompactionObservation>('settings/pi/diagnostics').then((value) => { if (active) setObservation(value); }).catch(() => { if (active) setObservation(null); });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     let active = true;
     setError(null);
@@ -69,6 +76,7 @@ export function PiRuntimeSettings({ onProjectOverrides, onDiagnostics }: { onPro
     {(onProjectOverrides || onDiagnostics) && <Actions>{onProjectOverrides && <Button variant="default" type="button" onClick={onProjectOverrides}>Open project overrides</Button>}{onDiagnostics && <Button variant="default" type="button" onClick={onDiagnostics}>View settings observed on the last run</Button>}</Actions>}
     <Sub>Compaction</Sub>
     <p className="c-meta">Compaction summarizes older context with a model request and can use additional tokens. New compaction usage is included in Tiller's team budget; older compactions may be missing.</p>
+    <p className="c-meta">Automatic compaction is on by default unless you or a project turn it off. {typeof observation?.last_run_turn?.settings?.compaction_enabled === 'boolean' ? `Last observed on ${new Date(observation.last_run_turn.observed_at_ms).toLocaleString()}: ${observation.last_run_turn.settings.compaction_enabled ? 'On' : 'Off'}. This reflects that run, not necessarily the current project.` : 'No observed run status is available yet.'}</p>
     <Field label="Automatic compaction"><Choice label="Automatic compaction" value={on(o.compaction?.enabled)} data={ON_OFF} disabled={busy} onChange={(v) => update(['compaction', 'enabled'], onValue(v))} /></Field>
     {num('Reserved tokens', o.compaction?.reserveTokens, (v) => update(['compaction', 'reserveTokens'], v), 1_000_000, 'tokens')}
     {num('Recent tokens to keep', o.compaction?.keepRecentTokens, (v) => update(['compaction', 'keepRecentTokens'], v), 1_000_000, 'tokens')}

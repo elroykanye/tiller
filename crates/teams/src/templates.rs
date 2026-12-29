@@ -45,6 +45,10 @@ mod tests {
             for lane in template["spec"]["lanes"].as_array().unwrap() {
                 assert!(lane.get("dailyTokens").is_none());
             }
+            let spec: crate::TeamSpec = serde_json::from_value(template["spec"].clone()).unwrap();
+            assert_eq!(spec.limits.daily_tokens, 0);
+            assert_eq!(spec.limits.daily_gpt_tokens, 0);
+            assert!(spec.lanes.iter().all(|lane| lane.daily_tokens == 0));
         }
     }
 

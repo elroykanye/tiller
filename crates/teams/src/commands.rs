@@ -892,7 +892,7 @@ pub(crate) fn apply(
                             .is_none_or(|limit| limit >= new_limit)
                     {
                         return Err(conflict(
-                            "The budget changed; review the current limit before continuing",
+                            "This budget decision is out of date. Review the team or lane limit in settings, or turn it off, then resume the team or lane.",
                         ));
                     }
                     Some((lane_id, new_limit))
