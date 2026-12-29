@@ -192,6 +192,8 @@ jobs:
         run: npm ci --prefix web
       - name: Test channel behavior and path protections
         run: cargo test --locked -p tiller-channel
+      - name: Test native session storage
+        run: cargo test --locked -p tiller-native-sessions
       - name: Check desktop compilation
         run: cargo check --locked -p tiller-desktop
   windows-channel-proof:

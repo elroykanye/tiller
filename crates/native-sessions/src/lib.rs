@@ -67,6 +67,37 @@ mod claim_decision_tests {
         fs::rename(&profile, root.path().join("moved")).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_session_rejects_public_and_redirected_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let public = root.path().join("public");
+        fs::create_dir(&public).unwrap();
+        let status = std::process::Command::new("icacls")
+            .arg(&public)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(Registry::at(&public).create(root.path()).is_err());
+        assert!(!public.join("native-v1").exists());
+        let link = root.path().join("junction");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&public)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            Registry::at(&link.join("profile"))
+                .create(root.path())
+                .is_err()
+        );
+        assert!(!public.join("profile").exists());
+        fs::remove_dir(&link).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn owner_does_not_follow_a_writer_lock_symlink() {
