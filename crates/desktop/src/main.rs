@@ -158,6 +158,10 @@ fn show_window() -> Result<(), Box<dyn std::error::Error>> {
 fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::process::ExitStatusExt;
     let profile = runtime_path()?;
+    #[cfg(windows)]
+    let _profile_guards =
+        tiller_native_sessions::windows_private_dir::ensure_tree(&std::path::absolute(&profile)?)?;
+    #[cfg(not(windows))]
     std::fs::create_dir_all(&profile)?;
     let profile = profile.canonicalize()?;
     let cwd = env::current_dir()?.canonicalize()?;

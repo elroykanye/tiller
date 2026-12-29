@@ -37,6 +37,11 @@ fn same_binary(stream: &UnixStream) -> io::Result<bool> {
 }
 
 pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    // Bundled Pi is installed before the runner opens; protect the profile
+    // before that first write, and retain the guard while the service lives.
+    #[cfg(windows)]
+    let _profile_guards =
+        tiller_native_sessions::windows_private_dir::ensure_tree(&std::path::absolute(profile)?)?;
     // Acquire the existing exclusive runner lock before replacing a stale socket.
     let runner = tiller_server::Runner::open_with_pi(
         profile,
@@ -68,6 +73,10 @@ pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub async fn attach(profile: &Path) -> io::Result<Router> {
+    #[cfg(windows)]
+    let _profile_guards =
+        tiller_native_sessions::windows_private_dir::ensure_tree(&std::path::absolute(profile)?)?;
+    #[cfg(not(windows))]
     fs::create_dir_all(profile)?;
     let socket = profile.join(SOCKET);
     let stream = match UnixStream::connect(&socket).await {
