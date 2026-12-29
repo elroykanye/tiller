@@ -12,14 +12,11 @@ use axum::{
     http::{Method, Request, Response, StatusCode, Uri, header},
 };
 pub use bundle::{PI_ARCHIVE, install as install_pi};
-use gtk::prelude::*;
 use include_dir::{Dir, include_dir};
 use origin::{is_app_origin_for, is_app_url_for};
 use std::{
     io::{self, Read, Write},
     path::Path,
-    process::{Command, Stdio},
-    time::Duration,
 };
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
@@ -133,6 +130,13 @@ enum AnnouncementResult {
     Unsupported,
 }
 
+#[derive(Clone, Copy)]
+enum DialogKind {
+    Folder,
+    Open,
+    Save,
+}
+
 fn announce_to_active_window(message: &str) -> Response<Vec<u8>> {
     let status = match native::announce(message) {
         AnnouncementResult::Delivered => StatusCode::NO_CONTENT,
@@ -166,19 +170,6 @@ fn announce_chat_archive(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     }
 }
 
-fn terminal_command(program: &str, argument: Option<&str>, cwd: &Path) -> Command {
-    let mut command = Command::new(program);
-    command
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(argument) = argument {
-        command.arg(argument).arg(cwd);
-    }
-    command
-}
-
 fn launch_terminal(reply: Response<Vec<u8>>) -> Response<Vec<u8>> {
     if !reply.status().is_success() {
         return reply;
@@ -186,31 +177,10 @@ fn launch_terminal(reply: Response<Vec<u8>>) -> Response<Vec<u8>> {
     let cwd = serde_json::from_slice::<serde_json::Value>(reply.body())
         .ok()
         .and_then(|data| data["cwd"].as_str().map(std::path::PathBuf::from));
-    if let Some(cwd) = cwd {
-        for (program, argument) in [
-            ("gnome-terminal", Some("--working-directory")),
-            ("konsole", Some("--workdir")),
-            ("xfce4-terminal", Some("--working-directory")),
-            ("x-terminal-emulator", None),
-            ("xterm", None),
-        ] {
-            let Ok(mut child) = terminal_command(program, argument, &cwd).spawn() else {
-                continue;
-            };
-            std::thread::sleep(Duration::from_millis(180));
-            match child.try_wait() {
-                Ok(Some(status)) if !status.success() => continue,
-                Ok(None) => {
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                }
-                _ => {}
-            }
-            return reply;
-        }
+    if cwd.as_deref().is_some_and(native::open_terminal) {
+        return reply;
     }
-    response(StatusCode::SERVICE_UNAVAILABLE,"application/json",br#"{"error":"Tiller could not launch a desktop terminal. Check that a terminal emulator is installed."}"#.to_vec())
+    response(StatusCode::SERVICE_UNAVAILABLE, "application/json", br#"{"error":"Tiller could not launch a desktop terminal. Check that a terminal emulator is installed."}"#.to_vec())
 }
 
 fn open_sign_in(body: &[u8]) -> Response<Vec<u8>> {
@@ -249,42 +219,19 @@ fn is_sign_in_url(link: &str) -> bool {
 }
 
 fn pick_folder(responder: RequestAsyncResponder) {
-    let parent = gtk::Window::list_toplevels()
-        .into_iter()
-        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
-        .find(|window| window.is_active());
-    let dialog = gtk::FileChooserDialog::with_buttons(
-        Some("Choose a project folder"),
-        parent.as_ref(),
-        gtk::FileChooserAction::SelectFolder,
-        &[
-            ("Cancel", gtk::ResponseType::Cancel),
-            ("Select folder", gtk::ResponseType::Accept),
-        ],
-    );
-    dialog.set_modal(true);
-    dialog.set_destroy_with_parent(true);
-    dialog.set_create_folders(false);
-    let responder = std::cell::RefCell::new(Some(responder));
-    dialog.connect_response(move |dialog, choice| {
-        let pending = responder.borrow_mut().take();
-        if let Some(responder) = pending {
-            let path = if choice == gtk::ResponseType::Accept {
-                dialog
-                    .filename()
-                    .and_then(|path| path.into_os_string().into_string().ok())
-            } else {
-                None
-            };
+    native::choose_path(
+        DialogKind::Folder,
+        "Choose a project folder",
+        None,
+        move |path| {
+            let path = path.and_then(|path| path.into_os_string().into_string().ok());
             responder.respond(response(
                 StatusCode::OK,
                 "application/json",
                 serde_json::json!({"path":path}).to_string().into_bytes(),
             ));
-            dialog.close();
-        }
-    });
-    dialog.show();
+        },
+    );
 }
 
 fn export_run_request(body: &[u8]) -> Option<String> {
@@ -333,31 +280,8 @@ fn save_artifact(
         responder.respond(reply);
         return;
     }
-    let parent = gtk::Window::list_toplevels()
-        .into_iter()
-        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
-        .find(|window| window.is_active());
-    let dialog = gtk::FileChooserDialog::with_buttons(
-        Some(title),
-        parent.as_ref(),
-        gtk::FileChooserAction::Save,
-        &[
-            ("Cancel", gtk::ResponseType::Cancel),
-            ("Save", gtk::ResponseType::Accept),
-        ],
-    );
-    dialog.set_modal(true);
-    dialog.set_destroy_with_parent(true);
-    dialog.set_current_name(filename);
-    let pending = std::cell::RefCell::new(Some((responder, reply.into_body())));
-    dialog.connect_response(move |dialog, choice| {
-        let Some((responder, content)) = pending.borrow_mut().take() else {
-            return;
-        };
-        let path = (choice == gtk::ResponseType::Accept)
-            .then(|| dialog.filename())
-            .flatten();
-        dialog.close();
+    let content = reply.into_body();
+    native::choose_path(DialogKind::Save, title, Some(filename), move |path| {
         let Some(path) = path else {
             responder.respond(response(
                 StatusCode::OK,
@@ -367,7 +291,7 @@ fn save_artifact(
             return;
         };
         let writer = handle.spawn_blocking(move || write_evidence(&path, &content));
-        gtk::glib::MainContext::default().spawn_local(async move {
+        native::spawn_local(async move {
             let reply = match writer.await {
                 Ok(Ok(())) => response(
                     StatusCode::OK,
@@ -389,46 +313,28 @@ fn save_artifact(
             responder.respond(reply);
         });
     });
-    dialog.show();
 }
 
 fn choose_backup(responder: RequestAsyncResponder, handle: tokio::runtime::Handle, routes: Router) {
-    let parent = gtk::Window::list_toplevels()
-        .into_iter()
-        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
-        .find(|window| window.is_active());
-    let dialog = gtk::FileChooserDialog::with_buttons(
-        Some("Open workspace backup"),
-        parent.as_ref(),
-        gtk::FileChooserAction::Open,
-        &[
-            ("Cancel", gtk::ResponseType::Cancel),
-            ("Open", gtk::ResponseType::Accept),
-        ],
-    );
-    dialog.set_modal(true);
-    dialog.set_destroy_with_parent(true);
-    let pending = std::cell::RefCell::new(Some(responder));
-    dialog.connect_response(move |dialog, choice| {
-        let Some(responder) = pending.borrow_mut().take() else {
-            return;
-        };
-        let path = (choice == gtk::ResponseType::Accept)
-            .then(|| dialog.filename())
-            .flatten();
-        dialog.close();
-        let Some(path) = path else {
-            responder.respond(response(
-                StatusCode::OK,
-                "application/json",
-                br#"{"cancelled":true}"#.to_vec(),
-            ));
-            return;
-        };
-        let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-        let routes = routes.clone();
-        let read = handle.spawn_blocking(move || read_backup(&path));
-        let worker = handle.spawn(async move {
+    native::choose_path(
+        DialogKind::Open,
+        "Open workspace backup",
+        None,
+        move |path| {
+            let Some(path) = path else {
+                responder.respond(response(
+                    StatusCode::OK,
+                    "application/json",
+                    br#"{"cancelled":true}"#.to_vec(),
+                ));
+                return;
+            };
+            let file_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            let routes = routes.clone();
+            let read = handle.spawn_blocking(move || read_backup(&path));
+            let worker = handle.spawn(async move {
             let bytes = match read.await {
                 Ok(Ok(bytes)) => bytes,
                 outcome => {
@@ -441,14 +347,14 @@ fn choose_backup(responder: RequestAsyncResponder, handle: tokio::runtime::Handl
                 .expect("valid workspace backup request");
             name_backup_preview(dispatch(request, routes).await, file_name.as_deref())
         });
-        gtk::glib::MainContext::default().spawn_local(async move {
-            let reply = worker.await.unwrap_or_else(|_| {
-                response(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Vec::new())
+            native::spawn_local(async move {
+                let reply = worker.await.unwrap_or_else(|_| {
+                    response(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Vec::new())
+                });
+                responder.respond(reply);
             });
-            responder.respond(reply);
-        });
-    });
-    dialog.show();
+        },
+    );
 }
 
 fn name_backup_preview(reply: Response<Vec<u8>>, file_name: Option<&str>) -> Response<Vec<u8>> {
@@ -658,8 +564,8 @@ pub fn webview<'a>(
                 }
             });
             let export_handle = handle.clone();
-            // WebKit must release its request objects on the GTK thread, including at shutdown.
-            gtk::glib::MainContext::default().spawn_local(async move {
+            // Release webview request objects on the native UI thread, including at shutdown.
+            native::spawn_local(async move {
                 let reply = reply.await.unwrap_or_else(|_| {
                     response(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Vec::new())
                 });
@@ -782,7 +688,8 @@ mod tests {
     #[test]
     fn terminal_launch_passes_the_working_directory_as_one_argument() {
         let directory = Path::new("/tmp/project with spaces");
-        let command = terminal_command("gnome-terminal", Some("--working-directory"), directory);
+        let command =
+            native::terminal_command("gnome-terminal", Some("--working-directory"), directory);
         assert_eq!(command.get_current_dir(), Some(directory));
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
