@@ -74,6 +74,13 @@ pub struct Registry(
     std::sync::Arc<std::sync::Mutex<Option<Vec<std::os::windows::io::OwnedHandle>>>>,
 );
 
+/// Owns both reservations for one managed transcript. The writer lock is
+/// released before the admission lock when the guard is dropped.
+pub struct ManagedWriterGuard {
+    _writer: File,
+    _admission: File,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Session {
     pub version: u8,
@@ -87,6 +94,42 @@ pub struct Session {
 mod claim_decision_tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn fresh_writer_excludes_another_writer_and_preserves_unresolved_work() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(&root.path().join("profile"));
+        let session = registry.create(root.path()).unwrap();
+        let other = registry.create(root.path()).unwrap();
+        let guard = registry.lock_fresh_writer(&session.id).unwrap();
+        assert_eq!(
+            registry
+                .lock_fresh_writer(&session.id)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let other_guard = registry.lock_fresh_writer(&other.id).unwrap();
+        drop(guard);
+        let guard = registry.lock_fresh_writer(&session.id).unwrap();
+        drop(guard);
+        drop(other_guard);
+        let unresolved = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("admission-unresolved.json");
+        fs::write(&unresolved, b"pending").unwrap();
+        assert_eq!(
+            registry
+                .lock_fresh_writer(&session.id)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read(unresolved).unwrap(), b"pending");
+    }
 
     #[cfg(windows)]
     #[test]
@@ -982,6 +1025,35 @@ impl Registry {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Acquire a fresh managed writer only when no earlier operation needs
+    /// reconciliation. Supervised inherited reservations use their own path.
+    pub fn lock_fresh_writer(&self, id: &str) -> io::Result<ManagedWriterGuard> {
+        let admission = self.lock_admission(id)?;
+        let mut options = File::options();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let writer =
+            secure_file::open_no_follow(&mut options, &self.directory(id)?.join("writer.lock"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if writer.metadata()?.nlink() != 1 {
+                return Err(io::Error::other("Invalid transcript writer lock"));
+            }
+        }
+        writer.try_lock().map_err(|problem| match problem {
+            std::fs::TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "Transcript has an active writer")
+            }
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        Ok(ManagedWriterGuard {
+            _writer: writer,
+            _admission: admission,
+        })
     }
 
     pub fn owner(&self, id: &str) -> io::Result<Option<Value>> {
