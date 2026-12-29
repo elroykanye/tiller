@@ -9,6 +9,49 @@ permissions:
   contents: read
 
 jobs:
+  windows-ui-proof:
+    if: "contains(github.event.head_commit.message, '[windows-ui-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the native window and its UI task lifecycle
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-ui-proof'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item crates/desktop/src/portable_native.rs, crates/desktop/src/portable_window.rs (Join-Path $root 'src')
+          @'
+          [package]
+          name = "tiller-windows-ui-proof"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          axum = "0.8"
+          tao = "=0.38.0"
+          rfd = "=0.18.0"
+          tokio = { version = "1", features = ["rt-multi-thread"] }
+          wry = "=0.58.2"
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          @'
+          extern crate self as tiller_desktop;
+          #[derive(Clone, Copy)] enum DialogKind { Folder, Open, Save }
+          enum AnnouncementResult { Delivered, NoActiveWindow, Unsupported }
+          mod portable_native;
+          pub use portable_native::{clear_ui_tasks, initialize_ui_tasks, poll_ui_tasks};
+          mod portable_window;
+          fn runtime_path() -> Result<std::path::PathBuf, &'static str> { Ok(std::env::temp_dir()) }
+          pub mod service {
+              pub async fn attach(_: &std::path::Path) -> std::io::Result<axum::Router> { Ok(axum::Router::new()) }
+          }
+          pub fn webview<'a>(context: &'a mut wry::WebContext, _: &tokio::runtime::Runtime, _: axum::Router) -> wry::WebViewBuilder<'a> {
+              wry::WebViewBuilder::new_with_web_context(context)
+          }
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'src/lib.rs')
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $env:GITHUB_WORKSPACE 'target')
   desktop-dependencies:
     if: "contains(github.event.head_commit.message, '[desktop-deps]')"
     runs-on: ubuntu-24.04

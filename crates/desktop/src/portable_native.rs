@@ -189,3 +189,43 @@ pub(super) fn open_terminal(cwd: &Path) -> bool {
 pub(super) fn announce(_message: &str) -> AnnouncementResult {
     AnnouncementResult::Unsupported
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn ui_tasks_wake_poll_and_release_pending_work_on_close() {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_count = wakes.clone();
+        initialize_ui_tasks(move || {
+            wake_count.fetch_add(1, Ordering::SeqCst);
+        });
+        let completed = Arc::new(AtomicUsize::new(0));
+        let result = completed.clone();
+        spawn_local(async move {
+            result.fetch_add(1, Ordering::SeqCst);
+        });
+        assert!(wakes.load(Ordering::SeqCst) > 0);
+        assert!(!poll_ui_tasks());
+        assert_eq!(completed.load(Ordering::SeqCst), 1);
+
+        struct OnDrop(Arc<AtomicUsize>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let guard = OnDrop(dropped.clone());
+        spawn_local(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        assert!(!poll_ui_tasks());
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        assert!(clear_ui_tasks());
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+}
