@@ -33,6 +33,14 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    #[cfg(target_os = "macos")]
+    if argument.as_deref() == Some(OsStr::new("--internal-native-writer-lock")) {
+        if env::args_os().nth(2).is_some() {
+            return Err("Invalid native writer lock request".into());
+        }
+        tiller_native_sessions::writer_lock_macos::lock_inherited()?;
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     if argument.as_deref() == Some(OsStr::new("--internal-background-supervisor")) {
         let args = env::args_os().skip(2).collect::<Vec<_>>();

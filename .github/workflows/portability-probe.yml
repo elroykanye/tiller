@@ -9,6 +9,27 @@ permissions:
   contents: read
 
 jobs:
+  macos-writer-proof:
+    if: "contains(github.event.head_commit.message, '[macos-writer-proof]')"
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exercise managed Pi writer exclusion and recovery
+        run: |
+          root="$RUNNER_TEMP/tiller-macos-writer"
+          mkdir -p "$root/src"
+          cp tests/macos_writer_helper.rs "$root/src/main.rs"
+          printf '[package]\nname = "tiller-macos-writer-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\ntiller-native-sessions = { path = "%s/crates/native-sessions" }\n' "$GITHUB_WORKSPACE" > "$root/Cargo.toml"
+          cargo build --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
+          npm ci --ignore-scripts --no-audit --no-fund --prefix crates/desktop/pi
+          TILLER_NATIVE_IDENTITY_HELPER="$root/target/debug/tiller-macos-writer-proof" node --test tests/pi-native-writer.test.mjs
   windows-settings-proof:
     if: "contains(github.event.head_commit.message, '[windows-settings-proof]')"
     runs-on: windows-latest

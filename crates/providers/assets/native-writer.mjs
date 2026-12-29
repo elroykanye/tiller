@@ -24,6 +24,15 @@ function processStart(pid) {
   return identity;
 }
 
+function lockDescriptor(fd) {
+  if (process.platform === 'linux')
+    return spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',fd]}).status === 0;
+  if (process.platform === 'darwin' && process.env.TILLER_NATIVE_IDENTITY_HELPER)
+    return spawnSync(process.env.TILLER_NATIVE_IDENTITY_HELPER, ['--internal-native-writer-lock'],
+      {stdio:['ignore','ignore','ignore',fd], timeout:3000}).status === 0;
+  throw Error('Tiller could not lock this native session on this platform.');
+}
+
 function durableFile(path, bytes, replace) {
   const stage = path + '.tmp-' + randomUUID();
   const fd = openSync(stage, 'wx', 0o600);
@@ -103,8 +112,8 @@ export function installNativeWriter(Manager, dir, surface) {
   } else {
     admission = openSync(admissionPath, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   }
-  const admitted = spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',admission]});
-  if (admitted.status !== 0) { closeSync(admission); throw Error('This session is still completing earlier work.'); }
+  const admitted = lockDescriptor(admission);
+  if (!admitted) { closeSync(admission); throw Error('This session is still completing earlier work.'); }
   if (inherited === undefined) {
     let unresolved = false;
     try { lstatSync(unresolvedPath); unresolved = true; }
@@ -120,8 +129,8 @@ export function installNativeWriter(Manager, dir, surface) {
   }
   const fd = openSync(join(dir, 'writer.lock'), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   // flock on an inherited descriptor locks the same open file description. Node retains it until exit.
-  const lease = spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',fd]});
-  if (lease.status !== 0) { closeSync(fd); throw Error('This Pi session has another writer. Open it read-only or request takeover.'); }
+  const lease = lockDescriptor(fd);
+  if (!lease) { closeSync(fd); throw Error('This Pi session has another writer. Open it read-only or request takeover.'); }
   const ownerPath=join(dir,'owner.json');
   if(existsSync(ownerPath)){
     const previous=JSON.parse(readFileSync(ownerPath,'utf8'));

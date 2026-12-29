@@ -2,6 +2,8 @@
 mod file_revision;
 pub mod mail_filename;
 pub mod process_identity;
+#[cfg(target_os = "macos")]
+pub mod writer_lock_macos;
 mod secure_file;
 #[cfg(windows)]
 pub mod windows_job;
