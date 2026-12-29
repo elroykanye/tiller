@@ -7,7 +7,7 @@ const LOCKFILE_LIMIT: u64 = 8 * 1024 * 1024;
 const DOWNLOAD_LIMIT: usize = 512 * 1024 * 1024;
 const INSTALL: &str = "npm ci --offline --no-audit --ignore-scripts";
 
-pub(super) fn describe(project: &rustix::fd::OwnedFd) -> Result<Value, String> {
+pub(super) fn describe(project: &super::project::ProjectDirectory) -> Result<Value, String> {
     let lock = super::project::read_file_on_mount(
         project,
         "package-lock.json",
@@ -31,13 +31,13 @@ pub(super) fn describe(project: &rustix::fd::OwnedFd) -> Result<Value, String> {
 }
 
 pub(super) async fn prepare(
-    project: rustix::fd::OwnedFd,
+    project: super::project::ProjectDirectory,
     session: &Path,
     folder: Option<&str>,
     expected_hash: Option<&str>,
 ) -> Result<Value, String> {
     let lock = super::project::read_file_on_mount(
-        project,
+        &project,
         "package-lock.json",
         LOCKFILE_LIMIT,
         "The npm lockfile exceeds 8 MiB.",

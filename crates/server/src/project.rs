@@ -1,8 +1,9 @@
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeMap,
     env, fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -950,7 +951,13 @@ pub struct EditorFile {
     pub line_ending: &'static str,
 }
 
-pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<rustix::fd::OwnedFd> {
+#[cfg(not(windows))]
+pub(super) type ProjectDirectory = rustix::fd::OwnedFd;
+#[cfg(windows)]
+pub(super) type ProjectDirectory = cap_std::fs::Dir;
+
+#[cfg(not(windows))]
+pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<ProjectDirectory> {
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
     openat2(
         CWD,
@@ -959,6 +966,11 @@ pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<rustix::fd::Ow
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
     )
+}
+
+#[cfg(windows)]
+pub(super) fn open_project_root(dir: &Path) -> io::Result<ProjectDirectory> {
+    super::guarded_dir::open_absolute(dir)
 }
 
 #[cfg(not(windows))]
@@ -1233,8 +1245,9 @@ pub(super) fn read_file(
     )
 }
 
+#[cfg(not(windows))]
 pub(super) fn read_file_on_mount(
-    root: impl rustix::fd::AsFd,
+    root: &ProjectDirectory,
     requested: &str,
     limit: u64,
     description: &str,
@@ -1246,6 +1259,21 @@ pub(super) fn read_file_on_mount(
         description,
         rustix::fs::ResolveFlags::NO_XDEV,
     )?;
+    read_limited(file, limit, description)
+}
+
+#[cfg(windows)]
+pub(super) fn read_file_on_mount(
+    root: &ProjectDirectory,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<Vec<u8>, String> {
+    if !safe_name(Path::new(requested)) {
+        return Err("This file is outside the project browser.".into());
+    }
+    let file = super::guarded_dir::open_regular(root, Path::new(requested), limit, true)
+        .map_err(|_| description.to_owned())?;
     read_limited(file, limit, description)
 }
 
@@ -1293,6 +1321,7 @@ fn open_readable_file(
         .map_err(|_| description.to_owned())
 }
 
+#[cfg(not(windows))]
 fn open_readable_at(
     root: impl rustix::fd::AsFd,
     requested: &str,
