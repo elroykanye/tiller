@@ -18,11 +18,12 @@ pub use pi_settings::{PiModelProfile, PiModelProfiles, PiSettings, Thinking};
 use pi_worker::{PiWorker, WORKFLOW_FILE, WorkerKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
     io::{BufRead, Read},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -41,6 +42,8 @@ compile_error!("The test supervisor feature requires debug assertions");
 pub struct Engine {
     sessions: PathBuf,
     assets: PathBuf,
+    #[cfg(windows)]
+    _assets_guard: Vec<std::os::windows::io::OwnedHandle>,
     pub claude: PathBuf,
     pub claude_bridge: PathBuf,
     pi: Option<PiRuntime>,
@@ -687,11 +690,15 @@ impl Engine {
 
     /// Prepare bundled helpers in a caller-owned private state directory.
     pub fn new(state: PathBuf, claude: PathBuf, claude_bridge: PathBuf) -> std::io::Result<Self> {
-        use std::{fs, os::unix::fs::PermissionsExt};
         let state = state.canonicalize()?;
         let assets = state.join("provider-assets");
-        fs::create_dir_all(&assets)?;
-        fs::set_permissions(&assets, fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(&assets)?;
+            fs::set_permissions(&assets, fs::Permissions::from_mode(0o700))?;
+        }
+        #[cfg(windows)]
+        let assets_guard = tiller_native_sessions::windows_private_dir::ensure_tree(&assets)?;
         fs::create_dir_all(assets.join("workflows"))?;
         for (name, source) in [
             (
@@ -780,6 +787,7 @@ impl Engine {
             if fs::read_to_string(&output).as_deref().ok() != Some(source) {
                 let mut temporary = tempfile::NamedTempFile::new_in(&assets)?;
                 std::io::Write::write_all(&mut temporary, source.as_bytes())?;
+                #[cfg(unix)]
                 if name == "claude-child.sh" {
                     temporary
                         .as_file()
@@ -789,12 +797,15 @@ impl Engine {
                 temporary.persist(&output)?;
             }
         }
+        #[cfg(unix)]
         fs::set_permissions(
             assets.join("claude-child.sh"),
             fs::Permissions::from_mode(0o700),
         )?;
         Ok(Self {
             sessions: state.join("pi-sessions"),
+            #[cfg(windows)]
+            _assets_guard: assets_guard,
             settings: pi_settings::load(&assets)?,
             runtime_options: std::sync::Mutex::new(pi_runtime_controls::load(&assets)?),
             pi_inventories: std::sync::Arc::new(std::sync::Mutex::new(
@@ -891,16 +902,40 @@ impl Engine {
     }
 
     pub fn claude_installation_problem(&self) -> Option<&'static str> {
+        #[cfg(unix)]
         let executable = |path: &Path| {
             path.metadata()
                 .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
         };
+        #[cfg(unix)]
         let available = if self.claude.as_os_str().as_encoded_bytes().contains(&b'/') {
             executable(&self.claude)
         } else {
             env::var_os("PATH").is_some_and(|path| {
                 env::split_paths(&path).any(|folder| executable(&folder.join(&self.claude)))
             })
+        };
+        #[cfg(windows)]
+        let available = {
+            let executable = |path: &Path| {
+                (path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            ["exe", "com", "cmd", "bat"]
+                                .iter()
+                                .any(|kind| extension.eq_ignore_ascii_case(kind))
+                        }))
+                    || path.extension().is_none() && path.with_extension("exe").is_file()
+            };
+            if self.claude.components().count() > 1 || self.claude.is_absolute() {
+                executable(&self.claude)
+            } else {
+                env::var_os("PATH").is_some_and(|path| {
+                    env::split_paths(&path).any(|folder| executable(&folder.join(&self.claude)))
+                })
+            }
         };
         (!available).then_some(
             "Claude Code is unavailable. Install Claude Code or enable its VS Code extension, then restart Tiller.",
@@ -3515,11 +3550,7 @@ fn private_transcript_entries(sessions: &Path, dir: &Path, session: &str) -> Opt
     if matches.next().is_some() {
         return None;
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
+    let file = tiller_native_sessions::open_evidence_no_follow(&path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > LIMIT {
         return None;

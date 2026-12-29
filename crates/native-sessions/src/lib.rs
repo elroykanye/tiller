@@ -16,6 +16,11 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Open a regular session evidence file without following its final path component.
+pub fn open_evidence_no_follow(path: &Path) -> io::Result<File> {
+    secure_file::open_no_follow(File::options().read(true), path)
+}
+
 #[derive(Clone)]
 pub struct Registry(
     PathBuf,
