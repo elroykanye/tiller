@@ -37,6 +37,36 @@ mod claim_decision_tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_session_mail_survives_reopen_without_duplicate_delivery() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let registry = Registry::at(&profile);
+        let session = registry.create(root.path()).unwrap();
+        let key = "peer:fixture-123";
+        registry
+            .enqueue(&session.id, key, "service", None, "first")
+            .unwrap();
+        registry
+            .enqueue(&session.id, key, "service", None, "second")
+            .unwrap();
+        let mail = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("mail")
+            .join(mail_filename::envelope(key));
+        let saved: Value = serde_json::from_slice(&fs::read(mail).unwrap()).unwrap();
+        assert_eq!(saved["key"], key);
+        assert_eq!(saved["text"], "first");
+        assert!(fs::rename(&profile, root.path().join("moved")).is_err());
+        drop(registry);
+        let reopened = Registry::at(&profile);
+        assert_eq!(reopened.get(&session.id).unwrap().id, session.id);
+        drop(reopened);
+        fs::rename(&profile, root.path().join("moved")).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn owner_does_not_follow_a_writer_lock_symlink() {
@@ -57,7 +87,8 @@ mod claim_decision_tests {
     #[test]
     fn matching_cleanup_decision_survives_reopen_and_rejects_stale_evidence() {
         let root = tempfile::tempdir().unwrap();
-        let registry = Registry::at(root.path());
+        let profile = root.path().join("tiller-profile");
+        let registry = Registry::at(&profile);
         let session = uuid::Uuid::new_v4().to_string();
         let claim = uuid::Uuid::new_v4().to_string();
         let nonce = uuid::Uuid::new_v4().to_string();
@@ -91,7 +122,7 @@ mod claim_decision_tests {
         registry
             .record_claim_no_redelivery(&session, &key, &nonce, &nonce)
             .unwrap();
-        let reopened = Registry::at(root.path());
+        let reopened = Registry::at(&profile);
         assert!(reopened.no_redelivery(&session, &key).unwrap());
         reopened
             .record_claim_no_redelivery(&session, &key, &nonce, &nonce)

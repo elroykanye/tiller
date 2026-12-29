@@ -7,7 +7,7 @@ fn worktree_inboxes_only_include_direct_relationships() {
     let project = tempdir().unwrap();
     let other = tempdir().unwrap();
     let third = tempdir().unwrap();
-    let registry = Registry::at(profile.path());
+    let registry = Registry::at(&profile.path().join("tiller-profile"));
     let manager = registry.create(project.path()).unwrap();
     let child = registry.create(other.path()).unwrap();
     let sibling = registry.create(third.path()).unwrap();

@@ -457,11 +457,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let private = root.path().join("private");
         let guard = ensure(&private).unwrap();
+        let test_name = format!(
+            "{}::child_process_inherits_private_file_permissions",
+            module_path!().split_once("::").unwrap().1
+        );
         let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "tests::child_process_inherits_private_file_permissions",
-            ])
+            .arg("--exact")
+            .arg(test_name)
             .env("TILLER_PRIVATE_DIR_CHILD", &private)
             .status()
             .unwrap();
