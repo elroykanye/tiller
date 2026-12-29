@@ -9,6 +9,36 @@ permissions:
   contents: read
 
 jobs:
+  windows-lock-handoff-proof:
+    if: "contains(github.event.head_commit.message, '[windows-lock-handoff-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check inherited Windows file-lock lifetime
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-lock-handoff'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item tests/windows_lock_handoff.rs (Join-Path $root 'src/main.rs')
+          @"
+          [package]
+          name = "tiller-windows-lock-handoff"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          tokio = { version = "1", features = ["process", "rt", "macros", "time", "io-util"] }
+          tempfile = "3"
+          "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          $env:TILLER_HANDOFF_NODE = (Get-Command node).Source
+          cargo run --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   windows-pipe-handoff-proof:
     if: "contains(github.event.head_commit.message, '[windows-pipe-handoff-proof]')"
     runs-on: windows-latest
