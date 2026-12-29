@@ -1,0 +1,150 @@
+#![cfg(windows)]
+
+use std::{
+    ffi::c_void,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    sync::Arc,
+    time::Duration,
+};
+use tiller_background_tasks::{
+    LaunchRequest, OutputStream, TaskManager, TaskPhase, windows_command::WindowsTaskCommand,
+};
+use tokio::{sync::mpsc, time::timeout};
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+}
+
+fn request(chat: &str, directory: &std::path::Path, script: &str) -> LaunchRequest {
+    LaunchRequest {
+        chat_id: chat.into(),
+        project_dir: directory.into(),
+        script: script.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_windows_tasks_stream_exit_and_stop_a_detached_child() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let manager = TaskManager::open(
+        output.path().join("private"),
+        Arc::new(|_: &LaunchRequest| Ok(())),
+        tx,
+    )
+    .unwrap();
+
+    let mut streamed = manager
+        .launch(request(
+            "chat-stream",
+            project.path(),
+            "echo hello & echo trouble 1>&2",
+        ))
+        .await
+        .unwrap();
+    let stream_id = streamed.task_id;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    while stdout.is_empty() || stderr.is_empty() {
+        let chunk = timeout(Duration::from_secs(10), streamed.output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match chunk.stream {
+            OutputStream::Stdout => stdout.extend(chunk.bytes),
+            OutputStream::Stderr => stderr.extend(chunk.bytes),
+        }
+    }
+    assert!(String::from_utf8_lossy(&stdout).contains("hello"));
+    assert!(String::from_utf8_lossy(&stderr).contains("trouble"));
+    let event = timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (event.chat_id.as_str(), event.task_id),
+        ("chat-stream", stream_id)
+    );
+    assert!(event.status.success);
+    assert!(event.output_file.is_file());
+
+    let silent = manager
+        .launch(request("chat-silent", project.path(), "exit /b 0"))
+        .await
+        .unwrap();
+    let event = timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (event.chat_id.as_str(), event.task_id),
+        ("chat-silent", silent.task_id)
+    );
+    assert!(event.status.success);
+    assert_eq!(
+        manager.list("chat-silent").await[0].phase,
+        TaskPhase::ExitedSilent
+    );
+    let failed = manager
+        .launch(request("chat-failed", project.path(), "exit /b 23"))
+        .await
+        .unwrap();
+    let event = timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (event.chat_id.as_str(), event.task_id),
+        ("chat-failed", failed.task_id)
+    );
+    assert_eq!(event.status.code, Some(23));
+
+    let node = std::env::var_os("NODE_EXE").expect("hosted Node executable");
+    let script = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});console.log(c.pid);setInterval(()=>{},1000)";
+    let mut command = WindowsTaskCommand::new(node);
+    command.args(["-e", script]);
+    let mut task = manager
+        .launch_with(
+            request("chat-stop", project.path(), "node child fixture"),
+            |_| command,
+        )
+        .await
+        .unwrap();
+    let line = timeout(Duration::from_secs(15), task.output.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let pid = std::str::from_utf8(&line.bytes)
+        .unwrap()
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    // SAFETY: the PID belongs to the test-created descendant and access is query/synchronize only.
+    let raw = unsafe { OpenProcess(0x0010_0000 | 0x1000, 0, pid) };
+    assert!(!raw.is_null());
+    let descendant = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: descendant is a live owned process handle.
+    assert_eq!(
+        unsafe { WaitForSingleObject(descendant.as_raw_handle(), 0) },
+        258
+    );
+    assert!(manager.stop("another-chat", task.task_id).await.is_err());
+    manager.stop("chat-stop", task.task_id).await.unwrap();
+    // SAFETY: descendant remains open; wait for the actual process exit.
+    assert_eq!(
+        unsafe { WaitForSingleObject(descendant.as_raw_handle(), 10_000) },
+        0
+    );
+    let event = timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (event.chat_id.as_str(), event.task_id),
+        ("chat-stop", task.task_id)
+    );
+    assert!(event.status.stopped && !event.status.success);
+}

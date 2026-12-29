@@ -11,5 +11,8 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
+[target.'cfg(windows)'.dependencies]
+tiller-native-sessions = { path = "../native-sessions" }
+
 [dev-dependencies]
 tempfile = "3"

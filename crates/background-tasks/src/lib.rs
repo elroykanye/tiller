@@ -7,21 +7,28 @@
 #[path = "process_unix.rs"]
 mod platform;
 #[cfg(windows)]
+#[path = "process_windows.rs"]
+mod platform;
+#[cfg(windows)]
 pub mod windows_command;
+
+#[cfg(unix)]
+pub type LaunchCommand = tokio::process::Command;
+#[cfg(windows)]
+pub use windows_command::WindowsTaskCommand as LaunchCommand;
 
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fmt, io,
     path::{Path, PathBuf},
-    process::{ExitStatus, Stdio},
+    process::ExitStatus,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
     sync::{RwLock, broadcast, mpsc, oneshot},
 };
 use uuid::Uuid;
@@ -165,7 +172,7 @@ impl From<io::Error> for TaskError {
 }
 
 struct StopRequest {
-    complete: oneshot::Sender<()>,
+    complete: oneshot::Sender<bool>,
 }
 
 struct StoredTask {
@@ -182,6 +189,7 @@ struct Shared {
 pub struct TaskManager {
     output_filter: Option<fn(&str) -> bool>,
     output_root: PathBuf,
+    _output_guard: Arc<platform::OutputRootGuard>,
     permission: Arc<dyn CommandPermission>,
     completion: mpsc::UnboundedSender<CompletionEvent>,
     shared: Arc<Shared>,
@@ -193,10 +201,11 @@ impl TaskManager {
         permission: Arc<dyn CommandPermission>,
         completion: mpsc::UnboundedSender<CompletionEvent>,
     ) -> Result<Self, TaskError> {
-        platform::prepare_output_root(output_root.as_ref())?;
+        let output_guard = platform::prepare_output_root(output_root.as_ref())?;
         Ok(Self {
             output_filter: None,
             output_root: output_root.as_ref().canonicalize()?,
+            _output_guard: Arc::new(output_guard),
             permission,
             completion,
             shared: Arc::new(Shared {
@@ -212,14 +221,24 @@ impl TaskManager {
     }
 
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchedTask, TaskError> {
-        self.launch_with(request, platform::shell_command).await
+        self.launch_with_result(request, platform::shell_command)
+            .await
     }
 
     /// Construct the host sandbox after canonicalizing and authorizing the request.
     pub async fn launch_with(
         &self,
+        request: LaunchRequest,
+        command: impl FnOnce(&LaunchRequest) -> LaunchCommand,
+    ) -> Result<LaunchedTask, TaskError> {
+        self.launch_with_result(request, |request| Ok(command(request)))
+            .await
+    }
+
+    async fn launch_with_result(
+        &self,
         mut request: LaunchRequest,
-        command: impl FnOnce(&LaunchRequest) -> Command,
+        command: impl FnOnce(&LaunchRequest) -> io::Result<LaunchCommand>,
     ) -> Result<LaunchedTask, TaskError> {
         if request.chat_id.trim().is_empty() || request.script.trim().is_empty() {
             return Err(TaskError::Invalid(
@@ -241,18 +260,7 @@ impl TaskManager {
         let std_file = platform::create_output(&output_file)?;
         let file = File::from_std(std_file);
 
-        let mut command = command(&request);
-        command
-            .current_dir(&request.project_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        platform::configure_command(&mut command);
-        let mut child = command.spawn()?;
-        let process = platform::process_identity(&child).ok_or_else(|| {
-            TaskError::Invalid("The command exited before its process ID was read.".into())
-        })?;
+        let (mut child, process) = platform::spawn(command(&request)?, &request.project_dir)?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         let (output_tx, output_rx) = broadcast::channel(128);
@@ -358,10 +366,15 @@ impl TaskManager {
         let (complete, done) = oneshot::channel();
         stop.send(StopRequest { complete })
             .map_err(|_| TaskError::NotRunning)?;
-        tokio::time::timeout(Duration::from_secs(5), done)
+        let stopped = tokio::time::timeout(Duration::from_secs(5), done)
             .await
             .map_err(|_| TaskError::StopFailed)?
-            .map_err(|_| TaskError::StopFailed)
+            .map_err(|_| TaskError::StopFailed)?;
+        if stopped {
+            Ok(())
+        } else {
+            Err(TaskError::StopFailed)
+        }
     }
 }
 
@@ -473,7 +486,10 @@ impl Monitor {
         let mut exit: Option<ExitStatus> = None;
         let mut acknowledgements = Vec::new();
 
-        while exit.is_none() || closed < 2 {
+        loop {
+            if exit.is_some() && closed == 2 && platform::settled(&self.process).unwrap_or(false) {
+                break;
+            }
             tokio::select! {
                 // Keep the group leader unreaped while descendants hold the
                 // pipes. Its PID still identifies the group for cancellation.
@@ -510,13 +526,17 @@ impl Monitor {
                 }
                 request = self.stop_rx.recv() => {
                     if let Some(request) = request {
-                        acknowledgements.push(request.complete);
-                        if !stopped {
+                        if stopped {
+                            acknowledgements.push(request.complete);
+                        } else if platform::stop(&self.process).is_ok() {
                             stopped = true;
-                            platform::stop(&self.process);
+                            acknowledgements.push(request.complete);
+                        } else {
+                            let _ = request.complete.send(false);
                         }
                     }
                 }
+                _ = tokio::time::sleep(Duration::from_millis(25)), if exit.is_some() && closed == 2 => {}
             }
         }
         let _ = self.file.flush().await;
@@ -549,7 +569,7 @@ impl Monitor {
             output_file: self.output_file,
         });
         for acknowledgement in acknowledgements {
-            let _ = acknowledgement.send(());
+            let _ = acknowledgement.send(true);
         }
     }
 }
