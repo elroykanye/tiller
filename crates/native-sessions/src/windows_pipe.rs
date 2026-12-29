@@ -110,3 +110,13 @@ pub fn authenticate_server(stream: &ClientStream) -> io::Result<Option<OwnedHand
 pub fn authenticate_server_handle(handle: BorrowedHandle<'_>) -> io::Result<Option<OwnedHandle>> {
     authenticate(handle.as_raw_handle(), true)
 }
+
+/// Return the client process ID recorded by the Windows pipe subsystem.
+pub fn client_process_id(stream: &ServerStream) -> io::Result<u32> {
+    let mut pid = 0;
+    // SAFETY: stream owns a live pipe handle and pid is writable.
+    if unsafe { GetNamedPipeClientProcessId(stream.as_raw_handle(), &mut pid) } == 0 || pid == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
+}

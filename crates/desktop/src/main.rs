@@ -33,6 +33,28 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    #[cfg(windows)]
+    if argument.as_deref() == Some(OsStr::new("--internal-verify-native-server")) {
+        use std::{ffi::c_void, os::windows::io::BorrowedHandle};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetStdHandle(which: u32) -> *mut c_void;
+        }
+        if env::args_os().nth(2).is_some() {
+            return Err("Invalid native pipe verification request".into());
+        }
+        const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+        // SAFETY: GetStdHandle returns this process's borrowed standard input handle.
+        let raw = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        if raw.is_null() || raw as isize == -1 {
+            return Err("Native pipe handle is unavailable".into());
+        }
+        // SAFETY: the handle remains live while the verifier inspects its server.
+        let handle = unsafe { BorrowedHandle::borrow_raw(raw) };
+        let _server = tiller_native_sessions::windows_pipe::authenticate_server_handle(handle)?
+            .ok_or("Native pipe server is not Tiller")?;
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     if argument.as_deref() == Some(OsStr::new("--internal-native-writer-lock")) {
         if env::args_os().nth(2).is_some() {

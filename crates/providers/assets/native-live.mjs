@@ -1,7 +1,7 @@
 // Transient work events for a locally owned terminal or headless Pi session.
 // Never write thinking, tool arguments or output to the lease, ledger or sync.
-import {createConnection} from 'node:net';
-import {basename, join} from 'node:path';
+import {basename} from 'node:path';
+import {openNativePipe} from './native-pipe.mjs';
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const MAX_BUFFERED = 16 * 1024 * 1024;
@@ -36,23 +36,26 @@ export function installNativeLive(pi, lease) {
   if (!['terminal', 'headless'].includes(process.env.TILLER_NATIVE_SURFACE)) return;
   let socket;
   let connected = false;
+  let connecting = false;
+  let generation = 0;
   let active = false;
   let retry;
   let journal = [];
   let journalBytes = 0;
   let overflow = false;
   function connect() {
-    if (socket && !socket.destroyed) return;
-    const current = createConnection(join(lease.dir, '..', 'live.sock'));
-    socket = current;
-    current.on('error', () => {});
-    current.on('close', () => { if (socket === current) { socket = undefined; connected = false; } });
-    current.on('connect', () => {
-      if (socket !== current) return;
+    if (connecting || (socket && !socket.destroyed)) return;
+    connecting = true;
+    const request = ++generation;
+    openNativePipe(lease.dir,'live').then(current => {
+      if (!active || generation !== request) { current.destroy(); return; }
+      socket = current;
+      current.on('error', () => {});
+      current.on('close', () => { if (socket === current) { socket = undefined; connected = false; } });
       connected = true;
       current.write(JSON.stringify({v:1,session:basename(lease.dir),epoch:lease.epoch}) + '\n');
       for (const line of journal) current.write(line);
-    });
+    }).catch(()=>{}).finally(()=>{if(generation===request)connecting=false;});
   }
   function send(event) {
     let line;
@@ -106,6 +109,6 @@ export function installNativeLive(pi, lease) {
     const clipped = output(event.result);
     send({type:'tool_execution_end',toolCallId:event.toolCallId,isError:event.isError,result:clipped.result,tillerTruncated:clipped.truncated});
   });
-  pi.on('agent_settled', () => { if (active) send({type:'agent_settled'}); active = false; clearInterval(retry); journal = []; journalBytes = 0; if (socket && !socket.destroyed) socket.end(); socket = undefined; connected = false; });
-  pi.on('session_shutdown', () => { active = false; clearInterval(retry); journal = []; journalBytes = 0; if (socket && !socket.destroyed) socket.end(); socket = undefined; connected = false; });
+  pi.on('agent_settled', () => { if (active) send({type:'agent_settled'}); active = false; generation++; connecting = false; clearInterval(retry); journal = []; journalBytes = 0; if (socket && !socket.destroyed) socket.end(); socket = undefined; connected = false; });
+  pi.on('session_shutdown', () => { active = false; generation++; connecting = false; clearInterval(retry); journal = []; journalBytes = 0; if (socket && !socket.destroyed) socket.end(); socket = undefined; connected = false; });
 }

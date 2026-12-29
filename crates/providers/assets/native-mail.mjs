@@ -1,6 +1,6 @@
 import {watch,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync,openSync,closeSync,fsyncSync,lstatSync,fstatSync,constants} from 'node:fs';
 import {join} from 'node:path';
-import {createConnection} from 'node:net';
+import {openNativePipe} from './native-pipe.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 
 // Keep delivery keys in the records and encode only the Windows file name.
@@ -50,9 +50,11 @@ function serviceTimeout(operation) {
   return 8_000;
 }
 
-export function service(lease,session,entry,operation,args,request,signal) {
+export async function service(lease,session,entry,operation,args,request,signal) {
+  let socket;
+  try { socket=await openNativePipe(lease.dir,'service',signal); }
+  catch(error) { error.tillerTransport=true; throw error; }
   return new Promise((resolve,reject)=>{
-    const socket=createConnection(join(lease.dir,'..','service.sock'));
     socket.setEncoding('utf8');
     let buffer='';
     const cancel=()=>socket.destroy(Error('The operation was stopped.'));
@@ -60,7 +62,6 @@ export function service(lease,session,entry,operation,args,request,signal) {
     socket.on('close',()=>signal?.removeEventListener('abort',cancel));
     socket.setTimeout(serviceTimeout(operation),()=>socket.destroy(Error('Tiller service timed out.')));
     socket.on('error',error=>{error.tillerTransport=true;reject(error);});
-    socket.on('connect',()=>socket.write(JSON.stringify({v:1,session,epoch:lease.epoch,entry,operation,args,request})+'\n'));
     socket.on('data',chunk=>{
       buffer+=chunk;
       if(buffer.length>131072){socket.destroy(Error('Oversized Tiller response.'));return;}
@@ -72,6 +73,7 @@ export function service(lease,session,entry,operation,args,request,signal) {
     });
     socket.on('end',()=>{if(!buffer.endsWith('\n')){const error=Error('Tiller service closed the connection.');error.tillerTransport=true;reject(error);}});
     if(signal?.aborted)cancel();
+    else socket.write(JSON.stringify({v:1,session,epoch:lease.epoch,entry,operation,args,request})+'\n');
   });
 }
 

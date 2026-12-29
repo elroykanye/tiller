@@ -1,9 +1,11 @@
 //! Versioned extension service. Never expose the human desktop router on this socket.
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
+#[cfg(unix)]
+use tokio::net::UnixStream;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
     time::{Duration, timeout},
 };
 
@@ -124,6 +126,7 @@ fn team_dependency_approval_binds_call_input_epoch_and_lockfile() {
     assert!(approved_exact(dir.path(), &wrong, &context, "prepare_npm_dependencies").is_err());
 }
 
+#[cfg(unix)]
 pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
     let dir = app.runtime.join("native-v1");
     fs::DirBuilder::new()
@@ -148,12 +151,50 @@ pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
+    use tiller_native_sessions::{
+        windows_pipe,
+        windows_private_dir::{NativeEndpoint, native_endpoint},
+    };
+    let live = super::native_live::bind(app)?;
+    let service = windows_pipe::bind(&native_endpoint(&app.runtime, NativeEndpoint::Service)?)?;
+    super::native_live::listen(app, live);
+    let weak = Arc::downgrade(app);
+    tokio::spawn(async move {
+        while let Ok(stream) = windows_pipe::accept(&service).await {
+            let Some(app) = weak.upgrade() else { break };
+            tokio::spawn(async move {
+                let _ = serve_windows(stream, app).await;
+            });
+        }
+    });
+    Ok(())
+}
+
+#[cfg(unix)]
 async fn serve(stream: UnixStream, app: Arc<App>) -> io::Result<()> {
     let pid = stream
         .peer_cred()?
         .pid()
         .ok_or_else(|| io::Error::other("Missing local peer PID"))?;
-    serve_authenticated(stream, pid, app).await
+    serve_authenticated(stream, pid, None, app).await
+}
+
+#[cfg(windows)]
+async fn serve_windows(
+    stream: tiller_native_sessions::windows_pipe::ServerStream,
+    app: Arc<App>,
+) -> io::Result<()> {
+    let pid = tiller_native_sessions::windows_pipe::client_process_id(&stream)?;
+    let (guard, start) = tiller_native_sessions::windows_process_identity::guard_process(pid)?;
+    if tiller_native_sessions::windows_pipe::client_process_id(&stream)? != pid {
+        return Err(io::Error::other("Native pipe client changed"));
+    }
+    let pid = i32::try_from(pid).map_err(io::Error::other)?;
+    let result = serve_authenticated(stream, pid, Some(&start), app).await;
+    drop(guard);
+    result
 }
 
 // Only a transport that has obtained the peer PID from the kernel may call
@@ -161,6 +202,7 @@ async fn serve(stream: UnixStream, app: Arc<App>) -> io::Result<()> {
 async fn serve_authenticated(
     mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     pid: i32,
+    expected_start: Option<&str>,
     app: Arc<App>,
 ) -> io::Result<()> {
     let mut line = Vec::new();
@@ -170,6 +212,20 @@ async fn serve_authenticated(
         Err("Invalid native protocol frame".into())
     } else {
         match serde_json::from_slice::<Call>(&line) {
+            Ok(call)
+                if expected_start.is_some_and(|start| {
+                    app.engine
+                        .native_registry()
+                        .owner(&call.session)
+                        .ok()
+                        .flatten()
+                        .and_then(|owner| owner["process_start"].as_str().map(str::to_owned))
+                        .as_deref()
+                        != Some(start)
+                }) =>
+            {
+                Err("Writer process identity changed".into())
+            }
             Ok(call)
                 if matches!(
                     call.operation.as_str(),

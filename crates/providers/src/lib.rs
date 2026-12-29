@@ -729,6 +729,7 @@ impl Engine {
                 include_str!("../assets/native-owner.mjs"),
             ),
             ("native-mail.mjs", include_str!("../assets/native-mail.mjs")),
+            ("native-pipe.mjs", include_str!("../assets/native-pipe.mjs")),
             (
                 "pi-compaction-usage.mjs",
                 include_str!("../assets/pi-compaction-usage.mjs"),
@@ -1530,15 +1531,40 @@ impl Engine {
         Ok(Some(dir))
     }
 
-    fn bind_managed(&self, command: &mut Command, directory: &Path, surface: &str) {
+    fn bind_managed(
+        &self,
+        command: &mut Command,
+        directory: &Path,
+        surface: &str,
+    ) -> Result<(), String> {
         command
             .env("TILLER_NATIVE_SESSION_DIR", directory)
             .env("TILLER_NATIVE_SURFACE", surface)
             .arg("--no-extensions");
         #[cfg(any(target_os = "macos", windows))]
-        if let Ok(executable) = std::env::current_exe() {
-            command.env("TILLER_NATIVE_IDENTITY_HELPER", executable);
+        command.env(
+            "TILLER_NATIVE_IDENTITY_HELPER",
+            std::env::current_exe().map_err(|_| "Tiller's native helper is unavailable.")?,
+        );
+        #[cfg(windows)]
+        {
+            use tiller_native_sessions::windows_private_dir::{NativeEndpoint, native_endpoint};
+            let profile = self
+                .assets
+                .parent()
+                .ok_or("The native profile is unavailable.")?;
+            command.env(
+                "TILLER_NATIVE_SERVICE_PIPE",
+                native_endpoint(profile, NativeEndpoint::Service)
+                    .map_err(|_| "The native service endpoint is unavailable.")?,
+            );
+            command.env(
+                "TILLER_NATIVE_LIVE_PIPE",
+                native_endpoint(profile, NativeEndpoint::Live)
+                    .map_err(|_| "The native live endpoint is unavailable.")?,
+            );
         }
+        Ok(())
     }
 
     pub fn terminal_session(
@@ -1713,7 +1739,7 @@ impl Engine {
             attempt.map(|attempt| (attempt, directory.as_path())),
             key_frame,
         )?;
-        self.bind_managed(&mut command, &directory, "terminal");
+        self.bind_managed(&mut command, &directory, "terminal")?;
         let settings = self.settings();
         if let Some(flag) = self.project_resource_flag(cwd, settings.project_resources) {
             command.arg(flag);
@@ -2448,7 +2474,7 @@ impl Engine {
             .transpose()
             .map_err(|_| "Could not prepare the attempt supervisor channel.")?;
         if let Some(directory) = managed.as_ref() {
-            self.bind_managed(&mut command, directory, "desktop");
+            self.bind_managed(&mut command, directory, "desktop")?;
         }
         if !idle_warming {
             command.env("TILLER_CLI_TURN", "1");

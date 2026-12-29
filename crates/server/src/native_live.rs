@@ -1,14 +1,13 @@
 //! Authenticated, in-memory work streams from Pi writers owned outside the desktop.
 use super::*;
-use std::{
-    collections::HashMap,
-    os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt},
-    sync::Mutex as StdMutex,
-};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::{collections::HashMap, sync::Mutex as StdMutex};
 use tiller_providers::live_steps::TurnSteps;
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
-    net::{UnixListener, UnixStream},
     time::{Duration, timeout},
 };
 
@@ -125,6 +124,7 @@ struct Hello {
     epoch: String,
 }
 
+#[cfg(unix)]
 pub(super) fn bind_socket(socket: &FsPath) -> io::Result<UnixListener> {
     match fs::symlink_metadata(socket) {
         Ok(meta) if meta.file_type().is_socket() => {
@@ -156,6 +156,7 @@ pub(super) fn bind_socket(socket: &FsPath) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
+#[cfg(unix)]
 pub(super) fn bind(app: &Arc<App>) -> io::Result<UnixListener> {
     let dir = app.runtime.join("native-v1");
     fs::DirBuilder::new()
@@ -165,6 +166,7 @@ pub(super) fn bind(app: &Arc<App>) -> io::Result<UnixListener> {
     bind_socket(&dir.join("live.sock"))
 }
 
+#[cfg(unix)]
 pub(super) fn listen(app: &Arc<App>, listener: UnixListener) {
     let weak = Arc::downgrade(app);
     tokio::spawn(async move {
@@ -177,7 +179,29 @@ pub(super) fn listen(app: &Arc<App>, listener: UnixListener) {
     });
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+pub(super) fn bind(app: &Arc<App>) -> io::Result<tiller_native_sessions::windows_pipe::Listener> {
+    use tiller_native_sessions::{
+        windows_pipe,
+        windows_private_dir::{NativeEndpoint, native_endpoint},
+    };
+    windows_pipe::bind(&native_endpoint(&app.runtime, NativeEndpoint::Live)?)
+}
+
+#[cfg(windows)]
+pub(super) fn listen(app: &Arc<App>, listener: tiller_native_sessions::windows_pipe::Listener) {
+    let weak = Arc::downgrade(app);
+    tokio::spawn(async move {
+        while let Ok(stream) = tiller_native_sessions::windows_pipe::accept(&listener).await {
+            let Some(app) = weak.upgrade() else { break };
+            tokio::spawn(async move {
+                let _ = serve_windows(stream, app).await;
+            });
+        }
+    });
+}
+
+#[cfg(all(test, unix))]
 fn start(app: &Arc<App>) -> io::Result<()> {
     let listener = bind(app)?;
     listen(app, listener);
@@ -201,12 +225,29 @@ async fn read_frame(
         .map_err(io::Error::other)
 }
 
+#[cfg(unix)]
 async fn serve(stream: UnixStream, app: Arc<App>) -> io::Result<()> {
     let pid = stream
         .peer_cred()?
         .pid()
         .ok_or_else(|| io::Error::other("Missing peer PID"))?;
-    serve_authenticated(stream, pid, app).await
+    serve_authenticated(stream, pid, None, app).await
+}
+
+#[cfg(windows)]
+async fn serve_windows(
+    stream: tiller_native_sessions::windows_pipe::ServerStream,
+    app: Arc<App>,
+) -> io::Result<()> {
+    let pid = tiller_native_sessions::windows_pipe::client_process_id(&stream)?;
+    let (guard, start) = tiller_native_sessions::windows_process_identity::guard_process(pid)?;
+    if tiller_native_sessions::windows_pipe::client_process_id(&stream)? != pid {
+        return Err(io::Error::other("Native pipe client changed"));
+    }
+    let pid = i32::try_from(pid).map_err(io::Error::other)?;
+    let result = serve_authenticated(stream, pid, Some(&start), app).await;
+    drop(guard);
+    result
 }
 
 // The platform transport must obtain the peer PID from the connected kernel
@@ -214,6 +255,7 @@ async fn serve(stream: UnixStream, app: Arc<App>) -> io::Result<()> {
 async fn serve_authenticated(
     stream: impl tokio::io::AsyncRead + Unpin,
     pid: i32,
+    expected_start: Option<&str>,
     app: Arc<App>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
@@ -227,6 +269,7 @@ async fn serve_authenticated(
         .ok_or_else(|| io::Error::other("No session writer"))?;
     if hello.v != 1
         || owner["pid"] != pid
+        || expected_start.is_some_and(|start| owner["process_start"].as_str() != Some(start))
         || owner["epoch"] != hello.epoch
         || !matches!(owner["surface"].as_str(), Some("terminal" | "headless"))
     {
@@ -297,6 +340,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn does_not_replace_a_non_socket_file() {
         let runtime = tempfile::tempdir().unwrap();
@@ -308,6 +352,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"keep this file");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn does_not_replace_an_active_socket() {
         let runtime = tempfile::tempdir().unwrap();
@@ -320,6 +365,7 @@ mod tests {
         drop(listener);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn coordination_start_preserves_an_existing_service_file() {
         let runtime = tempfile::tempdir().unwrap();
@@ -331,6 +377,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"keep this service file");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn overlong_and_incomplete_frames_are_rejected() {
         use tokio::io::AsyncWriteExt;

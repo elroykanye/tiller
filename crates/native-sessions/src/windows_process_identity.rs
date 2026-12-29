@@ -11,10 +11,11 @@ use std::{
     ptr,
 };
 use windows_sys::Win32::{
-    Foundation::STILL_ACTIVE,
+    Foundation::{FILETIME, STILL_ACTIVE, WAIT_TIMEOUT},
     Storage::FileSystem::{FILE_EXECUTE, FILE_SHARE_READ, SYNCHRONIZE},
     System::Threading::{
-        GetCurrentProcess, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_INFORMATION,
+        GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+        PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
     },
 };
 
@@ -95,6 +96,50 @@ pub fn matching_process(pid: u32) -> io::Result<Option<OwnedHandle>> {
     }
 }
 
+/// Retain a live process handle and return its exact creation identity.
+pub fn guard_process(pid: u32) -> io::Result<(OwnedHandle, String)> {
+    if pid == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid process ID",
+        ));
+    }
+    // SAFETY: OpenProcess takes scalar arguments and returns an owned handle on success.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: the process handle and output structures remain live for both calls.
+    if unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } != WAIT_TIMEOUT {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "The pipe client has exited",
+        ));
+    }
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    if ticks == 0 {
+        return Err(io::Error::other("Invalid process identity"));
+    }
+    Ok((handle, format!("windows:{ticks}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +150,16 @@ mod tests {
         let root = std::env::var_os("SystemRoot").unwrap();
         let other = open_image(&std::path::PathBuf::from(root).join("System32/cmd.exe")).unwrap();
         assert!(!matches_image(unsafe { GetCurrentProcess() }, &other).unwrap());
+    }
+
+    #[test]
+    fn retained_process_identity_matches_the_observed_creation_time() {
+        let (guard, start) = guard_process(std::process::id()).unwrap();
+        assert_eq!(
+            start,
+            crate::process_identity::start(std::process::id()).unwrap()
+        );
+        drop(guard);
+        assert!(guard_process(0).is_err());
     }
 }
