@@ -8,5 +8,11 @@ description = "Local dated agent mailboxes compatible with the say/hear line pro
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 regex = "1"
-rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+cap-std = "=4.0.3"
+cap-fs-ext = "=4.0.3"
