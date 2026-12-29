@@ -4353,7 +4353,10 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
         .find(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
         .unwrap()
         .path();
-    let delivery_mentions_before = fs::read_to_string(&transcript).unwrap().matches(&format!("peer:{claim}")).count();
+    let delivery_mentions_before = fs::read_to_string(&transcript)
+        .unwrap()
+        .matches(&format!("peer:{claim}"))
+        .count();
     use std::io::Write;
     fs::OpenOptions::new()
         .append(true)
@@ -4392,8 +4395,15 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
         PAGE
     );
     let raw = fs::read_to_string(&transcript).unwrap();
-    assert_eq!(raw.matches(&format!("peer:{claim}")).count(), delivery_mentions_before, "assignment was replayed: {raw}");
-    assert!(raw.ends_with("{\"torn\""), "the incomplete tail must remain available for recovery");
+    assert_eq!(
+        raw.matches(&format!("peer:{claim}")).count(),
+        delivery_mentions_before,
+        "assignment was replayed: {raw}"
+    );
+    assert!(
+        raw.ends_with("{\"torn\""),
+        "the incomplete tail must remain available for recovery"
+    );
 }
 
 async fn pa_recommendation_fixture(router: &Router, root: &std::path::Path) {

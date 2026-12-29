@@ -2185,26 +2185,41 @@ fn has_pending_settlement(dir: &FsPath, key: &str) -> io::Result<bool> {
     }
 }
 
+fn read_claim_evidence(path: &FsPath) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= 1024 * 1024).then_some(bytes)
+}
+
 fn verified_claim_cleanup(app: &App, session: &str, claim: &str) -> Option<String> {
     Uuid::parse_str(claim).ok()?;
     let dir = app.engine.native_registry().directory(session).ok()?;
     let key = format!("peer:{claim}");
-    let admission_bytes = fs::read(dir.join("mail/recovery").join(format!(
+    let admission_bytes = read_claim_evidence(&dir.join("mail/recovery").join(format!(
         "admission-{:x}.json",
         Sha256::digest(key.as_bytes())
-    )))
-    .ok()?;
+    )))?;
     let admission: Value = serde_json::from_slice(&admission_bytes).ok()?;
     let nonce = admission["nonce"].as_str()?;
     Uuid::parse_str(nonce).ok()?;
-    let envelope_bytes = fs::read(dir.join("mail").join(format!("{key}.json"))).ok()?;
-    let intent: Value = serde_json::from_reader(
-        fs::File::open(dir.join(format!("claim-attempt-{claim}.json"))).ok()?,
-    )
+    let envelope_bytes = read_claim_evidence(&dir.join("mail").join(format!("{key}.json")))?;
+    let intent: Value = serde_json::from_slice(&read_claim_evidence(
+        &dir.join(format!("claim-attempt-{claim}.json")),
+    )?)
     .ok()?;
-    let proof: Value = serde_json::from_reader(
-        fs::File::open(dir.join(format!("claim-cleanup-{claim}.json"))).ok()?,
-    )
+    let proof: Value = serde_json::from_slice(&read_claim_evidence(
+        &dir.join(format!("claim-cleanup-{claim}.json")),
+    )?)
     .ok()?;
     if admission["version"] != 1
         || admission["session"] != session
@@ -2259,57 +2274,15 @@ fn matching_claim_settlement(app: &App, session: &str, allow_undecided: bool) ->
         .ok()?
         .join("mail/recovery");
     let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
-    let admission: Value =
-        serde_json::from_reader(fs::File::open(dir.join(format!("admission-{hash}.json"))).ok()?)
-            .ok()?;
-    if admission["version"] != 1
-        || admission["session"] != session
-        || admission["key"] != key
-        || admission["nonce"]
-            .as_str()
-            .and_then(|n| Uuid::parse_str(n).ok())
-            .is_none()
-    {
-        return None;
-    }
-    let session_dir = dir.parent()?.parent()?;
-    let intent: Value = serde_json::from_reader(
-        fs::File::open(session_dir.join(format!("claim-attempt-{claim}.json"))).ok()?,
-    )
+    let nonce = verified_claim_cleanup(app, session, claim)?;
+    let observed: Value = serde_json::from_slice(&read_claim_evidence(
+        &dir.join(format!("observed-{hash}.json")),
+    )?)
     .ok()?;
-    let proof: Value = serde_json::from_reader(
-        fs::File::open(session_dir.join(format!("claim-cleanup-{claim}.json"))).ok()?,
-    )
-    .ok()?;
-    let admission_bytes = fs::read(dir.join(format!("admission-{hash}.json"))).ok()?;
-    let envelope_bytes = fs::read(session_dir.join("mail").join(format!("{key}.json"))).ok()?;
-    if intent["version"] != 1
-        || intent["session"] != session
-        || intent["claim"] != claim
-        || intent["attempt"]
-            .as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .is_none()
-        || proof["version"] != 1
-        || proof["session"] != session
-        || proof["claim"] != claim
-        || proof["attempt"] != intent["attempt"]
-        || admission["attempt"] != intent["attempt"]
-        || proof["nonce"] != admission["nonce"]
-        || proof["localDescendantsReaped"] != true
-        || proof["admissionSha256"] != format!("{:x}", Sha256::digest(&admission_bytes))
-        || proof["envelopeSha256"] != format!("{:x}", Sha256::digest(&envelope_bytes))
-        || proof["envelopeSha256"] != intent["envelopeSha256"]
-    {
-        return None;
-    }
-    let observed: Value =
-        serde_json::from_reader(fs::File::open(dir.join(format!("observed-{hash}.json"))).ok()?)
-            .ok()?;
     if observed["version"] != 1
         || observed["session"] != session
         || observed["key"] != key
-        || observed["nonce"] != admission["nonce"]
+        || observed["nonce"] != nonce
         || observed["operationId"].as_str().is_none_or(str::is_empty)
     {
         return None;
@@ -2321,7 +2294,7 @@ fn matching_claim_settlement(app: &App, session: &str, allow_undecided: bool) ->
         if !name.starts_with("settlement-") || !name.ends_with(".json") {
             continue;
         }
-        let saved: Value = serde_json::from_reader(fs::File::open(entry.path()).ok()?).ok()?;
+        let saved: Value = serde_json::from_slice(&read_claim_evidence(&entry.path())?).ok()?;
         let Some(request) = saved["request"].as_str() else {
             continue;
         };
@@ -2329,7 +2302,7 @@ fn matching_claim_settlement(app: &App, session: &str, allow_undecided: bool) ->
             && saved["version"] == 1
             && saved["session"] == session
             && saved["key"] == key
-            && saved["nonce"] == admission["nonce"]
+            && saved["nonce"] == nonce
             && saved["operation"] == "delivery_settled"
         {
             if saved["args"]["aborted"] != false
@@ -6420,26 +6393,54 @@ mod manager_defect_tests {
         let team = json!({"id":team_id,"projectId":project,"state":"active","revision":1,
             "lanes":[{"id":"lane","taskId":"task","state":"running","session":{"id":session}}],
             "tasks":[{"id":"task","laneId":"lane","state":"running","claim":claim,"claimProtocol":"supervised-v1"}]});
-        rusqlite::Connection::open(store_dir.join("teams-v1.sqlite3")).unwrap().execute(
-            "INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
-            rusqlite::params![project,team_id,team.to_string()]).unwrap();
+        rusqlite::Connection::open(store_dir.join("teams-v1.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                rusqlite::params![project, team_id, team.to_string()],
+            )
+            .unwrap();
         let registry = app.engine.native_registry();
         registry.ensure_session(&session, runtime.path()).unwrap();
         let dir = registry.directory(&session).unwrap();
-        fs::write(dir.join("team-binding.json"), json!({"project":project,"team":team_id,"lane":"lane"}).to_string()).unwrap();
+        fs::write(
+            dir.join("team-binding.json"),
+            json!({"project":project,"team":team_id,"lane":"lane"}).to_string(),
+        )
+        .unwrap();
         let transfer = json!({"version":1,"session":session,"claim":claim,"attempt":attempt,"envelopeSha256":"hash"});
         fs::write(dir.join("claim-reservation.json"), transfer.to_string()).unwrap();
-        fs::write(dir.join(format!("claim-attempt-{claim}.json")), transfer.to_string()).unwrap();
-        let lock = fs::File::options().read(true).write(true).create(true).truncate(false).open(dir.join("admission.lock")).unwrap();
+        fs::write(
+            dir.join(format!("claim-attempt-{claim}.json")),
+            transfer.to_string(),
+        )
+        .unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("admission.lock"))
+            .unwrap();
         lock.try_lock().unwrap();
         assert!(!recover_unstarted_claim(app, &session, &claim).unwrap());
         drop(lock);
-        fs::write(dir.join(format!("claim-started-{attempt}.json")), b"started").unwrap();
+        fs::write(
+            dir.join(format!("claim-started-{attempt}.json")),
+            b"started",
+        )
+        .unwrap();
         assert!(!recover_unstarted_claim(app, &session, &claim).unwrap());
         fs::remove_file(dir.join(format!("claim-started-{attempt}.json"))).unwrap();
         assert!(recover_unstarted_claim(app, &session, &claim).unwrap());
-        assert!(dir.join(format!("claim-not-started-{attempt}.json")).is_file());
-        assert!(dir.join(format!("claim-attempt-{claim}-{attempt}.json")).is_file());
+        assert!(
+            dir.join(format!("claim-not-started-{attempt}.json"))
+                .is_file()
+        );
+        assert!(
+            dir.join(format!("claim-attempt-{claim}-{attempt}.json"))
+                .is_file()
+        );
         assert!(!dir.join("claim-reservation.json").exists());
         assert!(!recover_unstarted_claim(app, &session, &claim).unwrap());
     }

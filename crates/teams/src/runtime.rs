@@ -1843,10 +1843,29 @@ mod fallback_tests {
         );
         let mut recovered = team.clone();
         let resolution = |claim: &str, session: &str| RuntimeEvent::ClaimResolvedWithoutReplay {
-            lane_id: "lane".into(), session_id: session.into(), task_id: "task".into(), claim: claim.into(),
+            lane_id: "lane".into(),
+            session_id: session.into(),
+            task_id: "task".into(),
+            claim: claim.into(),
         };
-        assert!(apply(&mut recovered, resolution("different-claim", "pi"), 0, "now").is_err());
-        assert!(apply(&mut recovered, resolution("old-claim", "other-pi"), 0, "now").is_err());
+        assert!(
+            apply(
+                &mut recovered,
+                resolution("different-claim", "pi"),
+                0,
+                "now"
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &mut recovered,
+                resolution("old-claim", "other-pi"),
+                0,
+                "now"
+            )
+            .is_err()
+        );
         apply(&mut recovered, resolution("old-claim", "pi"), 0, "now").unwrap();
         assert_eq!(recovered["tasks"][0]["state"], "stopped");
         assert_eq!(recovered["tasks"][0]["interruptedClaim"], "old-claim");

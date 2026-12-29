@@ -1135,7 +1135,7 @@ fn save_claim_cleanup(
     claim: &str,
     attempt: &str,
 ) -> io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::os::unix::fs::OpenOptionsExt;
     let key = format!("peer:{claim}");
     let dir = mail
@@ -1155,11 +1155,25 @@ fn save_claim_cleanup(
     writer
         .try_lock()
         .map_err(|_| io::Error::other("A transcript writer acquired the session"))?;
-    let intent: Value = serde_json::from_reader(fs::File::open(
-        dir.join(format!("claim-attempt-{claim}.json")),
-    )?)?;
-    let envelope = fs::read(mail.join(format!("{key}.json")))?;
-    let admission = fs::read(mail.join("recovery").join(format!(
+    let read = |path: &FsPath| -> io::Result<Vec<u8>> {
+        let file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("Invalid claim evidence"));
+        }
+        let mut bytes = Vec::new();
+        file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err(io::Error::other("Claim evidence too large"));
+        }
+        Ok(bytes)
+    };
+    let intent: Value =
+        serde_json::from_slice(&read(&dir.join(format!("claim-attempt-{claim}.json")))?)?;
+    let envelope = read(&mail.join(format!("{key}.json")))?;
+    let admission = read(&mail.join("recovery").join(format!(
         "admission-{:x}.json",
         Sha256::digest(key.as_bytes())
     )))?;
@@ -1182,12 +1196,27 @@ fn save_claim_cleanup(
     let proof = json!({"version":1,"session":session,"claim":claim,"attempt":attempt,
         "nonce":saved["nonce"],"admissionSha256":format!("{:x}",Sha256::digest(&admission)),
         "envelopeSha256":format!("{:x}",Sha256::digest(&envelope)),"localDescendantsReaped":true});
-    let mut file = fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(dir.join(format!("claim-cleanup-{claim}.json")))?;
+    let path = dir.join(format!("claim-cleanup-{claim}.json"));
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(proof.to_string().as_bytes())?;
-    file.sync_all()?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(&path) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            let existing = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)?;
+            if !existing.metadata()?.is_file() {
+                return Err(io::Error::other("Invalid claim cleanup evidence"));
+            }
+            let existing: Value = serde_json::from_reader(existing)?;
+            if existing != proof {
+                return Err(io::Error::other("Claim cleanup evidence changed"));
+            }
+        }
+        Err(error) => return Err(error.error),
+    }
     fs::File::open(dir)?.sync_all()
 }
 
@@ -1357,18 +1386,29 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 }
                 #[cfg(target_os = "linux")]
                 let supervised_exit = if let Some(supervisor) = supervisor {
-                    Some(
-                        status.as_ref().is_ok_and(|status| status.success())
-                            && supervisor.receipt.validate().await.is_ok()
-                            && save_claim_cleanup(
+                    let verified = status.as_ref().is_ok_and(|status| status.success())
+                        && supervisor.receipt.validate().await.is_ok();
+                    let mut saved = false;
+                    if verified {
+                        for retry in 0..3 {
+                            if save_claim_cleanup(
                                 &app.engine.native_registry(),
                                 &mail,
                                 &id,
                                 &supervisor.claim,
                                 &supervisor.attempt,
                             )
-                            .is_ok(),
-                    )
+                            .is_ok()
+                            {
+                                saved = true;
+                                break;
+                            }
+                            if retry < 2 {
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                            }
+                        }
+                    }
+                    Some(saved)
                 } else {
                     None
                 };
