@@ -10444,6 +10444,16 @@ impl Runner {
         ui_origin: String,
         pi: Option<PiRuntime>,
     ) -> io::Result<Self> {
+        Self::open_with_pi_and_task_supervisor(runtime, ui_origin, pi, None)
+    }
+
+    /// Supply the desktop executable that implements the background task helper.
+    pub fn open_with_pi_and_task_supervisor(
+        runtime: &FsPath,
+        ui_origin: String,
+        pi: Option<PiRuntime>,
+        task_supervisor: Option<PathBuf>,
+    ) -> io::Result<Self> {
         #[cfg(windows)]
         let profile_guards = tiller_native_sessions::windows_private_dir::ensure_tree(
             &std::path::absolute(runtime)?,
@@ -10582,7 +10592,10 @@ impl Runner {
         let pdf_references = pdf_reference::Cache::open(&runtime);
         let image_references = image_reference::Library::open(&runtime)?;
         let operations = SyncMutex::new(operations::Policy::load(&runtime)?);
-        let background = background::Tasks::open(&runtime, engine.supervisor_executable())?;
+        let background = background::Tasks::open(
+            &runtime,
+            task_supervisor.or_else(|| engine.supervisor_executable()),
+        )?;
         let (native_wake_tx, native_wake_rx) = tokio::sync::mpsc::unbounded_channel();
         let app = Arc::new(App {
             operations,

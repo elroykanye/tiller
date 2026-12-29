@@ -55,6 +55,8 @@ jobs:
         run: |
           cargo test --locked -p tiller-server --lib background::delivery_tests
           cargo test --locked -p tiller-server --test background_http
+          cargo build --locked -p tiller-background-tasks --bin tiller-background-supervisor
+          TILLER_TEST_BACKGROUND_SUPERVISOR="$PWD/target/debug/tiller-background-supervisor" cargo test --locked -p tiller-server --features test-supervisor --test background_http supervised_watch_is_listed_only_for_its_owning_chat
   linux-task-supervisor-proof:
     if: "contains(github.event.head_commit.message, '[task-supervisor-proof]')"
     runs-on: ubuntu-24.04

@@ -33,10 +33,15 @@ pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let _profile_guards =
         tiller_native_sessions::windows_private_dir::ensure_tree(&std::path::absolute(profile)?)?;
     // Acquire the existing exclusive runner lock before replacing a stale socket.
-    let runner = tiller_server::Runner::open_with_pi(
+    let runner = tiller_server::Runner::open_with_pi_and_task_supervisor(
         profile,
         super::ORIGIN.into(),
         Some(super::install_pi(profile)?),
+        if cfg!(target_os = "linux") {
+            Some(env::current_exe()?)
+        } else {
+            None
+        },
     )?;
     let socket = platform::endpoint(profile)?;
     let listener = platform::bind(&socket)?;
