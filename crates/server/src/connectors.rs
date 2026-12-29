@@ -1,3 +1,4 @@
+use super::key_broker::{KeyBroker, key_broker};
 use super::{App, ResultJson, SyncMutex, error, origin};
 use axum::{
     Json,
@@ -18,57 +19,16 @@ use tiller_integrations::named_keys::NamedKeys;
 use tiller_providers::McpSession;
 use tokio::sync::oneshot;
 
-// The socket carries values only in memory. A random one-use nonce is passed to
-// the Pi child separately; catalog and Pi configuration contain only key names.
-struct KeyBroker {
-    path: std::path::PathBuf,
-    nonce: String,
-    task: tokio::task::JoinHandle<()>,
+#[cfg(all(test, unix))]
+async fn broker_connect(path: &FsPath) -> std::io::Result<tokio::net::UnixStream> {
+    tokio::net::UnixStream::connect(path).await
 }
 
-impl Drop for KeyBroker {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-fn key_broker(directory: &FsPath, data: String) -> std::io::Result<KeyBroker> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let path = directory.join("keys.sock");
-    let listener = tokio::net::UnixListener::bind(&path)?;
-    let nonce = uuid::Uuid::new_v4().to_string();
-    let expected = nonce.clone();
-    let task = tokio::spawn(async move {
-        let _ = tokio::time::timeout(Duration::from_secs(180), async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut bytes = [0u8; 64];
-                let ok = tokio::time::timeout(Duration::from_secs(2), async {
-                    let mut used = 0;
-                    while used < bytes.len() {
-                        if stream.read(&mut bytes[used..used + 1]).await? == 0 {
-                            break;
-                        }
-                        used += 1;
-                        if bytes[used - 1] == b'\n' {
-                            break;
-                        }
-                    }
-                    Ok::<usize, std::io::Error>(used)
-                })
-                .await;
-                if matches!(ok, Ok(Ok(n)) if n == expected.len() + 1)
-                    && bytes.get(expected.len()) == Some(&b'\n')
-                    && bytes.get(..expected.len()) == Some(expected.as_bytes())
-                {
-                    let _ = stream.write_all(data.as_bytes()).await;
-                    let _ = stream.shutdown().await;
-                    break;
-                }
-            }
-        })
-        .await;
-    });
-    Ok(KeyBroker { path, nonce, task })
+#[cfg(all(test, windows))]
+async fn broker_connect(
+    path: &FsPath,
+) -> std::io::Result<tiller_native_sessions::windows_pipe::ClientStream> {
+    tiller_native_sessions::windows_pipe::connect(path).await
 }
 
 const CANCELLED_LOGIN_EXIT: i32 = 75;
@@ -534,8 +494,10 @@ fn begin_check<'a>(
 }
 
 /// Ends a check's process group when dropped: at its end, at the time limit, and when nobody waits for it any more.
+#[cfg(unix)]
 struct CheckGroup(i32);
 
+#[cfg(unix)]
 impl Drop for CheckGroup {
     fn drop(&mut self) {
         // Only the group this check was started in. Pi gives a local server a group of its own; that one is always in
@@ -554,16 +516,33 @@ async fn check_output(
     command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(failed) => return Some(Err(failed)),
-    };
-    let _group = child.id().map(|id| CheckGroup(id as i32));
-    tokio::time::timeout(limit, child.wait_with_output())
-        .await
-        .ok()
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        command.process_group(0);
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(failed) => return Some(Err(failed)),
+        };
+        let _group = child.id().map(|id| CheckGroup(id as i32));
+        tokio::time::timeout(limit, child.wait_with_output())
+            .await
+            .ok()
+    }
+    #[cfg(windows)]
+    {
+        let (child, job) = match super::gate_process_windows::spawn(command) {
+            Ok(result) => result,
+            Err(error) => return Some(Err(error)),
+        };
+        let result = tokio::time::timeout(limit, child.wait_with_output())
+            .await
+            .ok();
+        if let Err(error) = super::gate_process_windows::terminate(&job).await {
+            return Some(Err(error));
+        }
+        result
+    }
 }
 
 async fn inspect(app: &App, server: &Server) -> Result<Value, (StatusCode, Json<Value>)> {
@@ -1647,12 +1626,12 @@ mod key_broker_tests {
         let dir = tempfile::tempdir().unwrap();
         let broker =
             super::key_broker(dir.path(), r#"{"TOKEN":"synthetic-value"}"#.into()).unwrap();
-        let mut wrong = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
+        let mut wrong = super::broker_connect(&broker.path).await.unwrap();
         wrong.write_all(b"wrong-nonce\n").await.unwrap();
         let mut rejected = String::new();
         wrong.read_to_string(&mut rejected).await.unwrap();
         assert!(rejected.is_empty());
-        let mut stream = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
+        let mut stream = super::broker_connect(&broker.path).await.unwrap();
         stream
             .write_all(format!("{}\n", broker.nonce).as_bytes())
             .await
@@ -2542,7 +2521,7 @@ mod variable_tests {
         .unwrap();
         assert!(broker.1.is_empty());
         let broker = broker.0.unwrap();
-        let mut client = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
+        let mut client = super::broker_connect(&broker.path).await.unwrap();
         tokio::io::AsyncWriteExt::write_all(&mut client, format!("{}\n", broker.nonce).as_bytes())
             .await
             .unwrap();
@@ -2684,7 +2663,7 @@ mod variable_tests {
             "{told}"
         );
         let broker = broker.unwrap();
-        let mut client = tokio::net::UnixStream::connect(&broker.path).await.unwrap();
+        let mut client = super::broker_connect(&broker.path).await.unwrap();
         tokio::io::AsyncWriteExt::write_all(&mut client, format!("{}\n", broker.nonce).as_bytes())
             .await
             .unwrap();

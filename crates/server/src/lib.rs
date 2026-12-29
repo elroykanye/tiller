@@ -3,6 +3,8 @@ mod artifacts;
 mod atomic_publish;
 mod background;
 mod guarded_file;
+#[cfg(windows)]
+mod gate_process_windows;
 mod native_peer;
 mod chat_context;
 mod chat_titles;
@@ -19,6 +21,7 @@ mod fixture;
 mod hooks;
 mod image_reference;
 mod integration_reference;
+mod key_broker;
 mod ledger;
 mod native_live;
 mod native_protocol;

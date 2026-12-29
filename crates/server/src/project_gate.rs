@@ -5,8 +5,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 #[cfg(windows)]
-#[path = "gate_process_windows.rs"]
-mod gate_process_windows;
+use super::gate_process_windows;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
