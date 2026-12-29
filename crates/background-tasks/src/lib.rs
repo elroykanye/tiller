@@ -493,7 +493,7 @@ impl Monitor {
             tokio::select! {
                 // Keep the group leader unreaped while descendants hold the
                 // pipes. Its PID still identifies the group for cancellation.
-                status = self.child.wait(), if closed == 2 => {
+                status = self.child.wait(), if closed == 2 && exit.is_none() => {
                     exit = Some(match status {
                         Ok(status) => status,
                         Err(_) => platform::synthetic_failure(),

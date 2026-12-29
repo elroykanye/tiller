@@ -202,4 +202,60 @@ async fn real_windows_tasks_stream_exit_and_stop_a_detached_child() {
         ("chat-stop", task.task_id)
     );
     assert!(event.status.stopped && !event.status.success);
+
+    let node = std::env::var_os("NODE_EXE").expect("hosted Node executable");
+    let script = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});c.unref();console.log(process.pid,c.pid);const t=setInterval(()=>{if(require('fs').existsSync('parent-exit'))clearInterval(t)},20)";
+    let mut command = WindowsTaskCommand::new(node);
+    command.args(["-e", script]);
+    let mut task = manager
+        .launch_with(
+            request("chat-orphan", project.path(), "detached child fixture"),
+            |_| command,
+        )
+        .await
+        .unwrap();
+    let line = timeout(Duration::from_secs(15), task.output.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let line = std::str::from_utf8(&line.bytes).unwrap();
+    let (parent_pid, child_pid) = line.trim().split_once(' ').unwrap();
+    let parent_pid = parent_pid.parse::<u32>().unwrap();
+    let child_pid = child_pid.parse::<u32>().unwrap();
+    // SAFETY: both PIDs belong to the test-created processes; these handles
+    // have query and synchronize access only.
+    let parent_raw = unsafe { OpenProcess(0x0010_0000 | 0x1000, 0, parent_pid) };
+    let child_raw = unsafe { OpenProcess(0x0010_0000 | 0x1000, 0, child_pid) };
+    assert!(!parent_raw.is_null() && !child_raw.is_null());
+    let parent = unsafe { OwnedHandle::from_raw_handle(parent_raw) };
+    let child = unsafe { OwnedHandle::from_raw_handle(child_raw) };
+    std::fs::write(project.path().join("parent-exit"), b"").unwrap();
+    // SAFETY: both owned process handles remain live through these waits.
+    assert_eq!(
+        unsafe { WaitForSingleObject(parent.as_raw_handle(), 10_000) },
+        0
+    );
+    assert_eq!(
+        unsafe { WaitForSingleObject(child.as_raw_handle(), 0) },
+        258
+    );
+    assert!(
+        timeout(Duration::from_millis(250), events.recv())
+            .await
+            .is_err()
+    );
+    manager.stop("chat-orphan", task.task_id).await.unwrap();
+    assert_eq!(
+        unsafe { WaitForSingleObject(child.as_raw_handle(), 10_000) },
+        0
+    );
+    let event = timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (event.chat_id.as_str(), event.task_id),
+        ("chat-orphan", task.task_id)
+    );
+    assert!(event.status.stopped && !event.status.success);
 }
