@@ -44,6 +44,12 @@ jobs:
           python-version: '3.12'
       - name: Reject an unsafe Windows staging directory
         run: node --test crates/desktop/pi/patches/verify-stage.test.mjs
+      - name: Verify checked-out patch bytes
+        run: |
+          $patch = 'crates/desktop/pi/patches/pi-turn-owner-1.4.0-modular.patch'
+          $manifest = Get-Content -Raw 'crates/desktop/pi/patches/pi-turn-owner-1.4.0-modular.manifest.json' | ConvertFrom-Json
+          $digest = (Get-FileHash -Algorithm SHA256 $patch).Hash.ToLowerInvariant()
+          if ($digest -ne $manifest.patch_sha256) { throw "Pinned patch digest mismatch: $digest" }
       - name: Build and inspect the Windows Pi bundle
         shell: pwsh
         run: |
