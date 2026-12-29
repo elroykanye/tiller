@@ -260,6 +260,18 @@ pub fn open_existing(path: &Path) -> io::Result<OwnedHandle> {
     Ok(handle)
 }
 
+/// Retain an existing private session directory, accepting either a protected
+/// root descriptor or the user-only descriptor inherited from its parent.
+pub fn open_session_directory(path: &Path) -> io::Result<OwnedHandle> {
+    let user = token_user()?;
+    let sid = token_sid(&user);
+    let handle = open_directory(path, None, false)?;
+    if verify_acl(&handle, sid, AclKind::Root).is_err() {
+        verify_acl(&handle, sid, AclKind::ChildDirectory)?;
+    }
+    Ok(handle)
+}
+
 /// Create a new output file relative to a retained, verified private directory.
 pub fn create_new_file(
     directory: &OwnedHandle,
@@ -849,6 +861,19 @@ mod tests {
         assert!(open_lock_file(&directory, name).is_err());
         assert_eq!(std::fs::read(lock_path).unwrap(), b"keep");
         assert!(open_lock_file(&directory, std::ffi::OsStr::new("../outside")).is_err());
+    }
+
+    #[test]
+    fn inherited_session_directory_can_hold_a_relative_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let _profile = ensure_tree(&profile).unwrap();
+        let session = profile.join("session");
+        std::fs::create_dir(&session).unwrap();
+        let directory = open_session_directory(&session).unwrap();
+        let lock = open_lock_file(&directory, std::ffi::OsStr::new("writer.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(std::fs::rename(&session, profile.join("replacement")).is_err());
     }
 
     #[test]
