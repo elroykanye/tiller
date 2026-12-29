@@ -358,6 +358,34 @@ fn verify_acl(handle: &OwnedHandle, sid: PSID, child_file: bool) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_process_inherits_private_file_permissions() {
+        if let Some(directory) = std::env::var_os("TILLER_PRIVATE_DIR_CHILD") {
+            std::fs::write(PathBuf::from(directory).join("from-child"), b"private").unwrap();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let private = root.path().join("private");
+        let guard = ensure(&private).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::child_process_inherits_private_file_permissions",
+            ])
+            .env("TILLER_PRIVATE_DIR_CHILD", &private)
+            .status()
+            .unwrap();
+        assert!(result.success());
+        let file: OwnedHandle = std::fs::File::open(private.join("from-child"))
+            .unwrap()
+            .into();
+        let user = token_user().unwrap();
+        verify_acl(&file, token_sid(&user), true).unwrap();
+        drop(file);
+        drop(guard);
+    }
+
     #[test]
     fn protects_inherited_files_and_refuses_existing_unsafe_directories() {
         let root = tempfile::tempdir().unwrap();
