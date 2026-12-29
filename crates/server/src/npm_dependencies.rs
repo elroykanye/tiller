@@ -95,19 +95,13 @@ pub(super) async fn prepare(
                 .await
                 .map_err(|_| "Could not save the npm archive.")?;
         }
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-        match renameat_with(
-            CWD,
-            staging.path(),
-            CWD,
-            &destination,
-            RenameFlags::NOREPLACE,
-        ) {
+        match super::atomic_publish::directory(staging.path(), &destination) {
             Ok(()) => {}
-            Err(rustix::io::Errno::EXIST)
-                if destination
-                    .symlink_metadata()
-                    .is_ok_and(|metadata| metadata.is_dir()) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && destination
+                        .symlink_metadata()
+                        .is_ok_and(|metadata| metadata.is_dir()) => {}
             Err(_) => {
                 return Err("Could not publish the verified npm archives to the session.".into());
             }

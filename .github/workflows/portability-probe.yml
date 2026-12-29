@@ -16,6 +16,16 @@ permissions:
   contents: read
 
 jobs:
+  macos-atomic-publish-proof:
+    if: "contains(github.event.head_commit.message, '[atomic-macos-proof]')"
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exclusive directory publication
+        run: |
+          rustc --edition 2024 --test tests/atomic_publish_probe.rs -o "$RUNNER_TEMP/atomic-publish-test"
+          "$RUNNER_TEMP/atomic-publish-test"
   macos-writer-proof:
     if: "contains(github.event.head_commit.message, '[macos-writer-proof]')"
     runs-on: macos-latest
@@ -150,6 +160,7 @@ jobs:
           cargo test --locked -p tiller-connectors --lib
           cargo test --locked -p tiller-server record_paths::tests
           cargo test --locked -p tiller-server pi_project_options::tests
+          cargo test --locked -p tiller-server --lib atomic_publish::tests
           cargo test --locked -p tiller-server --lib run_inputs::tests
           cargo test --locked -p tiller-server --lib claim_evidence_rejects_a_hard_linked_file
           cargo test --locked -p tiller-server --lib prepared_claim_recovers_only_after_exclusive_non_start_proof
@@ -779,6 +790,12 @@ jobs:
       CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@v4
+      - name: Verify exclusive directory publication
+        run: |
+          rustc --edition 2024 --test tests/atomic_publish_probe.rs -o "$env:RUNNER_TEMP/atomic-publish-test.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/atomic-publish-test.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
