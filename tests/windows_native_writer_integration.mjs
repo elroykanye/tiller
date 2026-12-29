@@ -1,10 +1,10 @@
-import {join} from 'node:path';
+import {join,toNamespacedPath} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const {installNativeWriter}=await import(pathToFileURL(process.env.TILLER_TEST_WRITER_MODULE));
 class Manager {
   constructor(dir,id) {
     this.persist=true; this.flushed=false;
-    this.sessionFile=join(dir,`fixture_${id}.jsonl`);
+    this.sessionFile=join(toNamespacedPath(dir),`fixture_${id}.jsonl`);
     this.fileEntries=[{type:'session',id},{type:'message',content:'first'}];
   }
   _hasConversation(){return true;}

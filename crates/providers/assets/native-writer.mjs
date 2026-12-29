@@ -3,7 +3,7 @@ import {
   closeSync, constants, existsSync, fsyncSync, ftruncateSync, linkSync, mkdirSync, openSync,
   fstatSync, lstatSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import {basename, dirname, isAbsolute, join, relative} from 'node:path';
+import {basename, dirname, isAbsolute, join} from 'node:path';
 import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
@@ -32,6 +32,11 @@ function lockDescriptor(fd) {
     return spawnSync(process.env.TILLER_NATIVE_IDENTITY_HELPER, ['--internal-native-writer-lock'],
       {stdio:['ignore','ignore','ignore',fd], timeout:3000}).status === 0;
   throw Error('Tiller could not lock this native session on this platform.');
+}
+
+function sameWindowsDirectory(left,right) {
+  const a=statSync(left,{bigint:true}), b=statSync(right,{bigint:true});
+  return a.isDirectory() && b.isDirectory() && a.ino!==0n && b.ino!==0n && a.dev===b.dev && a.ino===b.ino;
 }
 
 function durableFile(path, bytes, replace) {
@@ -99,18 +104,23 @@ export function installNativeWriter(Manager, dir, surface) {
   }
   const readMetadata = name => windowsAddon ? windowsAddon.readSession(windowsLease,name) : readFileSync(join(dir,name),'utf8');
   const pathExists = path => { try { lstatSync(path); return true; } catch (error) { if (error?.code === 'ENOENT') return false; throw error; } };
-  const save = (path, bytes, replace) => windowsAddon
-    ? windowsAddon.saveSession(windowsLease, relative(dir,path), bytes, replace)
-    : durableFile(path, bytes, replace);
+  const save = (path, bytes, replace) => {
+    if (!windowsAddon) return durableFile(path, bytes, replace);
+    const parent=dirname(path);
+    let name;
+    if(sameWindowsDirectory(parent,dir))name=basename(path);
+    else if(basename(parent)==='usage-pending' && sameWindowsDirectory(dirname(parent),dir))
+      name=join('usage-pending',basename(path));
+    else throw Error('Open another managed session through Tiller.');
+    return windowsAddon.saveSession(windowsLease,name,bytes,replace);
+  };
   const {id, cwd, version} = JSON.parse(readMetadata('session.json'));
   if (version !== 1 || basename(dir) !== id)
     throw Error('The managed session identity is invalid.');
   if (process.platform === 'win32') {
     // Rust can store a verbatim Windows path while Node returns a DOS path.
     // Compare the actual directories, not their differently formatted names.
-    const actual=statSync(process.cwd(),{bigint:true}), project=statSync(cwd,{bigint:true});
-    if(!actual.isDirectory() || !project.isDirectory() || actual.ino===0n || project.ino===0n
-       || actual.dev!==project.dev || actual.ino!==project.ino)
+    if(!sameWindowsDirectory(process.cwd(),cwd))
       throw Error('The managed session belongs to another project.');
   } else if (realpathSync(process.cwd()) !== cwd) {
     throw Error('The managed session belongs to another project.');
@@ -190,7 +200,8 @@ export function installNativeWriter(Manager, dir, surface) {
   }
 
   const validate = path => {
-    if (dirname(path)!==dir || !basename(path).endsWith(suffix)) throw Error('Open another managed session through Tiller.');
+    const sameDir=windowsAddon ? sameWindowsDirectory(dirname(path),dir) : dirname(path)===dir;
+    if (!sameDir || !basename(path).endsWith(suffix)) throw Error('Open another managed session through Tiller.');
   };
   const proto=Manager.prototype;
   const unqueuedUsage=new Set();
