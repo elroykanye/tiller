@@ -214,7 +214,7 @@ impl Script {
     pub fn pin(&self) -> Result<Pin, String> {
         let args = self.arguments()?;
         let path = Path::new(&args[0]);
-        let (device, inode, sha256) = platform::fingerprint(path)?;
+        let (device, inode, digest) = platform::fingerprint(path)?;
         Ok(Pin {
             name: self.name.clone(),
             command: self.command.clone(),
@@ -222,7 +222,7 @@ impl Script {
             executable: args[0].clone(),
             device,
             inode,
-            sha256,
+            sha256: digest,
             asset_sha256: reserved_name(&self.name).then(|| sha256(ATLASSIAN_SOURCE)),
             files: if self.builtin {
                 Vec::new()
