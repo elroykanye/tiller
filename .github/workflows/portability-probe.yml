@@ -9,6 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  macos-intel-desktop-check:
+    if: "contains(github.event.head_commit.message, '[mac-desktop-probe]')"
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install UI dependencies
+        run: npm ci --prefix web
+      - name: Check desktop compilation
+        run: cargo check --locked -p tiller-desktop
   macos-intel-identity:
     if: "contains(github.event.head_commit.message, '[mac-identity-proof]')"
     runs-on: macos-15-intel
