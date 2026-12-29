@@ -9,6 +9,21 @@ permissions:
   contents: read
 
 jobs:
+  windows-connectors-proof:
+    if: "contains(github.event.head_commit.message, '[windows-connectors-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Windows connector identity and storage
+        run: |
+          cargo test --locked -p tiller-connectors scripts::platform::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p tiller-connectors tests::approval_history_survives_session_cleanup_and_omits_arguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   macos-settings-proof:
     if: "contains(github.event.head_commit.message, '[macos-settings-proof]')"
     runs-on: macos-latest
@@ -41,6 +56,7 @@ jobs:
       - name: Verify protected records and Linux compatibility
         run: |
           cargo test --locked -p tiller-native-sessions secure_file::tests
+          cargo test --locked -p tiller-connectors --lib
           cargo test --locked -p tiller-server record_paths::tests
           cargo test --locked -p tiller-server pi_project_options::tests
           cargo test --locked -p tiller-server records_sync::tests::rejects_bad_remote_and_protected_records
