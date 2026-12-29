@@ -29,10 +29,10 @@ use windows_sys::Win32::{
         TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS,
+        BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ADD_FILE, FILE_ALL_ACCESS,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_TRAVERSE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -160,7 +160,11 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            READ_CONTROL | FILE_READ_ATTRIBUTES,
+            READ_CONTROL
+                | FILE_READ_ATTRIBUTES
+                | FILE_LIST_DIRECTORY
+                | FILE_ADD_FILE
+                | FILE_TRAVERSE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             ptr::null(),
             OPEN_EXISTING,
@@ -315,5 +319,34 @@ mod tests {
         let guard = ensure(&private).unwrap();
         assert!(std::fs::rename(&private, root.path().join("moved")).is_err());
         drop(guard);
+    }
+
+    #[test]
+    fn relative_access_does_not_follow_a_replaced_path() {
+        use std::io::{Read, Write};
+        let root = tempfile::tempdir().unwrap();
+        let private = root.path().join("private");
+        let moved = root.path().join("moved");
+        let guard = ensure(&private).unwrap();
+        std::fs::write(private.join("message"), b"original").unwrap();
+        let dir = cap_std::fs::Dir::from_std_file(std::fs::File::from(guard));
+        std::fs::rename(&private, &moved).unwrap();
+        std::fs::create_dir(&private).unwrap();
+        std::fs::write(private.join("message"), b"replacement").unwrap();
+        let mut content = Vec::new();
+        dir.open("message")
+            .unwrap()
+            .read_to_end(&mut content)
+            .unwrap();
+        assert_eq!(content, b"original");
+        dir.create("new")
+            .unwrap()
+            .write_all(b"original directory")
+            .unwrap();
+        assert_eq!(
+            std::fs::read(moved.join("new")).unwrap(),
+            b"original directory"
+        );
+        assert!(!private.join("new").exists());
     }
 }
