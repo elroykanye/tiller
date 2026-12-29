@@ -6807,6 +6807,43 @@ signal.pidfd_send_signal(fd, getattr(signal, sys.argv[4]))
             )
             .await;
             signal("SIGKILL");
+            let old_claim = running["tasks"][0]["claim"].as_str().unwrap();
+            let old_key = format!("peer:{old_claim}");
+            let unknown =
+                wait_for(router, &url, |t| t["tasks"][0]["unknownClaim"] == old_claim).await;
+            assert_eq!(unknown["tasks"][0]["state"], "blocked");
+            let choice = tokio::time::timeout(Duration::from_secs(40), async {
+                loop {
+                    let history = request(router, &route, None).await;
+                    if let Some(choice) = history["mailRecovery"]["unknownDeliveries"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|delivery| {
+                            delivery["key"] == old_key && delivery["canDecide"] == true
+                        })
+                    {
+                        break choice.clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("matching cleanup decision was not offered");
+            let recovery = format!("{route}/mail/peer%3A{old_claim}/recovery");
+            let stale = call(router, &recovery, Some(json!({"action":"continue_without_redelivery","nonce":"00000000-0000-4000-8000-000000000000"}))).await;
+            assert_eq!(
+                stale.0,
+                StatusCode::CONFLICT,
+                "a stale delivery identity must not authorize recovery"
+            );
+            let decision = request(
+                router,
+                &recovery,
+                Some(json!({"action":"continue_without_redelivery","nonce":choice["nonce"]})),
+            )
+            .await;
+            assert_eq!(decision["recorded"], true);
             let stopped = wait_for(router, &url, |t| t["tasks"][0]["state"] == "stopped").await;
             assert_eq!(stopped["lanes"][0]["state"], "stopped");
             assert_eq!(stopped["tasks"][0]["id"], task);

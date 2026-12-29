@@ -771,6 +771,9 @@ pub(crate) fn apply(
             if lane["session"]["id"] != session_id || !lane["taskId"].is_null() {
                 return Err(conflict("Lane ownership changed before recovery"));
             }
+            if lane["stopRequested"].is_string() {
+                lane["state"] = json!("stopped");
+            }
             lane["stopRequested"] = Value::Null;
             let task = find(team, "tasks", &task_id)?;
             if task["laneId"] != lane_id
