@@ -9,6 +9,19 @@ permissions:
   contents: read
 
 jobs:
+  linux-pi-writer-proof:
+    if: "contains(github.event.head_commit.message, '[linux-pi-writer-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exercise the managed Pi writer on Linux
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix crates/desktop/pi
+          node --test tests/pi-native-writer.test.mjs
   windows-writer-addon-proof:
     if: "contains(github.event.head_commit.message, '[windows-writer-addon-proof]')"
     runs-on: windows-latest
