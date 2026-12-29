@@ -376,7 +376,9 @@ impl Engine {
         };
         command
             .arg("--import")
-            .arg(self.assets.join("pi-runtime.mjs"))
+            .arg(super::node_import_specifier(
+                &self.assets.join("pi-runtime.mjs"),
+            )?)
             .arg(pi.sdk.with_file_name("cli.js"))
             .env("WORKBENCH_PI_SDK", &pi.sdk)
             .env(

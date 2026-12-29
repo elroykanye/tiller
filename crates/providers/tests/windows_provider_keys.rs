@@ -71,7 +71,11 @@ async fn provider_catalog_and_rpc_receive_framed_keys() {
             use tokio::io::AsyncWriteExt;
             let mut child = tokio::process::Command::new(node)
                 .arg("--import")
-                .arg(profile.join("provider-assets/provider-keys.mjs"))
+                .arg(
+                    url::Url::from_file_path(profile.join("provider-assets/provider-keys.mjs"))
+                        .unwrap()
+                        .as_str(),
+                )
                 .arg(sdk_dir.join("cli.js"))
                 .env("WORKBENCH_PI_SDK", sdk_dir.join("sdk.js"))
                 .env("TILLER_PROVIDER_KEYS_STDIN_BYTES", frame.len().to_string())

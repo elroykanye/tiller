@@ -4,9 +4,13 @@
 #[path = "linux.rs"]
 mod platform;
 #[cfg(windows)]
+mod windows_helper;
+#[cfg(windows)]
 mod windows_history;
 #[cfg(windows)]
 mod windows_job;
+#[cfg(windows)]
+pub use windows_helper::run as run_windows_terminal_helper;
 
 use portable_pty::PtySize;
 use sha2::{Digest, Sha256};

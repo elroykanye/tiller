@@ -36,6 +36,19 @@ use tokio::{
 /// How long a model catalog read from Pi is reused before it is read again.
 const MODEL_CATALOG_FRESH: Duration = Duration::from_secs(60);
 
+fn node_import_specifier(path: &Path) -> Result<std::ffi::OsString, String> {
+    #[cfg(unix)]
+    {
+        Ok(path.as_os_str().to_owned())
+    }
+    #[cfg(windows)]
+    {
+        url::Url::from_file_path(path)
+            .map(|url| url.as_str().into())
+            .map_err(|_| "Could not resolve the Pi preload path.".into())
+    }
+}
+
 #[cfg(all(feature = "test-supervisor", not(debug_assertions)))]
 compile_error!("The test supervisor feature requires debug assertions");
 
@@ -953,7 +966,9 @@ impl Engine {
                 let mut command = self.command(&pi.node);
                 command
                     .arg("--import")
-                    .arg(self.assets.join("provider-keys.mjs"))
+                    .arg(node_import_specifier(
+                        &self.assets.join("provider-keys.mjs"),
+                    )?)
                     // The CLI beside the SDK, as chats use: the bundled cli.js carries its own copy of Pi's
                     // credential store, which the key module cannot reach.
                     .arg(pi.sdk.with_file_name("cli.js"))

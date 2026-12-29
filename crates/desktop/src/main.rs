@@ -29,6 +29,15 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    #[cfg(windows)]
+    if argument.as_deref() == Some(OsStr::new("--internal-terminal-helper")) {
+        let mut args = env::args_os().skip(2);
+        let history = args.next().ok_or("Missing terminal history path")?;
+        if args.next().is_some() {
+            return Err("Invalid terminal helper arguments".into());
+        }
+        std::process::exit(tiller_terminal::run_windows_terminal_helper(&history)?);
+    }
     if argument.as_deref() == Some(OsStr::new("--internal-attempt-supervisor")) {
         let args = env::args_os().skip(2).collect::<Vec<_>>();
         let code = tiller_providers::attempt_supervisor::run(&args)?;

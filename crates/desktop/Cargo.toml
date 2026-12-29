@@ -30,6 +30,9 @@ tiller-providers = { path = "../providers" }
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 
+[target.'cfg(windows)'.dependencies]
+tiller-terminal = { path = "../terminal" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 libc = "0.2"

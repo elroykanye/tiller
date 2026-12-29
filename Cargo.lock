@@ -3198,6 +3198,7 @@ dependencies = [
  "tiller-native-sessions",
  "tiller-providers",
  "tiller-server",
+ "tiller-terminal",
  "tokio",
  "tower",
  "wry",
@@ -3249,6 +3250,7 @@ dependencies = [
  "tempfile",
  "tiller-native-sessions",
  "tokio",
+ "url",
  "uuid",
 ]
 
