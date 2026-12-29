@@ -33,12 +33,12 @@ use windows_sys::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
                 GetSecurityInfo, SE_FILE_OBJECT,
             },
-            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-            GetSecurityDescriptorControl, GetSidLengthRequired, GetTokenInformation, INHERITED_ACE,
-            IsValidAcl, IsValidSid, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
-            SID, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner,
-            TokenUser, WinBuiltinAdministratorsSid,
+            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid,
+            GROUP_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl, GetSidLengthRequired,
+            GetTokenInformation, INHERITED_ACE, IsValidAcl, IsValidSid, OBJECT_INHERIT_ACE,
+            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT,
+            SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SID, TOKEN_INFORMATION_CLASS, TOKEN_OWNER,
+            TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser, WinBuiltinAdministratorsSid,
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
@@ -62,6 +62,83 @@ impl Drop for LocalMemory {
             }
         }
     }
+}
+
+/// Return whether replacing `original` with `replacement` would retain its owner,
+/// group, DACL and descriptor control flags. Refuse when either descriptor cannot
+/// be inspected; an inherited temporary ACL may otherwise broaden access.
+pub fn same_file_security(
+    original: &std::fs::File,
+    replacement: &std::fs::File,
+) -> io::Result<bool> {
+    struct Descriptor {
+        _memory: LocalMemory,
+        owner: PSID,
+        group: PSID,
+        acl: *mut ACL,
+        control: u16,
+    }
+    fn read(file: &std::fs::File) -> io::Result<Descriptor> {
+        let mut owner = ptr::null_mut();
+        let mut group = ptr::null_mut();
+        let mut acl = ptr::null_mut();
+        let mut security = ptr::null_mut();
+        // SAFETY: the file handle is live and the output pointers are writable.
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                &mut group,
+                &mut acl,
+                ptr::null_mut(),
+                &mut security,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let memory = LocalMemory(security);
+        let mut control = 0;
+        let mut revision = 0;
+        if security.is_null()
+            || owner.is_null()
+            || group.is_null()
+            || acl.is_null()
+            || unsafe {
+                IsValidSid(owner) == 0
+                    || IsValidSid(group) == 0
+                    || IsValidAcl(acl) == 0
+                    || GetSecurityDescriptorControl(security, &mut control, &mut revision) == 0
+            }
+        {
+            return Err(io::Error::other(
+                "Cannot inspect project settings permissions",
+            ));
+        }
+        Ok(Descriptor {
+            _memory: memory,
+            owner,
+            group,
+            acl,
+            control,
+        })
+    }
+    let first = read(original)?;
+    let second = read(replacement)?;
+    // SAFETY: both descriptors own validated SIDs and ACL buffers until the comparison ends.
+    Ok(unsafe {
+        first.control == second.control
+            && EqualSid(first.owner, second.owner) != 0
+            && EqualSid(first.group, second.group) != 0
+            && (*first.acl).AclSize == (*second.acl).AclSize
+            && std::slice::from_raw_parts(first.acl.cast::<u8>(), (*first.acl).AclSize as usize)
+                == std::slice::from_raw_parts(
+                    second.acl.cast::<u8>(),
+                    (*second.acl).AclSize as usize,
+                )
+    })
 }
 
 fn token_user() -> io::Result<Vec<usize>> {

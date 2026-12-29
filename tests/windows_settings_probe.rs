@@ -57,6 +57,28 @@ fn read_only_settings_are_not_replaced() {
 }
 
 #[test]
+fn custom_file_permissions_are_not_silently_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap();
+    let dir = platform::open_folder(&project, true).unwrap().unwrap();
+    let path = project.join(".pi/settings.json");
+    fs::write(&path, b"{\"compaction\":{\"enabled\":true}}\n").unwrap();
+    let output = std::process::Command::new("icacls.exe")
+        .arg(&path)
+        .arg("/inheritance:d")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "Could not configure ACL fixture: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, version, mode) = platform::read_file(Some(&dir)).unwrap();
+    assert!(platform::write_file(&dir, &json!({}), &version, mode).is_err());
+    assert!(fs::read_to_string(&path).unwrap().contains("compaction"));
+}
+
+#[test]
 fn settings_directory_does_not_follow_a_link() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

@@ -96,6 +96,24 @@ pub(super) fn write_file(
         serde_json::to_writer_pretty(&mut file, doc)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
+        if mode.is_some() {
+            let mut read_options = cap_std::fs::OpenOptions::new();
+            read_options.read(true).follow(FollowSymlinks::No);
+            let original = dir.open_with("settings.json", &read_options)?.into_std();
+            let metadata = original.metadata()?;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if !metadata.is_file()
+                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || !tiller_native_sessions::has_one_link(&original)?
+                || !tiller_native_sessions::windows_private_dir::same_file_security(
+                    &original, &file,
+                )?
+            {
+                return Err(io::Error::other(
+                    "Cannot safely preserve the current project settings permissions.",
+                ));
+            }
+        }
         drop(file);
         if read_file(Some(dir))?.1 != version {
             return Err(io::Error::other("Project settings changed while saving."));
