@@ -15,7 +15,9 @@ test('rejects a staging directory accessible to other users', async () => {
     } else {
       chmodSync(stage, 0o755);
     }
-    await assert.rejects(verifyStage(stage), /private and owned/);
+    await assert.rejects(verifyStage(stage), process.platform === 'win32'
+      ? /private and owned \(ACL check 1[1-9]\)/
+      : /private and owned/);
   } finally {
     rmSync(stage, {recursive:true, force:true});
   }
