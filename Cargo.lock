@@ -3529,6 +3529,7 @@ dependencies = [
  "shell-words",
  "tempfile",
  "tiller-channel",
+ "tiller-native-sessions",
  "tokio",
  "url",
 ]

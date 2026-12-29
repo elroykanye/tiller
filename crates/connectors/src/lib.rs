@@ -1,11 +1,12 @@
 pub mod scripts;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::BTreeMap,
     fs,
     io::{self, Read, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -592,17 +593,46 @@ impl Catalog {
 
 pub struct Store {
     root: PathBuf,
+    #[cfg(windows)]
+    _directory_guards: Vec<std::os::windows::io::OwnedHandle>,
+}
+
+#[cfg(windows)]
+fn private_store_guards(root: &Path) -> io::Result<Vec<std::os::windows::io::OwnedHandle>> {
+    let root = std::path::absolute(root)?;
+    let mut guards = tiller_native_sessions::windows_private_dir::ensure_tree(&root)?;
+    for name in ["operations", "stdio", "history"] {
+        guards.extend(tiller_native_sessions::windows_private_dir::ensure_tree(
+            &root.join(name),
+        )?);
+    }
+    Ok(guards)
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+
+#[cfg(windows)]
+fn sync_directory(path: &Path) -> io::Result<()> {
+    tiller_native_sessions::windows_private_dir::sync_directory(path)
 }
 
 impl Store {
     pub fn open(root: PathBuf) -> io::Result<Self> {
-        fs::create_dir_all(root.join("operations"))?;
-        fs::create_dir_all(root.join("stdio"))?;
-        fs::create_dir_all(root.join("history"))?;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        fs::set_permissions(root.join("operations"), fs::Permissions::from_mode(0o700))?;
-        fs::set_permissions(root.join("stdio"), fs::Permissions::from_mode(0o700))?;
-        fs::set_permissions(root.join("history"), fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(root.join("operations"))?;
+            fs::create_dir_all(root.join("stdio"))?;
+            fs::create_dir_all(root.join("history"))?;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+            fs::set_permissions(root.join("operations"), fs::Permissions::from_mode(0o700))?;
+            fs::set_permissions(root.join("stdio"), fs::Permissions::from_mode(0o700))?;
+            fs::set_permissions(root.join("history"), fs::Permissions::from_mode(0o700))?;
+        }
+        #[cfg(windows)]
+        let guards = private_store_guards(&root)?;
         // The desktop process holds the workspace lock before opening this store.
         for entry in fs::read_dir(root.join("operations"))? {
             let entry = entry?;
@@ -610,7 +640,11 @@ impl Store {
                 fs::remove_dir_all(entry.path())?;
             }
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            #[cfg(windows)]
+            _directory_guards: guards,
+        })
     }
 
     /// Attach a managed terminal to the connector directory prepared by its daemon.
@@ -618,7 +652,13 @@ impl Store {
         if !root.join("operations").is_dir() {
             return Err(io::Error::other("Connector service is unavailable"));
         }
-        Ok(Self { root })
+        #[cfg(windows)]
+        let guards = private_store_guards(&root)?;
+        Ok(Self {
+            root,
+            #[cfg(windows)]
+            _directory_guards: guards,
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -775,8 +815,15 @@ impl Store {
             return Ok(false);
         };
         let history = self.root.join("history").join(&approval.project);
-        fs::create_dir_all(&history)?;
-        fs::set_permissions(&history, fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(&history)?;
+            fs::set_permissions(&history, fs::Permissions::from_mode(0o700))?;
+        }
+        #[cfg(windows)]
+        let _history_guard = tiller_native_sessions::windows_private_dir::ensure_tree(
+            &std::path::absolute(&history)?,
+        )?;
         let receipt = history.join(format!("{nonce}.json"));
         let entry = DecisionRecord {
             nonce: nonce.to_owned(),
@@ -800,9 +847,9 @@ impl Store {
         }
         // The permission file is a hard link to the durable record. A tool cannot receive
         // permission before its decision has been written.
-        fs::File::open(&history)?.sync_all()?;
-        fs::File::open(self.root.join("history"))?.sync_all()?;
-        fs::File::open(&self.root)?.sync_all()?;
+        sync_directory(&history)?;
+        sync_directory(&self.root.join("history"))?;
+        sync_directory(&self.root)?;
         match fs::hard_link(receipt, dir.join("decision.json")) {
             Ok(()) => Ok(true),
             Err(error)
