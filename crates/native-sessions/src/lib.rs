@@ -21,6 +21,63 @@ pub struct Session {
     pub origin: Option<ForkOrigin>,
 }
 
+#[cfg(test)]
+mod claim_decision_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn matching_cleanup_decision_survives_reopen_and_rejects_stale_evidence() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(root.path());
+        let session = uuid::Uuid::new_v4().to_string();
+        let claim = uuid::Uuid::new_v4().to_string();
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let attempt = uuid::Uuid::new_v4().to_string();
+        registry.ensure_session(&session, root.path()).unwrap();
+        let dir = registry.directory(&session).unwrap();
+        let mail = dir.join("mail");
+        let recovery = mail.join("recovery");
+        fs::create_dir_all(&recovery).unwrap();
+        let key = format!("peer:{claim}");
+        let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let envelope = serde_json::json!({"version":1,"key":key,"target":session}).to_string();
+        let admission = serde_json::json!({"version":1,"session":session,"key":key,"nonce":nonce,"attempt":attempt}).to_string();
+        let envelope_hash = format!("{:x}", Sha256::digest(envelope.as_bytes()));
+        let admission_hash = format!("{:x}", Sha256::digest(admission.as_bytes()));
+        fs::write(mail.join(format!("{key}.json")), &envelope).unwrap();
+        fs::write(recovery.join(format!("admission-{hash}.json")), &admission).unwrap();
+        fs::write(dir.join(format!("claim-attempt-{claim}.json")), serde_json::json!({
+            "version":1,"session":session,"claim":claim,"attempt":attempt,"envelopeSha256":envelope_hash
+        }).to_string()).unwrap();
+        fs::write(dir.join(format!("claim-cleanup-{claim}.json")), serde_json::json!({
+            "version":1,"session":session,"claim":claim,"attempt":attempt,"nonce":nonce,
+            "admissionSha256":admission_hash,"envelopeSha256":envelope_hash,"localDescendantsReaped":true
+        }).to_string()).unwrap();
+        let stale = uuid::Uuid::new_v4().to_string();
+        assert!(
+            registry
+                .record_claim_no_redelivery(&session, &key, &stale, &stale)
+                .is_err()
+        );
+        registry
+            .record_claim_no_redelivery(&session, &key, &nonce, &nonce)
+            .unwrap();
+        let reopened = Registry::at(root.path());
+        assert!(reopened.no_redelivery(&session, &key).unwrap());
+        reopened
+            .record_claim_no_redelivery(&session, &key, &nonce, &nonce)
+            .unwrap();
+        fs::write(
+            &mail.join(format!("{key}.json")),
+            serde_json::json!({"version":1,"key":key,"target":session,"text":"changed"})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(reopened.no_redelivery(&session, &key).is_err());
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ForkOrigin {
     pub session: String,
