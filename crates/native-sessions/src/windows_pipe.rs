@@ -2,7 +2,7 @@
 use std::{
     ffi::c_void,
     io,
-    os::windows::io::{AsRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -103,4 +103,10 @@ pub fn authenticate_client(stream: &ServerStream) -> io::Result<Option<OwnedHand
 
 pub fn authenticate_server(stream: &ClientStream) -> io::Result<Option<OwnedHandle>> {
     authenticate(stream.as_raw_handle(), true)
+}
+
+/// Authenticate the server attached to a borrowed named-pipe client handle.
+/// Retain the returned process handle while trusting that connection.
+pub fn authenticate_server_handle(handle: BorrowedHandle<'_>) -> io::Result<Option<OwnedHandle>> {
+    authenticate(handle.as_raw_handle(), true)
 }
