@@ -133,7 +133,9 @@ jobs:
           cargo test --locked -p tiller-background-tasks --lib
           cargo test --locked -p tiller-native-sessions secure_file::tests::opens_regular_files_and_rejects_unsafe_aliases -- --exact
       - name: Exercise background task lifecycle with real processes
-        run: cargo test --locked -p tiller-background-tasks --test real_processes
+        run: |
+          cargo test --locked -p tiller-background-tasks --test linux_supervisor
+          cargo test --locked -p tiller-background-tasks --test real_processes
       - name: Check task warning display
         run: |
           npm ci --prefix web

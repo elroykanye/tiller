@@ -18,6 +18,7 @@ use std::{
 
 static STOP: AtomicBool = AtomicBool::new(false);
 pub(crate) const MAX_COMMAND_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const READY: &[u8] = b"TILLER_TASK_READY_V1\n";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,6 +176,15 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
         });
     }
     let mut leader = command.spawn()?;
+    if receipt
+        .write_all(READY)
+        .and_then(|_| receipt.flush())
+        .is_err()
+    {
+        // The parent may have disappeared after launch. Keep ownership and
+        // stop the task tree rather than abandoning it.
+        STOP.store(true, Ordering::Relaxed);
+    }
     let mut status = None;
     let mut stopped = false;
     let mut evidence_lost = false;

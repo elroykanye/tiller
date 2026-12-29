@@ -102,6 +102,8 @@ pub enum TaskPhase {
     Exited,
     /// The process exited without producing stdout or stderr.
     ExitedSilent,
+    /// The supervisor ended without evidence that its task and descendants settled.
+    Unknown,
 }
 
 impl TaskPhase {
@@ -194,6 +196,12 @@ struct Shared {
     tasks: RwLock<HashMap<Uuid, StoredTask>>,
 }
 
+enum PreparedCommand {
+    Platform(LaunchCommand),
+    #[cfg(target_os = "linux")]
+    Supervised(TaskCommand, Arc<platform::SupervisorConfig>),
+}
+
 #[derive(Clone)]
 pub struct TaskManager {
     output_filter: Option<fn(&str) -> bool>,
@@ -202,6 +210,8 @@ pub struct TaskManager {
     permission: Arc<dyn CommandPermission>,
     completion: mpsc::UnboundedSender<CompletionEvent>,
     shared: Arc<Shared>,
+    #[cfg(target_os = "linux")]
+    linux_supervisor: Option<Arc<platform::SupervisorConfig>>,
     #[cfg(test)]
     settlement_errors: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -222,6 +232,8 @@ impl TaskManager {
             shared: Arc::new(Shared {
                 tasks: RwLock::new(HashMap::new()),
             }),
+            #[cfg(target_os = "linux")]
+            linux_supervisor: None,
             #[cfg(test)]
             settlement_errors: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
@@ -233,7 +245,28 @@ impl TaskManager {
         self
     }
 
+    /// Use a dedicated helper that runs `run_linux_supervisor` for described commands.
+    #[cfg(target_os = "linux")]
+    pub fn with_linux_supervisor(
+        mut self,
+        executable: impl AsRef<Path>,
+        prefix: Vec<std::ffi::OsString>,
+    ) -> io::Result<Self> {
+        let executable = executable.as_ref().canonicalize()?;
+        if !executable.is_file() {
+            return Err(io::Error::other("Task supervisor is unavailable"));
+        }
+        self.linux_supervisor = Some(Arc::new(platform::SupervisorConfig { executable, prefix }));
+        Ok(self)
+    }
+
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchedTask, TaskError> {
+        #[cfg(target_os = "linux")]
+        if self.linux_supervisor.is_some() {
+            let mut command = TaskCommand::new("/usr/bin/sh");
+            command.arg("-c").arg(&request.script);
+            return self.launch_command(request, command).await;
+        }
         self.launch_with_result(request, platform::shell_command)
             .await
     }
@@ -244,6 +277,14 @@ impl TaskManager {
         request: LaunchRequest,
         command: TaskCommand,
     ) -> Result<LaunchedTask, TaskError> {
+        #[cfg(target_os = "linux")]
+        if let Some(supervisor) = self.linux_supervisor.clone() {
+            return self
+                .launch_prepared(request, |_| {
+                    Ok(PreparedCommand::Supervised(command, supervisor))
+                })
+                .await;
+        }
         self.launch_with(request, |_| command.into_command()).await
     }
 
@@ -259,8 +300,19 @@ impl TaskManager {
 
     async fn launch_with_result(
         &self,
-        mut request: LaunchRequest,
+        request: LaunchRequest,
         command: impl FnOnce(&LaunchRequest) -> io::Result<LaunchCommand>,
+    ) -> Result<LaunchedTask, TaskError> {
+        self.launch_prepared(request, |request| {
+            command(request).map(PreparedCommand::Platform)
+        })
+        .await
+    }
+
+    async fn launch_prepared(
+        &self,
+        mut request: LaunchRequest,
+        command: impl FnOnce(&LaunchRequest) -> io::Result<PreparedCommand>,
     ) -> Result<LaunchedTask, TaskError> {
         if request.chat_id.trim().is_empty() || request.script.trim().is_empty() {
             return Err(TaskError::Invalid(
@@ -282,7 +334,14 @@ impl TaskManager {
         let std_file = platform::create_output(&output_file, &self._output_guard)?;
         let file = File::from_std(std_file);
 
-        let (mut child, process) = platform::spawn(command(&request)?, &request.project_dir)?;
+        let (mut child, process) = match command(&request)? {
+            PreparedCommand::Platform(command) => platform::spawn(command, &request.project_dir)?,
+            #[cfg(target_os = "linux")]
+            PreparedCommand::Supervised(command, supervisor) => {
+                platform::spawn_supervised(command, &request.project_dir, task_id, &supervisor)
+                    .await?
+            }
+        };
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         let (output_tx, output_rx) = broadcast::channel(128);
@@ -597,12 +656,28 @@ impl Monitor {
         let _ = self.file.flush().await;
         let exit = exit.expect("monitor exits only after child wait");
         let elapsed_ms = millis(started.elapsed());
-        let status = TaskExitStatus {
-            success: !stopped && exit.success(),
-            code: exit.code(),
-            signal: platform::signal(&exit),
-            stopped,
+        let status = match platform::exit_status(&mut self.process, exit, stopped).await {
+            Ok(status) => status,
+            Err(_) => {
+                let mut tasks = self.shared.tasks.write().await;
+                if let Some(task) = tasks.get_mut(&self.task_id) {
+                    task.summary.phase = TaskPhase::Unknown;
+                    task.summary.status = None;
+                    task.summary.elapsed_ms = elapsed_ms;
+                    task.summary.warning = Some(
+                        "Tiller cannot confirm whether this task and its child processes stopped."
+                            .into(),
+                    );
+                    task.stop = None;
+                }
+                drop(tasks);
+                for acknowledgement in acknowledgements {
+                    let _ = acknowledgement.send(false);
+                }
+                return;
+            }
         };
+        let stop_confirmed = status.stopped;
         {
             let mut tasks = self.shared.tasks.write().await;
             if let Some(task) = tasks.get_mut(&self.task_id) {
@@ -624,7 +699,7 @@ impl Monitor {
             output_file: self.output_file,
         });
         for acknowledgement in acknowledgements {
-            let _ = acknowledgement.send(true);
+            let _ = acknowledgement.send(stop_confirmed);
         }
     }
 

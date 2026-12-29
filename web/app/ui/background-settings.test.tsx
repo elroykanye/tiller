@@ -127,6 +127,17 @@ it('explains the difference between waiting for output and a silent exit', async
   expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
 });
 
+it('shows an unconfirmed task outcome without offering stop', async () => {
+  vi.mocked(request).mockReset().mockResolvedValue({ tasks: [{
+    task_id: 'unknown', script: 'command', phase: 'unknown', elapsed_ms: 100,
+    warning: 'Tiller cannot confirm whether this task and its child processes stopped.',
+  }] });
+  render(<BackgroundSettings chat="unknown-task" />);
+  expect(await screen.findByText(/Outcome unknown/)).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('cannot confirm');
+  expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
+});
+
 it('keeps commands with their chats and never displays delayed output under another chat', async () => {
   let finish: (value: unknown) => void = () => {};
   vi.mocked(request).mockReset().mockImplementation(async (path, body) => {

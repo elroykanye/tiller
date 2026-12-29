@@ -80,6 +80,15 @@ pub(super) fn settled(job: &ProcessJob) -> io::Result<bool> {
     job.active_processes().map(|count| count == 0)
 }
 
-pub(super) fn signal(_status: &ExitStatus) -> Option<i32> {
-    None
+pub(super) async fn exit_status(
+    _process: &mut ProcessIdentity,
+    status: ExitStatus,
+    stopped: bool,
+) -> io::Result<super::TaskExitStatus> {
+    Ok(super::TaskExitStatus {
+        success: !stopped && status.success(),
+        code: status.code(),
+        signal: None,
+        stopped,
+    })
 }

@@ -22,7 +22,7 @@ function useAction(chat: string) {
 
 /** "3 min 20 s" instead of a raw millisecond count. */
 const formatElapsed = (ms: number) => { const s = Math.round(ms / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
-const phaseLabel = (phase: string) => ({ starting: 'Waiting for first output', running: 'Running', exited: 'Exited', exited_silent: 'Exited without output' } as Record<string, string>)[phase] ?? phase;
+const phaseLabel = (phase: string) => ({ starting: 'Waiting for first output', running: 'Running', exited: 'Exited', exited_silent: 'Exited without output', unknown: 'Outcome unknown' } as Record<string, string>)[phase] ?? phase;
 
 export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
   const [chats, setChats] = useState<Chat[]>([]);

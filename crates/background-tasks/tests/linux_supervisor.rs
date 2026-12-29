@@ -53,6 +53,9 @@ fn launch(script: &str) -> (Child, UnixStream, String) {
         .unwrap();
     reader.write_all(&bytes).unwrap();
     reader.shutdown(Shutdown::Write).unwrap();
+    let mut ready = [0u8; b"TILLER_TASK_READY_V1\n".len()];
+    reader.read_exact(&mut ready).unwrap();
+    assert_eq!(&ready, b"TILLER_TASK_READY_V1\n");
     (child, reader, attempt)
 }
 

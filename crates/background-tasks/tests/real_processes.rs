@@ -16,6 +16,50 @@ fn request(chat: &str, root: &std::path::Path, script: impl Into<String>) -> Lau
     }
 }
 
+fn supervise(manager: TaskManager) -> TaskManager {
+    #[cfg(target_os = "linux")]
+    {
+        manager
+            .with_linux_supervisor(env!("CARGO_BIN_EXE_tiller-background-supervisor"), vec![])
+            .unwrap()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        manager
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn missing_supervisor_receipt_does_not_report_a_successful_completion() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender)
+        .unwrap()
+        .with_linux_supervisor("/bin/sh", vec!["-c".into(), "exit 0".into()])
+        .unwrap();
+    let task = manager
+        .launch(request("chat", project.path(), "true"))
+        .await
+        .unwrap();
+    let row = timeout(Duration::from_secs(5), async {
+        loop {
+            let row = manager.list("chat").await.into_iter().next().unwrap();
+            if row.phase == TaskPhase::Unknown {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("missing unknown status");
+    assert!(row.status.is_none());
+    assert!(row.warning.as_deref().unwrap().contains("cannot confirm"));
+    assert!(events.try_recv().is_err());
+    assert!(manager.stop("chat", task.task_id).await.is_err());
+}
+
 #[cfg(target_os = "linux")]
 fn process_is_live(pid: i32) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -91,6 +135,7 @@ async fn stopping_one_handle_preserves_another_process_in_the_same_chat() {
     let (sender, mut events) = mpsc::unbounded_channel();
     let manager =
         TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let manager = supervise(manager);
     let mut first = manager
         .launch(request(
             "chat",
@@ -158,6 +203,7 @@ async fn real_process_lifecycle_streams_stops_descendants_and_routes_completion(
     });
     let (event_tx, mut events) = mpsc::unbounded_channel();
     let manager = TaskManager::open(output.path(), permission, event_tx).unwrap();
+    let manager = supervise(manager);
 
     let mut streamed = manager
         .launch(request(
@@ -301,6 +347,7 @@ async fn stopping_a_task_after_the_shell_exits_still_stops_its_child() {
     let (sender, mut events) = mpsc::unbounded_channel();
     let manager =
         TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let manager = supervise(manager);
     let mut task = manager
         .launch(request(
             "chat",
@@ -354,6 +401,7 @@ async fn child_without_inherited_output_remains_stoppable_after_shell_exits() {
     let (sender, mut events) = mpsc::unbounded_channel();
     let manager =
         TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let manager = supervise(manager);
     let pid_file = project.path().join("child.pid");
     let task = manager
         .launch(request(
