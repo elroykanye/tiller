@@ -81,10 +81,11 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path as FsPath, PathBuf},
     process::Stdio,
     sync::{
@@ -436,6 +437,12 @@ async fn install_update(
             "An update is already in progress.",
         ));
     }
+    #[cfg(not(target_os = "linux"))]
+    return Err(error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Automatic updates are not available on this platform yet. Install the latest release manually.",
+    ));
+    #[cfg(target_os = "linux")]
     if !FsPath::new("/usr/bin/pkexec").is_file()
         || !FsPath::new("/usr/bin/apt-get").is_file()
         || !FsPath::new("/usr/bin/dpkg-deb").is_file()
@@ -458,6 +465,7 @@ async fn install_update(
     });
     Ok(Json(json!({"started":true,"state":"checking"})))
 }
+#[cfg(target_os = "linux")]
 async fn run_update(app: &App) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let arch = match std::env::consts::ARCH {
@@ -510,6 +518,22 @@ async fn run_update(app: &App) -> Result<(), String> {
         Ok(status) if status.success() => Ok(()),
         Ok(_) => Err("The system package manager did not install the update.".into()),
         Err(_) => Err("Could not start the system package manager.".into()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn run_update(_app: &App) -> Result<(), String> {
+    Err("Automatic updates are not available on this platform yet.".into())
+}
+
+fn sync_state_directory(path: &FsPath) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        tiller_native_sessions::windows_private_dir::sync_directory(path)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::File::open(path)?.sync_all()
     }
 }
 
@@ -3086,8 +3110,7 @@ async fn retry_initial_run(
             .file
             .parent()
             .ok_or_else(|| io::Error::other("No state directory"))
-            .and_then(fs::File::open)
-            .and_then(|directory| directory.sync_all())
+            .and_then(sync_state_directory)
         {
             return Err(error(
                 StatusCode::CONFLICT,
@@ -3562,8 +3585,7 @@ async fn deliver_message_inner(
             .file
             .parent()
             .ok_or_else(|| io::Error::other("No state directory"))
-            .and_then(fs::File::open)
-            .and_then(|directory| directory.sync_all())
+            .and_then(sync_state_directory)
     {
         return Err(error(
             StatusCode::CONFLICT,
@@ -4283,8 +4305,7 @@ async fn stop_run_turn(
             .file
             .parent()
             .ok_or_else(|| io::Error::other("No state directory"))
-            .and_then(fs::File::open)
-            .and_then(|directory| directory.sync_all())
+            .and_then(sync_state_directory)
         {
             jobs.get_mut(&id).unwrap().stop_known_unsent = true;
             return Err(error(
@@ -4441,8 +4462,7 @@ async fn stop_chat_turn(
                 .file
                 .parent()
                 .ok_or_else(|| io::Error::other("No state directory"))
-                .and_then(fs::File::open)
-                .and_then(|directory| directory.sync_all())
+                .and_then(sync_state_directory)
             {
                 return Err(error(
                     StatusCode::CONFLICT,
@@ -4680,7 +4700,9 @@ async fn reply_action(
                     "Could not check the previous session.",
                 )
             })?;
+            #[cfg(unix)]
             use std::os::unix::fs::OpenOptionsExt;
+            #[cfg(unix)]
             let writer = fs::File::options()
                 .read(true)
                 .write(true)
@@ -4689,6 +4711,18 @@ async fn reply_action(
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(directory.join("writer.lock"))
                 .map_err(|_| error(StatusCode::CONFLICT, "Could not check the session writer."))?;
+            #[cfg(windows)]
+            let _writer_directory =
+                tiller_native_sessions::windows_private_dir::open_session_directory(&directory)
+                    .map_err(|_| {
+                        error(StatusCode::CONFLICT, "Could not check the session writer.")
+                    })?;
+            #[cfg(windows)]
+            let writer = tiller_native_sessions::windows_private_dir::open_lock_file(
+                &_writer_directory,
+                std::ffi::OsStr::new("writer.lock"),
+            )
+            .map_err(|_| error(StatusCode::CONFLICT, "Could not check the session writer."))?;
             if !writer
                 .metadata()
                 .map_err(|_| error(StatusCode::CONFLICT, "Could not check the session writer."))?
@@ -4742,8 +4776,7 @@ async fn reply_action(
                 .file
                 .parent()
                 .ok_or_else(|| io::Error::other("No state directory"))
-                .and_then(fs::File::open)
-                .and_then(|directory| directory.sync_all())
+                .and_then(sync_state_directory)
             {
                 data.chats[index].busy = true;
                 return Err(error(
@@ -4925,8 +4958,7 @@ async fn reply_action(
                 .file
                 .parent()
                 .ok_or_else(|| io::Error::other("No state directory"))
-                .and_then(fs::File::open)
-                .and_then(|directory| directory.sync_all())
+                .and_then(sync_state_directory)
             {
                 return Err(error(
                     StatusCode::CONFLICT,
@@ -5645,8 +5677,7 @@ fn schedule(app: Arc<App>) -> std::pin::Pin<Box<dyn std::future::Future<Output =
             .file
             .parent()
             .ok_or_else(|| io::Error::other("No state directory"))
-            .and_then(fs::File::open)
-            .and_then(|directory| directory.sync_all())
+            .and_then(sync_state_directory)
         {
             eprintln!(
                 "Could not confirm run admission storage; no provider was started: {}",
@@ -5985,8 +6016,7 @@ async fn finish_job(
                     app.file
                         .parent()
                         .ok_or_else(|| io::Error::other("No state directory"))
-                        .and_then(fs::File::open)
-                        .and_then(|directory| directory.sync_all())
+                        .and_then(sync_state_directory)
                 } else {
                     Ok(())
                 }
@@ -6976,8 +7006,7 @@ async fn observed_turn(
         app.file
             .parent()
             .ok_or_else(|| io::Error::other("No state directory"))
-            .and_then(fs::File::open)
-            .and_then(|directory| directory.sync_all())
+            .and_then(sync_state_directory)
             .map_err(
                 |_| "Could not confirm the prepared input was saved; no provider was started.",
             )?;
@@ -7002,8 +7031,7 @@ async fn observed_turn(
         app.file
             .parent()
             .ok_or_else(|| io::Error::other("No state directory"))
-            .and_then(fs::File::open)
-            .and_then(|directory| directory.sync_all())
+            .and_then(sync_state_directory)
             .map_err(|_| TurnError::NotStarted {
                 message:
                     "Could not confirm the supervised attempt was saved; no provider was started."
@@ -10377,32 +10405,49 @@ pub fn claude_executable() -> PathBuf {
     if let Some(path) = env::var_os("WORKBENCH_CLAUDE") {
         return path.into();
     }
+    #[cfg(unix)]
     let executable = |path: &FsPath| {
         path.metadata()
             .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
     };
+    #[cfg(windows)]
+    let executable = |path: &FsPath| path.is_file();
+    #[cfg(windows)]
+    let names = ["claude.exe", "claude.cmd"];
+    #[cfg(not(windows))]
+    let names = ["claude"];
     if let Some(path) = env::var_os("PATH").and_then(|path| {
         env::split_paths(&path)
             .filter(|folder| folder.is_absolute())
-            .map(|folder| folder.join("claude"))
+            .flat_map(|folder| names.into_iter().map(move |name| folder.join(name)))
             .find(|file| executable(file))
     }) {
         return path;
     }
     if let Some(home) = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
     {
-        let local = home.join(".local/bin/claude");
-        if executable(&local) {
-            return local;
+        for name in names {
+            let local = home.join(".local/bin").join(name);
+            if executable(&local) {
+                return local;
+            }
         }
         let architecture = match env::consts::ARCH {
             "x86_64" => "x64",
             "aarch64" => "arm64",
             _ => return "claude".into(),
         };
-        let suffix = format!("-linux-{architecture}");
+        let platform = if cfg!(windows) {
+            "win32"
+        } else if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let suffix = format!("-{platform}-{architecture}");
         let mut candidates = Vec::new();
         for extensions in [".vscode/extensions", ".vscode-insiders/extensions"] {
             let Ok(entries) = fs::read_dir(home.join(extensions)) else {
@@ -10424,7 +10469,14 @@ pub fn claude_executable() -> PathBuf {
                 else {
                     continue;
                 };
-                let binary = entry.path().join("resources/native-binary/claude");
+                let binary = entry
+                    .path()
+                    .join("resources/native-binary")
+                    .join(if cfg!(windows) {
+                        "claude.exe"
+                    } else {
+                        "claude"
+                    });
                 if parts.len() == 3 && executable(&binary) {
                     candidates.push((parts, binary));
                 }
