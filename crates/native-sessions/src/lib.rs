@@ -2,8 +2,6 @@
 mod file_revision;
 pub mod mail_filename;
 pub mod process_identity;
-#[cfg(target_os = "macos")]
-pub mod writer_lock_macos;
 mod secure_file;
 #[cfg(windows)]
 pub mod windows_job;
@@ -13,6 +11,8 @@ pub mod windows_pipe;
 pub mod windows_private_dir;
 #[cfg(windows)]
 pub mod windows_process_identity;
+#[cfg(target_os = "macos")]
+pub mod writer_lock_macos;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(unix)]
@@ -98,6 +98,8 @@ pub struct Registry(
 pub struct ManagedWriterGuard {
     _writer: File,
     _admission: File,
+    #[cfg(windows)]
+    _directory: std::os::windows::io::OwnedHandle,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -148,6 +150,39 @@ mod claim_decision_tests {
             io::ErrorKind::WouldBlock
         );
         assert_eq!(fs::read(unresolved).unwrap(), b"pending");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fresh_writer_pins_session_and_respects_existing_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(&root.path().join("profile"));
+        let session = registry.create(root.path()).unwrap();
+        let dir = registry.directory(&session.id).unwrap();
+        let existing = registry.lock_admission(&session.id).unwrap();
+        assert_eq!(
+            registry
+                .lock_fresh_writer(&session.id)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(existing);
+        let guard = registry.lock_fresh_writer(&session.id).unwrap();
+        assert!(fs::rename(&dir, dir.with_extension("moved")).is_err());
+        drop(guard);
+        let claim = dir.join("claim-reservation.json");
+        fs::write(&claim, b"pending").unwrap();
+        assert_eq!(
+            registry
+                .lock_fresh_writer(&session.id)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read(claim).unwrap(), b"pending");
     }
 
     #[cfg(windows)]
@@ -1034,20 +1069,72 @@ impl Registry {
     /// Acquire a fresh managed writer only when no earlier operation needs
     /// reconciliation. Supervised inherited reservations use their own path.
     pub fn lock_fresh_writer(&self, id: &str) -> io::Result<ManagedWriterGuard> {
-        let admission = self.lock_admission(id)?;
-        let mut options = File::options();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let writer =
-            secure_file::open_no_follow(&mut options, &self.directory(id)?.join("writer.lock"))?;
-        #[cfg(unix)]
+        #[cfg(windows)]
         {
-            use std::os::unix::fs::MetadataExt;
-            if writer.metadata()?.nlink() != 1 {
-                return Err(io::Error::other("Invalid transcript writer lock"));
+            return self.lock_fresh_writer_windows(id);
+        }
+        #[cfg(not(windows))]
+        {
+            let admission = self.lock_admission(id)?;
+            let mut options = File::options();
+            options.read(true).write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let writer = secure_file::open_no_follow(
+                &mut options,
+                &self.directory(id)?.join("writer.lock"),
+            )?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if writer.metadata()?.nlink() != 1 {
+                    return Err(io::Error::other("Invalid transcript writer lock"));
+                }
+            }
+            writer.try_lock().map_err(|problem| match problem {
+                std::fs::TryLockError::WouldBlock => {
+                    io::Error::new(io::ErrorKind::WouldBlock, "Transcript has an active writer")
+                }
+                std::fs::TryLockError::Error(error) => error,
+            })?;
+            Ok(ManagedWriterGuard {
+                _writer: writer,
+                _admission: admission,
+            })
+        }
+    }
+
+    #[cfg(windows)]
+    fn lock_fresh_writer_windows(&self, id: &str) -> io::Result<ManagedWriterGuard> {
+        let directory = windows_private_dir::open_session_directory(&self.directory(id)?)?;
+        let admission = windows_private_dir::open_lock_file(
+            &directory,
+            std::ffi::OsStr::new("admission.lock"),
+        )?;
+        admission.try_lock().map_err(|problem| match problem {
+            std::fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Transcript is completing other work",
+            ),
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        // Inspect recovery markers relative to the same retained directory.
+        // A broken link or any other object at either name blocks a new writer.
+        let dir = cap_std::fs::Dir::from_std_file(File::from(directory.try_clone()?));
+        for name in ["admission-unresolved.json", "claim-reservation.json"] {
+            match dir.symlink_metadata(name) {
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "Transcript has unresolved earlier work",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
             }
         }
+        let writer =
+            windows_private_dir::open_lock_file(&directory, std::ffi::OsStr::new("writer.lock"))?;
         writer.try_lock().map_err(|problem| match problem {
             std::fs::TryLockError::WouldBlock => {
                 io::Error::new(io::ErrorKind::WouldBlock, "Transcript has an active writer")
@@ -1057,6 +1144,7 @@ impl Registry {
         Ok(ManagedWriterGuard {
             _writer: writer,
             _admission: admission,
+            _directory: directory,
         })
     }
 
