@@ -9,6 +9,21 @@ permissions:
   contents: read
 
 jobs:
+  channel-proof:
+    if: "contains(github.event.head_commit.message, '[channel-proof]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test channel behavior and path protections
+        run: cargo test --locked -p tiller-channel
   macos-intel-desktop-check:
     if: "contains(github.event.head_commit.message, '[mac-desktop-probe]')"
     runs-on: macos-15-intel
@@ -25,6 +40,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install UI dependencies
         run: npm ci --prefix web
+      - name: Test channel behavior and path protections
+        run: cargo test --locked -p tiller-channel
       - name: Check desktop compilation
         run: cargo check --locked -p tiller-desktop
   macos-intel-identity:

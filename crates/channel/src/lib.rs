@@ -1,7 +1,9 @@
 //! Files shared with say.sh and hear.sh. Each message has a date and physical line number.
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use regex::Regex;
-use rustix::fs::{Mode, OFlags, ResolveFlags, mkdirat, openat, openat2};
+use rustix::fs::{Mode, OFlags, mkdirat, openat};
+#[cfg(target_os = "linux")]
+use rustix::fs::{ResolveFlags, openat2};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -284,32 +286,82 @@ pub struct Channel {
     dir: File,
     pub relative_path: &'static str,
 }
+
+#[cfg(target_os = "linux")]
+fn open_project_directory(root: &Path, flags: OFlags) -> io::Result<File> {
+    Ok(openat2(
+        rustix::fs::CWD,
+        root,
+        flags,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )?
+    .into())
+}
+
+#[cfg(target_os = "linux")]
+fn open_existing_channel(base: &File, path: &str, flags: OFlags) -> io::Result<File> {
+    Ok(openat2(
+        base,
+        path,
+        flags,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+    )?
+    .into())
+}
+
+// macOS has openat but not Linux's openat2. Keep each directory open and
+// reject a symlink at every component instead of resolving a joined path.
+#[cfg(target_os = "macos")]
+fn open_project_directory(root: &Path, flags: OFlags) -> io::Result<File> {
+    use std::path::Component;
+    let start = if root.is_absolute() { "/" } else { "." };
+    let mut dir = File::from(openat(
+        rustix::fs::CWD,
+        start,
+        flags | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?);
+    for component in root.components() {
+        let part = match component {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir => std::ffi::OsStr::new(".."),
+            Component::Normal(part) => part,
+            Component::Prefix(_) => return Err(invalid("Invalid project path.")),
+        };
+        dir = openat(&dir, part, flags | OFlags::NOFOLLOW, Mode::empty())?.into();
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "macos")]
+fn open_existing_channel(base: &File, path: &str, flags: OFlags) -> io::Result<File> {
+    use std::path::Component;
+    let mut dir = base.try_clone()?;
+    for component in Path::new(path).components() {
+        let Component::Normal(part) = component else {
+            return Err(invalid("Invalid channel path."));
+        };
+        dir = openat(&dir, part, flags | OFlags::NOFOLLOW, Mode::empty())?.into();
+    }
+    Ok(dir)
+}
+
 impl Channel {
     pub fn project(root: &Path, create: bool) -> io::Result<Self> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let base = openat2(
-            rustix::fs::CWD,
-            root,
-            flags,
-            Mode::empty(),
-            ResolveFlags::NO_SYMLINKS,
-        )?;
+        let base = open_project_directory(root, flags)?;
         let existing = "tasks/active/_SPRINT48-COMMS";
-        match openat2(
-            &base,
-            existing,
-            flags,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        ) {
+        match open_existing_channel(&base, existing, flags) {
             Ok(fd) => {
                 return Ok(Self {
-                    dir: fd.into(),
+                    dir: fd,
                     relative_path: existing,
                 });
             }
-            Err(rustix::io::Errno::NOENT) => (),
-            Err(e) => return Err(e.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
         }
         let mut parent = base;
         for name in [".tiller", "channel"] {
@@ -319,10 +371,10 @@ impl Channel {
                     Err(e) => return Err(e.into()),
                 }
             }
-            parent = openat(&parent, name, flags | OFlags::NOFOLLOW, Mode::empty())?;
+            parent = openat(&parent, name, flags | OFlags::NOFOLLOW, Mode::empty())?.into();
         }
         Ok(Self {
-            dir: parent.into(),
+            dir: parent,
             relative_path: ".tiller/channel",
         })
     }
@@ -540,6 +592,7 @@ mod human_recipient {
             std::env::temp_dir().join(format!("tiller-channel-human-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         let channel = Channel::project(&root, true).unwrap();
         channel.send(&letter("HUMAN")).unwrap();
         channel.send(&letter("ELROY")).unwrap();
@@ -554,6 +607,34 @@ mod human_recipient {
             .collect();
         assert_eq!(to, ["HUMAN", "HUMAN"]);
         assert!(text.lines().all(|l| l.contains("MGR -> HUMAN |")), "{text}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinked_channel_directories_and_hardlinked_files() {
+        use std::os::unix::fs::symlink;
+        let root =
+            std::env::temp_dir().join(format!("tiller-channel-links-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir_all(root.join("tasks/active")).unwrap();
+        symlink(&outside, root.join("tasks/active/_SPRINT48-COMMS")).unwrap();
+        assert!(Channel::project(&root, true).is_err());
+        assert!(!root.join(".tiller").exists());
+        std::fs::remove_file(root.join("tasks/active/_SPRINT48-COMMS")).unwrap();
+        symlink(&outside, root.join(".tiller")).unwrap();
+        assert!(Channel::project(&root, true).is_err());
+        assert!(!outside.join("channel").exists());
+        std::fs::remove_file(root.join(".tiller")).unwrap();
+        let channel = Channel::project(&root, true).unwrap();
+        let secret = outside.join("message");
+        std::fs::write(&secret, b"unchanged").unwrap();
+        std::fs::hard_link(&secret, root.join(".tiller/channel/.chat.lock")).unwrap();
+        assert!(channel.send(&letter("HUMAN")).is_err());
+        assert_eq!(std::fs::read(&secret).unwrap(), b"unchanged");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
