@@ -18,6 +18,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(contents, b"private");
     dir.write_atomic_durable("state.json", b"durable")?;
     dir.sync_all()?;
+    // Pi, npm and other existing components also create files themselves.
+    // Check whether the directory keeps those files private without silently
+    // assuming a protected parent implies private children on Windows.
+    std::fs::write(root.join("native-child"), b"created by another component")?;
+    assert!(
+        dir.open_file("native-child").is_ok(),
+        "ordinary child creation did not inherit a private ACL"
+    );
     assert!(
         dir.create("token").is_err(),
         "exclusive creation must not replace a file"
