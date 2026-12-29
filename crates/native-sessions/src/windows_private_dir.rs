@@ -157,6 +157,15 @@ pub fn create_new(path: &Path) -> io::Result<OwnedHandle> {
     Ok(handle)
 }
 
+/// Open an existing private directory without creating a missing one.
+pub fn open_existing(path: &Path) -> io::Result<OwnedHandle> {
+    let user = token_user()?;
+    let sid = token_sid(&user);
+    let handle = open_directory(path, None, false)?;
+    verify_acl(&handle, sid, AclKind::Root)?;
+    Ok(handle)
+}
+
 fn open_directory(
     path: &Path,
     security: Option<&LocalMemory>,
@@ -494,6 +503,11 @@ mod tests {
         assert!(create_new(&stage).is_err());
         assert_eq!(std::fs::read(stage.join("retained")).unwrap(), b"existing");
         drop(guard);
+        let reopened = open_existing(&stage).unwrap();
+        drop(reopened);
+        let missing = profile.join("missing");
+        assert!(open_existing(&missing).is_err());
+        assert!(!missing.exists());
     }
 
     #[test]
