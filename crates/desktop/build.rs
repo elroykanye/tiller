@@ -1,7 +1,8 @@
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -23,7 +24,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", web.join("public").display());
     }
 
-    let status = Command::new("npm")
+    let status = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
         .args(["run", "build:desktop"])
         .current_dir(&web)
         .status()
@@ -60,9 +61,14 @@ fn bundle_pi() {
             .expect("bundled Pi dependency lock")
             .hash(&mut hash);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
-        "macos-pi-tar-v1".hash(&mut hash);
+        if cfg!(windows) {
+            "windows-pi-tar-v1"
+        } else {
+            "macos-pi-tar-v1"
+        }
+        .hash(&mut hash);
         let node_stager = root.join("../../../scripts/stage-node-runtime.py");
         println!("cargo:rerun-if-changed={}", node_stager.display());
         fs::read(node_stager)
@@ -73,7 +79,7 @@ fn bundle_pi() {
     assert_eq!(
         env::var("TARGET").ok(),
         env::var("HOST").ok(),
-        "Build the bundled Linux runtime on its target architecture."
+        "Build the bundled Pi runtime on its target architecture."
     );
     let id = format!("{:016x}", hash.finish());
     println!("cargo:rustc-env=TILLER_PI_BUNDLE_ID={id}");
@@ -83,17 +89,31 @@ fn bundle_pi() {
     }
     // npm and both patchers work only in a private disposable tree, never the source checkout or an installed profile.
     let stage = out.join(format!("pi-stage-{id}-{}", std::process::id()));
+    #[cfg(unix)]
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&stage)
         .expect("create private Pi staging tree");
-    struct Staging(PathBuf);
+    #[cfg(windows)]
+    let stage_guard = tiller_native_sessions::windows_private_dir::create_new(&stage)
+        .expect("create private Pi staging tree");
+    struct Staging {
+        path: PathBuf,
+        #[cfg(windows)]
+        guard: Option<std::os::windows::io::OwnedHandle>,
+    }
     impl Drop for Staging {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            #[cfg(windows)]
+            drop(self.guard.take());
+            let _ = fs::remove_dir_all(&self.path);
         }
     }
-    let _staging = Staging(stage.clone());
+    let _staging = Staging {
+        path: stage.clone(),
+        #[cfg(windows)]
+        guard: Some(stage_guard),
+    };
     fs::create_dir_all(stage.join("claude-code-pi/src"))
         .expect("create Pi bridge staging directory");
     for name in [
@@ -105,7 +125,7 @@ fn bundle_pi() {
     ] {
         fs::copy(root.join(name), stage.join(name)).expect("copy pinned Pi staging input");
     }
-    let status = Command::new("npm")
+    let status = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
         .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
         .current_dir(&stage)
         .status()
@@ -129,24 +149,29 @@ fn bundle_pi() {
             "Could not verify and apply the pinned Pi patch: {name}"
         );
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let architecture = match env::consts::ARCH {
             "aarch64" => "arm64",
             "x86_64" => "x64",
-            other => panic!("Unsupported macOS architecture: {other}"),
+            other => panic!("Unsupported runtime architecture: {other}"),
         };
         let stager = root.join("../../../scripts/stage-node-runtime.py");
-        let status = Command::new("python3")
+        let status = Command::new(if cfg!(windows) { "python" } else { "python3" })
             .arg(stager)
             .arg("--stage")
             .arg(&stage)
-            .args(["--platform", "darwin", "--arch", architecture])
+            .args([
+                "--platform",
+                if cfg!(windows) { "win" } else { "darwin" },
+                "--arch",
+                architecture,
+            ])
             .status()
             .expect("Python 3 is required to stage the pinned macOS Node runtime");
         assert!(status.success(), "Could not stage the macOS Node runtime.");
     }
-    let staged_archive = archive.with_extension("tmp");
+    let staged_archive = archive.with_extension(format!("{}.tmp", std::process::id()));
     struct StagedArchive(PathBuf);
     impl Drop for StagedArchive {
         fn drop(&mut self) {
@@ -154,7 +179,7 @@ fn bundle_pi() {
         }
     }
     let _staged_archive = StagedArchive(staged_archive.clone());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let status = Command::new("tar")
         .arg("-C")
         .arg(&stage)
@@ -173,10 +198,12 @@ fn bundle_pi() {
         .arg("claude-code-pi")
         .status()
         .expect("tar and gzip are required to package Pi");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     assert!(status.success(), "Could not archive the Pi runtime.");
     #[cfg(target_os = "macos")]
     archive_macos_bundle(&stage, &staged_archive).expect("Could not archive the Pi runtime");
+    #[cfg(windows)]
+    archive_windows_bundle(&stage, &staged_archive).expect("Could not archive the Pi runtime");
     fs::rename(staged_archive, archive).expect("publish Pi bundle");
 }
 
@@ -216,6 +243,66 @@ fn archive_macos_bundle(stage: &Path, output: &Path) -> std::io::Result<()> {
     archive.follow_symlinks(false);
     for name in ["node_modules", "claude-code-pi"] {
         append(&mut archive, &root, &root.join(name))?;
+    }
+    archive.into_inner()?.finish()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn archive_windows_bundle(stage: &Path, output: &Path) -> std::io::Result<()> {
+    use flate2::{Compression, GzBuilder};
+    use std::{collections::HashSet, io};
+    use tar::{Builder, HeaderMode};
+
+    fn append<W: io::Write>(
+        archive: &mut Builder<W>,
+        root: &Path,
+        path: &Path,
+        parents: &mut HashSet<PathBuf>,
+    ) -> io::Result<()> {
+        let target = path.canonicalize()?;
+        if !target.starts_with(root) {
+            return Err(io::Error::other(
+                "Pi bundle link leaves its staging directory",
+            ));
+        }
+        let metadata = fs::metadata(path)?;
+        let name = path.strip_prefix(root).map_err(io::Error::other)?;
+        if metadata.is_dir() {
+            if !parents.insert(target.clone()) {
+                return Err(io::Error::other("Pi bundle contains a directory cycle"));
+            }
+            // Materialize internal links: installing the archive must not require
+            // Windows symlink privileges or leave a junction in the profile.
+            archive.append_path_with_name(path, name)?;
+            let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                append(archive, root, &entry.path(), parents)?;
+            }
+            parents.remove(&target);
+        } else if metadata.is_file() {
+            archive.append_path_with_name(path, name)?;
+        } else {
+            return Err(io::Error::other(
+                "Pi bundle contains an unsupported file type",
+            ));
+        }
+        Ok(())
+    }
+
+    let root = stage.canonicalize()?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    let encoder = GzBuilder::new().mtime(0).write(file, Compression::fast());
+    let mut archive = Builder::new(encoder);
+    archive.mode(HeaderMode::Deterministic);
+    archive.follow_symlinks(true);
+    let mut parents = HashSet::new();
+    for name in ["node_modules", "claude-code-pi"] {
+        append(&mut archive, &root, &root.join(name), &mut parents)?;
     }
     archive.into_inner()?.finish()?;
     Ok(())

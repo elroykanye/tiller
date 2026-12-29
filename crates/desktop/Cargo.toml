@@ -42,6 +42,11 @@ security-framework = "3.7"
 flate2 = "1"
 tar = "0.4"
 
+[target.'cfg(windows)'.build-dependencies]
+flate2 = "1"
+tar = "0.4"
+tiller-native-sessions = { path = "../native-sessions" }
+
 [dev-dependencies]
 tiller-server = { path = "../server", features = ["test-supervisor"] }
 libc = "0.2"

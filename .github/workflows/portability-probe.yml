@@ -9,6 +9,67 @@ permissions:
   contents: read
 
 jobs:
+  windows-bundle-build:
+    if: "contains(github.event.head_commit.message, '[windows-bundle-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and inspect the Windows Pi bundle
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-bundle-proof'
+          New-Item -ItemType Directory -Force (Join-Path $root 'crates/desktop/src'), (Join-Path $root 'scripts'), (Join-Path $root 'web') | Out-Null
+          Copy-Item crates/desktop/pi (Join-Path $root 'crates/desktop/pi') -Recurse
+          Copy-Item crates/desktop/build.rs (Join-Path $root 'crates/desktop/build.rs')
+          Copy-Item scripts/stage-node-runtime.py (Join-Path $root 'scripts/stage-node-runtime.py')
+          $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\', '/')
+          @"
+          [package]
+          name = "tiller-windows-bundle-proof"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          flate2 = "=1.1.11"
+          tar = "=0.4.46"
+          tempfile = "3"
+          [build-dependencies]
+          flate2 = "=1.1.11"
+          tar = "=0.4.46"
+          tiller-native-sessions = { path = "$native" }
+          "@ | Set-Content -Encoding utf8 (Join-Path $root 'crates/desktop/Cargo.toml')
+          @'
+          #[test]
+          fn unpacked_bundle_has_no_links_and_runs_pinned_node() {
+              use std::io::Cursor;
+              let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/pi-", env!("TILLER_PI_BUNDLE_ID"), ".tar.gz"));
+              let mut check = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(bytes)));
+              for entry in check.entries().unwrap() {
+                  let entry = entry.unwrap();
+                  assert!(entry.header().entry_type().is_file() || entry.header().entry_type().is_dir());
+              }
+              let dir = tempfile::tempdir().unwrap();
+              tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(bytes))).unpack(dir.path()).unwrap();
+              let node = dir.path().join("node_modules/node-win-x64/bin/node.exe");
+              assert!(dir.path().join("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js").is_file());
+              assert!(dir.path().join("node_modules/@earendil-works/pi-coding-agent/dist/index.js").is_file());
+              assert!(dir.path().join("node_modules/claude-code-pi/src/index.ts").is_file());
+              let output = std::process::Command::new(node).arg("--version").output().unwrap();
+              assert!(output.status.success());
+              assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "v24.21.0");
+          }
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'crates/desktop/src/lib.rs')
+          '{"scripts":{"build:desktop":"node --version"}}' | Set-Content -Encoding utf8 (Join-Path $root 'web/package.json')
+          cargo test --manifest-path (Join-Path $root 'crates/desktop/Cargo.toml') --target-dir (Join-Path $env:GITHUB_WORKSPACE 'target')
   linux-desktop-adapter:
     if: "contains(github.event.head_commit.message, '[linux-desktop-adapter]')"
     runs-on: ubuntu-24.04

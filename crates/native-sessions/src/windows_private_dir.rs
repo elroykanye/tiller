@@ -18,7 +18,7 @@ use windows_sys::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
+            FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
             FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
         },
     },
@@ -142,12 +142,26 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
     let user = token_user()?;
     let sid = token_sid(&user);
     let security = descriptor(sid)?;
-    let handle = open_directory(path, Some(&security))?;
+    let handle = open_directory(path, Some(&security), false)?;
     verify_acl(&handle, sid, AclKind::Root)?;
     Ok(handle)
 }
 
-fn open_directory(path: &Path, security: Option<&LocalMemory>) -> io::Result<OwnedHandle> {
+/// Create a new private directory atomically, failing if the name already exists.
+pub fn create_new(path: &Path) -> io::Result<OwnedHandle> {
+    let user = token_user()?;
+    let sid = token_sid(&user);
+    let security = descriptor(sid)?;
+    let handle = open_directory(path, Some(&security), true)?;
+    verify_acl(&handle, sid, AclKind::Root)?;
+    Ok(handle)
+}
+
+fn open_directory(
+    path: &Path,
+    security: Option<&LocalMemory>,
+    exclusive: bool,
+) -> io::Result<OwnedHandle> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -206,7 +220,9 @@ fn open_directory(path: &Path, security: Option<&LocalMemory>) -> io::Result<Own
             ptr::null(),
             FILE_ATTRIBUTE_DIRECTORY,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
-            if security.is_some() {
+            if exclusive {
+                FILE_CREATE
+            } else if security.is_some() {
                 FILE_OPEN_IF
             } else {
                 FILE_OPEN
@@ -249,7 +265,7 @@ fn open_directory(path: &Path, security: Option<&LocalMemory>) -> io::Result<Own
 
 /// Flush an existing private directory after a durable namespace change.
 pub fn sync_directory(path: &Path) -> io::Result<()> {
-    let handle = open_directory(path, None)?;
+    let handle = open_directory(path, None, false)?;
     let user = token_user()?;
     let sid = token_sid(&user);
     if verify_acl(&handle, sid, AclKind::Root).is_err() {
@@ -466,6 +482,19 @@ fn verify_acl(handle: &OwnedHandle, sid: PSID, kind: AclKind) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusive_private_directory_never_reuses_existing_content() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let _profile = ensure_tree(&profile).unwrap();
+        let stage = profile.join("stage");
+        let guard = create_new(&stage).unwrap();
+        std::fs::write(stage.join("retained"), b"existing").unwrap();
+        assert!(create_new(&stage).is_err());
+        assert_eq!(std::fs::read(stage.join("retained")).unwrap(), b"existing");
+        drop(guard);
+    }
 
     #[test]
     fn child_owner_exception_never_accepts_everyone_or_an_administrator_owned_root() {

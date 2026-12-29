@@ -13,7 +13,7 @@ pub(crate) fn node(modules: &Path, os: &str, architecture: &str) -> io::Result<P
     let (platform, executable) = match os {
         "linux" => ("linux", "bin/node"),
         "macos" => ("darwin", "bin/node"),
-        "windows" => ("win", "node.exe"),
+        "windows" => ("win", "bin/node.exe"),
         _ => return Err(io::Error::other("No bundled Pi runtime for this platform.")),
     };
     Ok(modules
@@ -30,8 +30,8 @@ mod tests {
         for (os, arch, package, binary) in [
             ("linux", "x86_64", "node-linux-x64", "bin/node"),
             ("macos", "aarch64", "node-darwin-arm64", "bin/node"),
-            ("windows", "x86_64", "node-win-x64", "node.exe"),
-            ("windows", "aarch64", "node-win-arm64", "node.exe"),
+            ("windows", "x86_64", "node-win-x64", "bin/node.exe"),
+            ("windows", "aarch64", "node-win-arm64", "bin/node.exe"),
         ] {
             assert_eq!(
                 node(modules, os, arch).unwrap(),
