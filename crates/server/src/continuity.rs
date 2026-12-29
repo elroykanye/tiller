@@ -78,9 +78,29 @@ fn version(note: &Note) -> String {
 fn plain(s: &str, limit: usize) -> bool {
     !s.trim().is_empty() && s.len() <= limit && !tiller_channel::private(s)
 }
+
+#[cfg(unix)]
+fn open_note(path: &FsPath) -> io::Result<Option<fs::File>> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    Ok((meta.is_file() && meta.nlink() == 1).then_some(file))
+}
+
+#[cfg(windows)]
+fn open_note(path: &FsPath) -> io::Result<Option<fs::File>> {
+    match tiller_native_sessions::open_single_link_read(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::Other => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn notes(dir: &FsPath) -> io::Result<Vec<Note>> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut n = Vec::new();
     let files = match fs::read_dir(dir.join("notes")) {
         Ok(files) => files,
@@ -92,14 +112,11 @@ fn notes(dir: &FsPath) -> io::Result<Vec<Note>> {
         if path.extension().is_none_or(|e| e != "md") {
             continue;
         }
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-            )
-            .open(&path)?;
+        let Some(file) = open_note(&path)? else {
+            continue;
+        };
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.len() > 20000 {
+        if meta.len() > 20000 {
             continue;
         }
         let mut raw = String::new();
