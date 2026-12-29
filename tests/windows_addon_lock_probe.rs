@@ -9,13 +9,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let node = std::env::var_os("TILLER_HANDOFF_NODE").ok_or("Missing Node fixture")?;
     let addon = std::env::var_os("TILLER_TEST_WRITER_ADDON").ok_or("Missing addon fixture")?;
     let script = r#"
-      const fs=require('node:fs');const addon=require(process.env.TILLER_TEST_WRITER_ADDON);
-      const fd=fs.openSync(process.env.TILLER_LOCK_PATH,'w+');
-      if(!addon.lock(fd)){console.error('native lock failed');process.exit(1);}
-      console.log('ready');process.stdin.once('data',()=>{fs.closeSync(fd);process.exit(0);});
+      const addon=require(process.env.TILLER_TEST_WRITER_ADDON);
+      globalThis.guard=addon.lock(process.env.TILLER_LOCK_PATH);
+      global.gc();
+      console.log('ready');process.stdin.once('data',()=>process.exit(0));
     "#;
     let mut child = tokio::process::Command::new(node)
-        .args(["-e", script])
+        .args(["--expose-gc", "-e", script])
         .env("TILLER_LOCK_PATH", &path)
         .env("TILLER_TEST_WRITER_ADDON", addon)
         .stdin(std::process::Stdio::piped())
