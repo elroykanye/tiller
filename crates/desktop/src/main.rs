@@ -69,7 +69,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::process::ExitStatusExt;
     let profile = runtime_path()?;
     #[cfg(windows)]
     let _profile_guards =
@@ -239,7 +238,22 @@ fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
     let status = command.into_std().status()?;
     drop(connector);
     if !status.success() {
-        std::process::exit(status.code().unwrap_or(128 + status.signal().unwrap_or(1)))
+        std::process::exit(process_exit_code(status))
     }
     Ok(())
+}
+
+fn process_exit_code(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        128 + status.signal().unwrap_or(1)
+    }
+    #[cfg(not(unix))]
+    {
+        1
+    }
 }
