@@ -124,6 +124,66 @@ impl ManagedWriterGuard {
             record,
         )
     }
+
+    /// Atomically save a session-owned file relative to the retained directory.
+    #[cfg(windows)]
+    pub fn save_session_file(&self, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
+        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+        use std::os::windows::fs::MetadataExt;
+        let suffix = format!("_{}.jsonl", self.session_id);
+        let allowed = matches!(name, "owner.json" | "context-usage.json" | "usage.json")
+            || name.ends_with(&suffix)
+            || name
+                .split_once(".interrupted-")
+                .is_some_and(|(base, id)| base.ends_with(&suffix) && Uuid::parse_str(id).is_ok());
+        if !allowed || Path::new(name).components().count() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid session file name",
+            ));
+        }
+        let dir = cap_std::fs::Dir::from_std_file(File::from(self._directory.try_clone()?));
+        let stage = format!(".tiller-stage-{}", Uuid::new_v4());
+        let result = (|| -> io::Result<()> {
+            let mut file = windows_private_dir::create_session_file(
+                &self._directory,
+                std::ffi::OsStr::new(&stage),
+            )?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            if replace {
+                let mut options = cap_std::fs::OpenOptions::new();
+                options.read(true).follow(FollowSymlinks::No);
+                match dir.open_with(name, &options) {
+                    Ok(original) => {
+                        let original = original.into_std();
+                        let metadata = original.metadata()?;
+                        if !metadata.is_file()
+                            || metadata.file_attributes() & 0x400 != 0
+                            || !secure_file::single_link(&original)?
+                            || !windows_private_dir::same_file_security(&original, &file)?
+                        {
+                            return Err(io::Error::other("Cannot safely replace the session file"));
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            drop(file);
+            if replace {
+                dir.rename(&stage, &dir, name)?;
+            } else {
+                dir.hard_link(&stage, &dir, name)?;
+                dir.remove_file(&stage)?;
+            }
+            windows_private_dir::sync_held_directory(&self._directory)
+        })();
+        if result.is_err() {
+            let _ = dir.remove_file(&stage);
+        }
+        result
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -232,6 +292,36 @@ mod claim_decision_tests {
             fs::read(&path).unwrap(),
             b"header\n{\"type\":\"message\"}\n"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn writer_saves_atomically_and_rejects_unsafe_replacements() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(&root.path().join("profile"));
+        let session = registry.create(root.path()).unwrap();
+        let dir = registry.directory(&session.id).unwrap();
+        let guard = registry.lock_fresh_writer(&session.id).unwrap();
+        guard
+            .save_session_file("owner.json", b"first", false)
+            .unwrap();
+        assert!(
+            guard
+                .save_session_file("owner.json", b"overwrite", false)
+                .is_err()
+        );
+        guard
+            .save_session_file("owner.json", b"second", true)
+            .unwrap();
+        let alias = dir.join("alias");
+        fs::hard_link(dir.join("owner.json"), &alias).unwrap();
+        assert!(guard.save_session_file("owner.json", b"bad", true).is_err());
+        assert!(
+            guard
+                .save_session_file("session.json", b"bad", true)
+                .is_err()
+        );
+        assert_eq!(fs::read(alias).unwrap(), b"second");
     }
 
     #[cfg(windows)]

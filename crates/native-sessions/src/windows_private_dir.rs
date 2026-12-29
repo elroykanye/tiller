@@ -281,6 +281,13 @@ pub fn create_new_file(
     open_private_file_relative(directory, name, PrivateFileMode::Create)
 }
 
+pub(crate) fn create_session_file(
+    directory: &OwnedHandle,
+    name: &std::ffi::OsStr,
+) -> io::Result<std::fs::File> {
+    open_private_file_relative(directory, name, PrivateFileMode::SessionStage)
+}
+
 /// Open a session lock through an already retained private directory handle.
 /// The handle is opened without delete sharing and must remain alive while
 /// the caller holds the lock. This does not make unrelated path-based access
@@ -308,6 +315,7 @@ pub(crate) fn append_existing_file(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrivateFileMode {
     Create,
+    SessionStage,
     Lock,
     Append,
 }
@@ -378,13 +386,16 @@ fn open_private_file_relative(
             &mut status_block,
             ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            if mode == PrivateFileMode::Create {
+            if matches!(
+                mode,
+                PrivateFileMode::Create | PrivateFileMode::SessionStage
+            ) {
                 FILE_SHARE_READ
             } else {
                 FILE_SHARE_READ | FILE_SHARE_WRITE
             },
             match mode {
-                PrivateFileMode::Create => FILE_CREATE,
+                PrivateFileMode::Create | PrivateFileMode::SessionStage => FILE_CREATE,
                 PrivateFileMode::Lock => FILE_OPEN_IF,
                 PrivateFileMode::Append => FILE_OPEN,
             },
@@ -420,6 +431,13 @@ fn open_private_file_relative(
         ));
     }
     Ok(std::fs::File::from(file))
+}
+
+pub(crate) fn sync_held_directory(directory: &OwnedHandle) -> io::Result<()> {
+    if unsafe { FlushFileBuffers(directory.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Verify an existing private file's identity and inherited user-only ACL.
