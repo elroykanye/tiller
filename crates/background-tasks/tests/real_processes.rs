@@ -346,3 +346,64 @@ async fn stopping_a_task_after_the_shell_exits_still_stops_its_child() {
     .await
     .expect("stop did not kill the shell's child");
 }
+
+#[tokio::test]
+async fn child_without_inherited_output_remains_stoppable_after_shell_exits() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager =
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let pid_file = project.path().join("child.pid");
+    let task = manager
+        .launch(request(
+            "chat",
+            project.path(),
+            format!(
+                "sleep 5 >/dev/null 2>&1 & echo $! > '{}'; exit 0",
+                pid_file.display()
+            ),
+        ))
+        .await
+        .unwrap();
+    let pid: i32 = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(pid) = fs::read_to_string(&pid_file)
+                .unwrap_or_default()
+                .trim()
+                .parse()
+            {
+                break pid;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("child did not start");
+    assert!(process_is_live(pid));
+    if let Ok(event) = timeout(Duration::from_millis(500), events.recv()).await {
+        // Let this short-lived fixture finish before failing; it may already
+        // have been reparented after the shell exited.
+        let _ = timeout(Duration::from_secs(7), async {
+            while process_is_live(pid) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        panic!("Task completed while its child was still running: {event:?}");
+    }
+    manager.stop("chat", task.task_id).await.unwrap();
+    assert!(
+        completion_for(&mut events, task.task_id)
+            .await
+            .status
+            .stopped
+    );
+    timeout(Duration::from_secs(2), async {
+        while process_is_live(pid) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("stop did not kill the child without inherited output");
+}
