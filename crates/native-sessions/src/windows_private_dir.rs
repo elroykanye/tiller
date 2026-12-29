@@ -290,6 +290,14 @@ mod tests {
         let user = token_user().unwrap();
         verify_acl(&file, token_sid(&user), true).unwrap();
         drop(file);
+        let nested = private.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("child.txt"), b"private").unwrap();
+        let nested_file: OwnedHandle = std::fs::File::open(nested.join("child.txt"))
+            .unwrap()
+            .into();
+        verify_acl(&nested_file, token_sid(&user), true).unwrap();
+        drop(nested_file);
         let public = root.path().join("public");
         std::fs::create_dir(&public).unwrap();
         let granted = std::process::Command::new("icacls")
@@ -318,11 +326,33 @@ mod tests {
         let private = root.path().join("private");
         let guard = ensure(&private).unwrap();
         assert!(std::fs::rename(&private, root.path().join("moved")).is_err());
+        let attempted = std::process::Command::new("cmd.exe")
+            .args(["/C", "move", "/Y"])
+            .arg(&private)
+            .arg(root.path().join("moved"))
+            .output()
+            .unwrap();
+        assert!(
+            !attempted.status.success(),
+            "another process renamed the held directory"
+        );
         drop(guard);
+        std::fs::rename(&private, root.path().join("moved")).unwrap();
     }
 
     #[test]
-    fn relative_access_does_not_follow_a_replaced_path() {
+    fn held_directory_parent_cannot_be_renamed() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let guard = ensure(&parent.join("private")).unwrap();
+        assert!(std::fs::rename(&parent, root.path().join("moved-parent")).is_err());
+        drop(guard);
+        std::fs::rename(&parent, root.path().join("moved-parent")).unwrap();
+    }
+
+    #[test]
+    fn relative_access_keeps_the_private_directory_and_blocks_replacement() {
         use std::io::{Read, Write};
         let root = tempfile::tempdir().unwrap();
         let private = root.path().join("private");
@@ -330,9 +360,7 @@ mod tests {
         let guard = ensure(&private).unwrap();
         std::fs::write(private.join("message"), b"original").unwrap();
         let dir = cap_std::fs::Dir::from_std_file(std::fs::File::from(guard));
-        std::fs::rename(&private, &moved).unwrap();
-        std::fs::create_dir(&private).unwrap();
-        std::fs::write(private.join("message"), b"replacement").unwrap();
+        assert!(std::fs::rename(&private, &moved).is_err());
         let mut content = Vec::new();
         dir.open("message")
             .unwrap()
@@ -344,9 +372,10 @@ mod tests {
             .write_all(b"original directory")
             .unwrap();
         assert_eq!(
-            std::fs::read(moved.join("new")).unwrap(),
+            std::fs::read(private.join("new")).unwrap(),
             b"original directory"
         );
-        assert!(!private.join("new").exists());
+        drop(dir);
+        std::fs::rename(&private, &moved).unwrap();
     }
 }
