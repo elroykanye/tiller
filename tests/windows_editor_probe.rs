@@ -44,7 +44,7 @@ mod project {
     pub(super) use editor::{editor_file, save_editor_file};
     #[path = "tree.rs"]
     mod tree_windows;
-    pub(super) use tree_windows::{tree, tree_create, tree_rename};
+    pub(super) use tree_windows::{tree, tree_create, tree_delete, tree_rename};
     pub(super) fn root(path: &Path) -> &Path {
         path
     }
@@ -83,6 +83,13 @@ fn tree_ignores_secrets_and_junctions() {
             .any(|entry| entry.path == "src\\main.txt" && entry.kind == "file")
     );
     assert!(project::tree(&path, "outside").is_err());
+    std::fs::write(outside.path().join("keep.txt"), b"keep").unwrap();
+    assert!(project::tree_delete(&path, "outside").is_err());
+    assert!(project::tree_rename(&path, "outside", "renamed-link").is_err());
+    assert_eq!(
+        std::fs::read(outside.path().join("keep.txt")).unwrap(),
+        b"keep"
+    );
 }
 
 #[test]
@@ -107,6 +114,8 @@ fn tree_creation_stays_inside_the_selected_project() {
     project::tree_rename(&path, "folder/renamed.txt", "other/moved.txt").unwrap();
     assert!(!path.join("folder/renamed.txt").exists());
     assert!(path.join("other/moved.txt").is_file());
+    project::tree_delete(&path, "other").unwrap();
+    assert!(!path.join("other").exists());
 }
 
 #[test]

@@ -85,6 +85,17 @@ pub(crate) fn tree_rename(root: &Path, source: &str, destination: &str) -> Resul
         .map_err(|_| "The item was renamed, but its folders could not be synced.".to_owned())
 }
 
+pub(crate) fn tree_delete(root: &Path, path: &str) -> Result<(), String> {
+    let (parent, name) = parent(root, path)?;
+    let sync = crate::windows_rename::open_directory_for_sync(&parent)
+        .map_err(|error| format!("The parent folder could not be opened for syncing: {error}"))?;
+    crate::windows_rename::remove_tree(&parent, name).map_err(|error| {
+        format!("Could not delete the item; some items may already have been removed: {error}")
+    })?;
+    sync_directory(&sync)
+        .map_err(|_| "The item was deleted, but the folder could not be synced.".to_owned())
+}
+
 pub(crate) fn tree(root: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
     let unavailable = || "This project folder could not be read.".to_owned();
     if !folder.is_empty() && !safe_name(Path::new(folder)) {

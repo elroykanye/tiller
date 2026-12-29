@@ -98,6 +98,106 @@ fn component(name: &OsStr) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
+/// Remove a held child without following reparse points. A failure can leave a
+/// partially removed tree; the caller must report that to the user.
+pub(crate) fn remove_tree(parent: &cap_std::fs::Dir, name: &OsStr) -> io::Result<()> {
+    fn remove(
+        parent: &cap_std::fs::Dir,
+        name: &OsStr,
+        depth: usize,
+        count: &mut usize,
+    ) -> io::Result<()> {
+        *count += 1;
+        if depth > 128 || *count > 100_000 {
+            return Err(io::Error::other("Deletion safety limit reached"));
+        }
+        let mut wide = component(name)?;
+        let bytes = (wide.len() * 2) as u16;
+        let mut name = UnicodeString {
+            length: bytes,
+            maximum_length: bytes,
+            buffer: wide.as_mut_ptr(),
+        };
+        let attrs = ObjectAttributes {
+            length: std::mem::size_of::<ObjectAttributes>() as u32,
+            root: parent.as_raw_handle(),
+            name: &mut name,
+            attributes: 0x40 | 0x1000,
+            security: ptr::null_mut(),
+            qos: ptr::null_mut(),
+        };
+        let mut raw = ptr::null_mut();
+        let mut status = [0usize; 2];
+        // Hold the exact child without delete sharing while traversing it.
+        let result = unsafe {
+            NtCreateFile(
+                &mut raw,
+                0x0001_0000 | 0x80 | 1 | 0x0010_0000,
+                &attrs,
+                status.as_mut_ptr(),
+                ptr::null(),
+                0,
+                1 | 2,
+                1,
+                0x0020_0000 | 0x20,
+                ptr::null(),
+                0,
+            )
+        };
+        if result < 0 {
+            return Err(io::Error::from_raw_os_error(
+                unsafe { RtlNtStatusToDosError(result) } as i32,
+            ));
+        }
+        if raw.is_null() {
+            return Err(io::Error::other("Item did not open"));
+        }
+        // SAFETY: NtCreateFile returned an owned handle; it is closed on every exit.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        if result == 0x103 {
+            return Err(io::Error::other("Item did not open synchronously"));
+        }
+        let mut info = MaybeUninit::<FileInformation>::uninit();
+        if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let info = unsafe { info.assume_init() };
+        if info.attributes & 0x400 != 0 || unsafe { GetFileType(handle.as_raw_handle()) } != 1 {
+            return Err(io::Error::other("Cannot remove a link or special item"));
+        }
+        if info.attributes & 0x10 != 0 {
+            let directory =
+                cap_std::fs::Dir::from_std_file(std::fs::File::from(handle.try_clone()?));
+            for child in directory.entries()? {
+                let child = child?;
+                remove(&directory, &child.file_name(), depth + 1, count)?;
+            }
+        }
+        let delete: u8 = 1;
+        let mut completion = [0usize; 2];
+        // SAFETY: the synchronous handle, disposition and status live for the call.
+        let result = unsafe {
+            NtSetInformationFile(
+                handle.as_raw_handle(),
+                completion.as_mut_ptr(),
+                (&delete as *const u8).cast(),
+                1,
+                13,
+            )
+        };
+        if result < 0 {
+            return Err(io::Error::from_raw_os_error(
+                unsafe { RtlNtStatusToDosError(result) } as i32,
+            ));
+        }
+        if result == 0x103 {
+            return Err(io::Error::other("Deletion did not complete synchronously"));
+        }
+        Ok(())
+    }
+    remove(parent, name, 0, &mut 0)
+}
+
 /// Open the same held directory with write access for a metadata flush.
 pub(crate) fn open_directory_for_sync(dir: &cap_std::fs::Dir) -> io::Result<OwnedHandle> {
     let mut name = UnicodeString {
