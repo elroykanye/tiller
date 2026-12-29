@@ -2179,7 +2179,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 return Err("This manager message no longer has a valid link".into());
             }
             if mail["delivery"]["teamId"].is_string() {
-                let gate = super::teams::assignment_gate(app, source, key)?;
+                let gate = super::teams::assignment_gate(app, source, key, &call.epoch)?;
                 if gate["allowed"] != true {
                     return Ok(gate);
                 }

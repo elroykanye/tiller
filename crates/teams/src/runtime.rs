@@ -61,6 +61,25 @@ pub enum RuntimeEvent {
         detail: String,
         received_entry: Option<String>,
     },
+    ClaimOutcomeUnknown {
+        lane_id: String,
+        session_id: String,
+        task_id: String,
+        claim: String,
+        received_entry: Option<String>,
+    },
+    ClaimResolvedWithoutReplay {
+        lane_id: String,
+        session_id: String,
+        task_id: String,
+        claim: String,
+    },
+    ClaimUnsupervisedOwner {
+        lane_id: String,
+        session_id: String,
+        claim: String,
+        epoch: String,
+    },
     CrashRecovery {
         lane_id: String,
         task_id: String,
@@ -680,6 +699,101 @@ pub(crate) fn apply(
             );
             Ok(("task", task_id))
         }
+        RuntimeEvent::ClaimOutcomeUnknown {
+            lane_id,
+            session_id,
+            task_id,
+            claim,
+            received_entry,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if !matches!(lane["state"].as_str(), Some("running" | "pausing"))
+                || lane["taskId"] != task_id
+                || lane["session"]["id"] != session_id
+            {
+                return Err(conflict("This lane no longer owns the unknown assignment"));
+            }
+            let task = find(team, "tasks", &task_id)?;
+            if task["state"] != "running" || task["claim"] != claim {
+                return Err(conflict("This unknown outcome belongs to an older claim"));
+            }
+            let detail = "The lane stopped unexpectedly. Its previous work may still be running or may have changed the project. Inspect the session; Tiller has not resent the assignment.";
+            task["state"] = json!("blocked");
+            task["claim"] = Value::Null;
+            task["interruptedClaim"] = json!(claim);
+            task["unknownClaim"] = task["interruptedClaim"].clone();
+            task["unknownReceived"] =
+                json!({"claim":task["unknownClaim"],"entry":received_entry.clone()});
+            if let Some(entry) = received_entry {
+                task["lastReceivedEntryId"] = json!(entry);
+            }
+            task["progress"] = json!(detail);
+            let lane = find(team, "lanes", &lane_id)?;
+            lane["taskId"] = Value::Null;
+            lane["state"] = json!("interrupted");
+            lane["session"]["status"] = json!("interrupted");
+            lane["status"] = json!(detail);
+            note(team, "service", &lane_id, detail, at, Some(&task_id));
+            team["channel"].as_array_mut().unwrap().last_mut().unwrap()["kind"] = json!("error");
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::ClaimUnsupervisedOwner {
+            lane_id,
+            session_id,
+            claim,
+            epoch,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["session"]["id"] != session_id {
+                return Err(conflict("Lane owner changed"));
+            }
+            let task_id = lane["taskId"]
+                .as_str()
+                .ok_or_else(|| conflict("Lane has no assignment"))?
+                .to_owned();
+            let task = find(team, "tasks", &task_id)?;
+            if task["claim"] != claim || task["state"] != "running" {
+                return Err(conflict("Assignment changed"));
+            }
+            if task["claimProtocol"] != "supervised-v1" {
+                return Err(conflict("Assignment writer already changed"));
+            }
+            task["claimProtocol"] = json!(format!("existing-writer:{epoch}"));
+            Ok(("task", task_id))
+        }
+        RuntimeEvent::ClaimResolvedWithoutReplay {
+            lane_id,
+            session_id,
+            task_id,
+            claim,
+        } => {
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["session"]["id"] != session_id || !lane["taskId"].is_null() {
+                return Err(conflict("Lane ownership changed before recovery"));
+            }
+            lane["stopRequested"] = Value::Null;
+            let task = find(team, "tasks", &task_id)?;
+            if task["laneId"] != lane_id
+                || task["unknownClaim"] != claim
+                || !task["claim"].is_null()
+            {
+                return Err(conflict("This recovery belongs to an older assignment"));
+            }
+            task["unknownClaim"] = Value::Null;
+            task["state"] = json!("stopped");
+            task["progress"] = json!(
+                "The prior local worker stopped. Its effects remain in the project; this assignment will not be delivered again."
+            );
+            note(
+                team,
+                "service",
+                &lane_id,
+                "The operator chose to continue without re-delivering the prior assignment.",
+                at,
+                Some(&task_id),
+            );
+            Ok(("task", task_id))
+        }
         RuntimeEvent::ClaimInterrupted {
             lane_id,
             task_id,
@@ -1061,6 +1175,11 @@ pub(crate) fn apply(
                 .iter()
                 .find(|task| task["id"] == task_id)
                 .ok_or_else(|| Error::Missing("tasks entry not found".into()))?;
+            if task["unknownClaim"].is_string() {
+                return Err(conflict(
+                    "The previous lane outcome is unknown. Inspect its session before starting more work.",
+                ));
+            }
             if !matches!(task["state"].as_str(), Some("backlog" | "queued"))
                 || !task["laneId"].is_null() && task["laneId"] != lane_id
             {
@@ -1099,6 +1218,7 @@ pub(crate) fn apply(
             t["laneId"] = json!(lane_id);
             t["state"] = json!("running");
             t["claim"] = json!(grant);
+            t["claimProtocol"] = json!("supervised-v1");
             t["interruptedClaim"] = Value::Null;
             t["report"] = Value::Null;
             t["fallbackRequest"] = Value::Null;
@@ -1679,6 +1799,73 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn unknown_claim_cannot_be_requeued_by_handover_retry_or_claim() {
+        let mut team = json!({"id":"team","state":"active","plan":{"approved":true},
+            "limits":{"timezone":"UTC"},"rules":Rules::default(),"budget":{"used":0,"limit":1000},"channel":[],"inbox":[],
+            "lanes":[{"id":"lane","state":"running","taskId":"task","session":{"id":"pi"},"budget":{"used":0,"limit":1000}}],
+            "tasks":[{"id":"task","state":"running","laneId":"lane","claim":"old-claim","handoverRequested":true,
+                "pendingLaneId":"lane","editApproval":{"reason":"expired"},"checkpoint":{"entryId":"old"},"changes":{"files":1}}]});
+        apply(
+            &mut team,
+            RuntimeEvent::ClaimOutcomeUnknown {
+                lane_id: "lane".into(),
+                session_id: "pi".into(),
+                task_id: "task".into(),
+                claim: "old-claim".into(),
+                received_entry: Some("entry".into()),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["tasks"][0]["state"], "blocked");
+        assert_eq!(team["tasks"][0]["unknownClaim"], "old-claim");
+        assert_eq!(team["tasks"][0]["lastReceivedEntryId"], "entry");
+        assert!(
+            crate::commands::apply(
+                &mut team,
+                &json!({"kind":"retry_task","taskId":"task","interruptedClaim":"old-claim"}),
+                0,
+                "now"
+            )
+            .is_err()
+        );
+        assert!(
+            crate::commands::apply(
+                &mut team,
+                &json!({"kind":"move_task","taskId":"task","laneId":"lane"}),
+                0,
+                "now"
+            )
+            .is_err()
+        );
+        let mut recovered = team.clone();
+        let resolution = |claim: &str, session: &str| RuntimeEvent::ClaimResolvedWithoutReplay {
+            lane_id: "lane".into(), session_id: session.into(), task_id: "task".into(), claim: claim.into(),
+        };
+        assert!(apply(&mut recovered, resolution("different-claim", "pi"), 0, "now").is_err());
+        assert!(apply(&mut recovered, resolution("old-claim", "other-pi"), 0, "now").is_err());
+        apply(&mut recovered, resolution("old-claim", "pi"), 0, "now").unwrap();
+        assert_eq!(recovered["tasks"][0]["state"], "stopped");
+        assert_eq!(recovered["tasks"][0]["interruptedClaim"], "old-claim");
+        assert!(apply(&mut recovered, resolution("old-claim", "pi"), 0, "now").is_err());
+        team["tasks"][0]["state"] = json!("queued");
+        team["lanes"][0]["state"] = json!("idle");
+        assert!(
+            apply(
+                &mut team,
+                RuntimeEvent::Claim {
+                    lane_id: "lane".into(),
+                    task_id: "task".into()
+                },
+                0,
+                "now"
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn operator_retries_an_interrupted_first_claim_without_a_checkpoint() {

@@ -8,13 +8,41 @@ use std::{ffi::OsString, io, process::Command};
 /// The channel belongs to one helper launch. A receipt is evidence only after
 /// the same child exits successfully and its complete channel is validated.
 #[cfg(target_os = "linux")]
-pub(super) struct ParentReceipt {
+pub struct ParentReceipt {
     attempt: String,
     stream: tokio::net::UnixStream,
 }
 
+/// Transfer the already locked admission file into one helper launch. The
+/// helper verifies its identity against the session before using it.
 #[cfg(target_os = "linux")]
-pub(super) fn attach_receipt(
+pub fn attach_claim_admission(
+    command: &mut tokio::process::Command,
+    admission: std::fs::File,
+) -> io::Result<()> {
+    use std::{
+        os::fd::{AsRawFd, FromRawFd, OwnedFd},
+        sync::Arc,
+    };
+    let duplicate = unsafe { libc::fcntl(admission.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 201) };
+    if duplicate < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let source = Arc::new(unsafe { OwnedFd::from_raw_fd(duplicate) });
+    command.env("TILLER_CLAIM_ADMISSION_FD", "198");
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(source.as_raw_fd(), 198) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn attach_receipt(
     command: &mut tokio::process::Command,
     attempt: &str,
 ) -> io::Result<ParentReceipt> {
@@ -52,7 +80,7 @@ pub(super) fn attach_receipt(
 
 #[cfg(target_os = "linux")]
 impl ParentReceipt {
-    pub(super) async fn validate(mut self) -> io::Result<()> {
+    pub async fn validate(mut self) -> io::Result<()> {
         use tokio::io::AsyncReadExt;
         let mut bytes = Vec::new();
         self.stream.take(4097).read_to_end(&mut bytes).await?;
@@ -196,7 +224,71 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
             "transcript does not match the project",
         ));
     }
-    let admission = registry.lock_admission(id)?;
+    let mut claim_transfer_identity = None;
+    let admission = if let Some(inherited) = std::env::var_os("TILLER_CLAIM_ADMISSION_FD") {
+        let inherited = inherited
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+            .filter(|candidate| *candidate > 3 && *candidate != fd)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid claim reservation descriptor",
+                )
+            })?;
+        let held = unsafe { File::from_raw_fd(inherited) };
+        let held_meta = held.metadata()?;
+        let path_meta = fs::symlink_metadata(transcript.join("admission.lock"))?;
+        if !held_meta.is_file()
+            || !path_meta.is_file()
+            || held_meta.dev() != path_meta.dev()
+            || held_meta.ino() != path_meta.ino()
+            || unsafe { libc::flock(inherited, libc::LOCK_EX | libc::LOCK_NB) } != 0
+        {
+            return Err(io::Error::other("claim reservation changed"));
+        }
+        let transfer_file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(transcript.join("claim-reservation.json"))?;
+        let transfer_metadata = transfer_file.metadata()?;
+        if !transfer_metadata.is_file() {
+            return Err(io::Error::other("invalid claim reservation"));
+        }
+        let transfer: serde_json::Value = serde_json::from_reader(transfer_file)?;
+        if transfer["version"] != 1
+            || transfer["session"] != id
+            || transfer["attempt"] != attempt.to_string()
+        {
+            return Err(io::Error::other("claim reservation does not match attempt"));
+        }
+        claim_transfer_identity = Some((transfer_metadata.dev(), transfer_metadata.ino()));
+        let flags = unsafe { libc::fcntl(inherited, libc::F_GETFD) };
+        if flags < 0
+            || unsafe { libc::fcntl(inherited, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        held
+    } else {
+        registry.lock_admission(id)?
+    };
+    if claim_transfer_identity.is_some() {
+        // This marker is durable before any provider process can start. If it
+        // exists after a crash, absence of a process is not proof of non-start.
+        let mut started = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(transcript.join(format!("claim-started-{attempt}.json")))?;
+        serde_json::to_writer(
+            &mut started,
+            &serde_json::json!({"version":1,"session":id,"attempt":attempt.to_string()}),
+        )?;
+        started.sync_all()?;
+        File::open(&transcript)?.sync_all()?;
+    }
     let marker = transcript.join("admission-unresolved.json");
     let mut intent = File::options()
         .write(true)
@@ -217,6 +309,7 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
     command
         .args(arguments)
         .process_group(0)
+        .env_remove("TILLER_CLAIM_ADMISSION_FD")
         .env("TILLER_ADMISSION_FD", "199")
         .env("TILLER_ADMISSION_ATTEMPT", attempt.to_string());
     unsafe {
@@ -319,6 +412,14 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
         ));
     }
     fs::remove_file(&marker)?;
+    if let Some((device, inode)) = claim_transfer_identity {
+        let transfer_path = transcript.join("claim-reservation.json");
+        let current = fs::symlink_metadata(&transfer_path)?;
+        if !current.is_file() || current.dev() != device || current.ino() != inode {
+            return Err(io::Error::other("claim reservation changed during cleanup"));
+        }
+        fs::remove_file(transfer_path)?;
+    }
     File::open(&transcript)?.sync_all()?;
     Ok(0)
 }

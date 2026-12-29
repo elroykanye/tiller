@@ -1402,7 +1402,7 @@ impl Engine {
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
     ) -> Result<Command, String> {
-        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, None)
+        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, None, None)
     }
 
     pub async fn terminal_session_resolved(
@@ -1438,7 +1438,64 @@ impl Engine {
                 profile.or(general),
             )
             .await?;
-        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, Some(&model))
+        self.terminal_session_with_model(
+            cwd,
+            id,
+            provider,
+            allow_edits,
+            connectors,
+            Some(&model),
+            None,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub async fn terminal_session_resolved_for_claim(
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+        attempt: &str,
+    ) -> Result<(Command, attempt_supervisor::ParentReceipt), String> {
+        let directory = self
+            .managed_directory(id, cwd)?
+            .ok_or("Unknown managed session")?;
+        let settings = self.settings();
+        let (profile, general) = if provider == "Claude" {
+            (
+                settings.profiles.chat.claude_model.as_deref(),
+                settings.claude_model.as_deref(),
+            )
+        } else if provider == "GPT" || provider == "openai-codex" {
+            (
+                settings.profiles.chat.gpt_model.as_deref(),
+                settings.gpt_model.as_deref(),
+            )
+        } else {
+            (None, None)
+        };
+        let exact = agent_model(&directory, provider)?;
+        let model = self
+            .resolve_subscription_model(
+                provider,
+                exact.as_deref().or(profile).or(general),
+                profile.or(general),
+            )
+            .await?;
+        let mut command = self.terminal_session_with_model(
+            cwd,
+            id,
+            provider,
+            allow_edits,
+            connectors,
+            Some(&model),
+            Some(attempt),
+        )?;
+        let receipt = attempt_supervisor::attach_receipt(&mut command, attempt)
+            .map_err(|_| "Could not prepare the claim supervisor channel.")?;
+        Ok((command, receipt))
     }
 
     fn terminal_session_with_model(
@@ -1449,11 +1506,16 @@ impl Engine {
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
         resolved: Option<&str>,
+        attempt: Option<&str>,
     ) -> Result<Command, String> {
         let directory = self
             .managed_directory(id, cwd)?
             .ok_or("Unknown managed session")?;
-        let mut command = self.prepare_runtime(false, &self.runtime_options())?;
+        let mut command = self.prepare_runtime_for_attempt(
+            false,
+            &self.runtime_options(),
+            attempt.map(|attempt| (attempt, directory.as_path())),
+        )?;
         self.bind_managed(&mut command, &directory, "terminal");
         let settings = self.settings();
         if let Some(flag) = self.project_resource_flag(cwd, settings.project_resources) {

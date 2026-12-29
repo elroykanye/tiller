@@ -97,6 +97,10 @@ export function installNativeWriter(Manager, dir, surface) {
       closeSync(admission);
       throw Error('Earlier session work needs recovery before another writer can start.');
     }
+    if (existsSync(join(dir,'claim-reservation.json'))) {
+      closeSync(admission);
+      throw Error('A lane launch needs recovery before another writer can start.');
+    }
   }
   const fd = openSync(join(dir, 'writer.lock'), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   // flock on an inherited descriptor locks the same open file description. Node retains it until exit.
@@ -119,7 +123,7 @@ export function installNativeWriter(Manager, dir, surface) {
     }
   }
   const epoch = randomUUID();
-  const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:process.pid, surface,
+  const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:process.pid, surface, attempt:inherited===undefined?undefined:expectedAttempt,
     boot:readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim(),
     process_start:readFileSync('/proc/self/stat','utf8').split(') ').at(-1).split(' ')[19]};
   const heartbeat=()=>durableFile(ownerPath,JSON.stringify({...owner,heartbeat_ms:Date.now()}),true);
@@ -134,7 +138,7 @@ export function installNativeWriter(Manager, dir, surface) {
   };
   const proto=Manager.prototype;
   const unqueuedUsage=new Set();
-  const writerLease={epoch,dir,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>existsSync(join(dir,'team-binding.json')),saveContext(value){durableFile(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){durableFile(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
+  const writerLease={epoch,dir,attempt:inherited===undefined?undefined:expectedAttempt,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>existsSync(join(dir,'team-binding.json')),saveContext(value){durableFile(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){durableFile(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
   const setFile=proto._setSessionFile;
   proto._setSessionFile=function(path,...args){validate(path); return setFile.call(this,path,...args);};
   const create=proto.newSession;

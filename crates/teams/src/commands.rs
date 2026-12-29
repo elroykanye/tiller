@@ -679,6 +679,11 @@ pub(crate) fn apply(
                 ));
             }
             let task = find(team, "tasks", key)?;
+            if task["unknownClaim"].is_string() {
+                return Err(conflict(
+                    "The previous lane outcome is unknown. Inspect its session before retrying.",
+                ));
+            }
             let expired = task["state"] == "blocked" && task["editApproval"]["reason"] == "expired";
             let same_attempt = match (task["interruptedClaim"].as_str(), interrupted, entry) {
                 (Some(old), Some(asked), None) => old == asked,
@@ -734,6 +739,11 @@ pub(crate) fn apply(
                 return Err(invalid("Invalid destination lane"));
             }
             let task = find(team, "tasks", key)?;
+            if task["unknownClaim"].is_string() {
+                return Err(conflict(
+                    "The previous lane outcome is unknown. Inspect its session before moving the task.",
+                ));
+            }
             if task["state"] == "running" {
                 task["pendingLaneId"] = c["laneId"].clone();
                 task["handoverRequested"] = json!(true);
@@ -975,9 +985,12 @@ pub(crate) fn apply(
                 let task = find(team, "tasks", &id)?;
                 if task["waitingForDecision"] == true && !pending {
                     task["waitingForDecision"] = json!(false);
-                    task["state"] = json!(if allowed { "queued" } else { "blocked" });
-                    task["progress"] = json!(if allowed {
+                    let may_queue = allowed && !task["unknownClaim"].is_string();
+                    task["state"] = json!(if may_queue { "queued" } else { "blocked" });
+                    task["progress"] = json!(if may_queue {
                         "Operator answered. Queued to continue."
+                    } else if task["unknownClaim"].is_string() {
+                        "The previous lane outcome is unknown. Inspect its session before continuing."
                     } else {
                         "An approval was denied or expired. Review the task before requeuing."
                     });

@@ -130,7 +130,7 @@ impl Registry {
         nonce: &str,
         decision: &str,
     ) -> io::Result<()> {
-        self.record_no_redelivery_inner(id, key, nonce, decision, false)
+        self.record_no_redelivery_inner(id, key, nonce, decision, false, false)
     }
     /// The caller must serialize and validate the corresponding team lane handoff.
     pub fn record_team_no_redelivery(
@@ -140,7 +140,18 @@ impl Registry {
         nonce: &str,
         decision: &str,
     ) -> io::Result<()> {
-        self.record_no_redelivery_inner(id, key, nonce, decision, true)
+        self.record_no_redelivery_inner(id, key, nonce, decision, true, false)
+    }
+    /// The caller has checked the team claim and explicit operator choice.
+    /// Verify the exact supervisor evidence again while holding both locks.
+    pub fn record_claim_no_redelivery(
+        &self,
+        id: &str,
+        key: &str,
+        nonce: &str,
+        decision: &str,
+    ) -> io::Result<()> {
+        self.record_no_redelivery_inner(id, key, nonce, decision, true, true)
     }
     fn record_no_redelivery_inner(
         &self,
@@ -149,6 +160,7 @@ impl Registry {
         nonce: &str,
         decision: &str,
         team_authorized: bool,
+        claim_cleanup: bool,
     ) -> io::Result<()> {
         use sha2::{Digest, Sha256};
         valid_id(decision)?;
@@ -209,6 +221,35 @@ impl Registry {
                 "Delivery identity changed",
             ));
         }
+        if claim_cleanup {
+            let claim = key
+                .strip_prefix("peer:")
+                .ok_or_else(|| io::Error::other("Invalid claim key"))?;
+            valid_id(claim)?;
+            let session_dir = self.directory(id)?;
+            let intent: Value = serde_json::from_slice(&read_disposition_evidence(
+                &session_dir.join(format!("claim-attempt-{claim}.json")),
+            )?)?;
+            let proof: Value = serde_json::from_slice(&read_disposition_evidence(
+                &session_dir.join(format!("claim-cleanup-{claim}.json")),
+            )?)?;
+            if intent["version"] != 1
+                || intent["session"] != id
+                || intent["claim"] != claim
+                || proof["version"] != 1
+                || proof["session"] != id
+                || proof["claim"] != claim
+                || proof["attempt"] != intent["attempt"]
+                || admission["attempt"] != intent["attempt"]
+                || proof["nonce"] != nonce
+                || proof["localDescendantsReaped"] != true
+                || proof["admissionSha256"] != format!("{:x}", Sha256::digest(&admission_bytes))
+                || proof["envelopeSha256"] != format!("{:x}", Sha256::digest(&envelope_bytes))
+                || intent["envelopeSha256"] != proof["envelopeSha256"]
+            {
+                return Err(io::Error::other("Claim cleanup evidence changed"));
+            }
+        }
         let decision_path = recovery.join(format!("no-redelivery-{digest}.json"));
         if evidence_exists(&decision_path)? {
             let saved: Value = serde_json::from_slice(&read_disposition_evidence(&decision_path)?)?;
@@ -220,7 +261,7 @@ impl Registry {
             }
             return Err(io::Error::other("Another delivery decision already exists"));
         }
-        if evidence_exists(&directory.join(format!("{key}.received")))? {
+        if !claim_cleanup && evidence_exists(&directory.join(format!("{key}.received")))? {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "The delivery was recorded in the session; inspect it before deciding",
@@ -241,18 +282,20 @@ impl Registry {
                 }
             }
         }
-        if self.entries(id)?.iter().any(|entry| {
-            entry["type"] == "custom_message"
-                && entry["customType"] == "tiller.delivery"
-                && entry["details"]["key"] == key
-                && entry["details"]["tillerMailNonce"] == nonce
-        }) {
+        if !claim_cleanup
+            && self.entries(id)?.iter().any(|entry| {
+                entry["type"] == "custom_message"
+                    && entry["customType"] == "tiller.delivery"
+                    && entry["details"]["key"] == key
+                    && entry["details"]["tillerMailNonce"] == nonce
+            })
+        {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "The delivery is present in the session; inspect it before deciding",
             ));
         }
-        if evidence_exists(&recovery.join(format!("observed-{digest}.json")))? {
+        if !claim_cleanup && evidence_exists(&recovery.join(format!("observed-{digest}.json")))? {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "The delivery has a settlement record; inspect it before deciding",
@@ -268,7 +311,7 @@ impl Registry {
                 continue;
             }
             let saved: Value = serde_json::from_slice(&read_disposition_evidence(&entry.path())?)?;
-            if saved["key"] == key && saved["nonce"] == nonce {
+            if !claim_cleanup && saved["key"] == key && saved["nonce"] == nonce {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "The delivery has a settlement record; inspect it before deciding",
@@ -702,7 +745,16 @@ impl Registry {
                 io::ErrorKind::WouldBlock,
                 "Transcript has unresolved earlier work",
             )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(lock),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match fs::symlink_metadata(dir.join("claim-reservation.json")) {
+                    Ok(_) => Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "A lane launch requires recovery",
+                    )),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(lock),
+                    Err(error) => Err(error),
+                }
+            }
             Err(error) => Err(error),
         }
     }

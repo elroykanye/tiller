@@ -373,40 +373,56 @@ fn mail_recovery_status(
                 }
             })
             .unwrap_or(true);
-        let matched = admission
+        let claim_needs_decision = admission
             .as_ref()
-            .and_then(|item| {
-                let key = item["key"].as_str()?;
-                let nonce = item["nonce"].as_str()?;
-                if item["session"] != id
-                    || name != format!("admission-{:x}.json", Sha256::digest(key.as_bytes()))
-                {
-                    return None;
-                }
-                let observed = directory.join(format!(
-                    "observed-{:x}.json",
-                    Sha256::digest(key.as_bytes())
-                ));
-                let mut bytes = Vec::new();
-                fs::File::open(observed)
-                    .ok()?
-                    .take(4097)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                if bytes.len() > 4096 {
-                    return None;
-                }
-                let value: Value = serde_json::from_slice(&bytes).ok()?;
-                Some(
-                    value["session"] == id
-                        && value["key"] == key
-                        && value["nonce"] == nonce
-                        && value["operationId"]
-                            .as_str()
-                            .is_some_and(|operation| !operation.is_empty()),
-                )
-            })
-            .unwrap_or(false);
+            .and_then(|item| item["key"].as_str())
+            .and_then(|key| key.strip_prefix("peer:").map(|claim| (key, claim)))
+            .filter(|(_, claim)| Uuid::parse_str(claim).is_ok())
+            .is_some_and(|(key, claim)| {
+                let proof = directory
+                    .parent()
+                    .and_then(|mail| mail.parent())
+                    .is_some_and(|session| {
+                        session.join(format!("claim-cleanup-{claim}.json")).exists()
+                    });
+                let _ = key;
+                proof
+            });
+        let matched = !claim_needs_decision
+            && admission
+                .as_ref()
+                .and_then(|item| {
+                    let key = item["key"].as_str()?;
+                    let nonce = item["nonce"].as_str()?;
+                    if item["session"] != id
+                        || name != format!("admission-{:x}.json", Sha256::digest(key.as_bytes()))
+                    {
+                        return None;
+                    }
+                    let observed = directory.join(format!(
+                        "observed-{:x}.json",
+                        Sha256::digest(key.as_bytes())
+                    ));
+                    let mut bytes = Vec::new();
+                    fs::File::open(observed)
+                        .ok()?
+                        .take(4097)
+                        .read_to_end(&mut bytes)
+                        .ok()?;
+                    if bytes.len() > 4096 {
+                        return None;
+                    }
+                    let value: Value = serde_json::from_slice(&bytes).ok()?;
+                    Some(
+                        value["session"] == id
+                            && value["key"] == key
+                            && value["nonce"] == nonce
+                            && value["operationId"]
+                                .as_str()
+                                .is_some_and(|operation| !operation.is_empty()),
+                    )
+                })
+                .unwrap_or(false);
         if !matched {
             if valid
                 && !uncertain
@@ -465,7 +481,8 @@ fn mail_recovery_status(
                         });
                     let supported = !team_bound
                         || key.starts_with("team-letter-")
-                        || key.starts_with("team-decision-");
+                        || key.starts_with("team-decision-")
+                        || claim_needs_decision;
                     unknown_deliveries.push(json!({"key":key,"source":source,"nonce":nonce,"canDecide":supported && nonce.is_some()}));
                 }
             }
@@ -1100,6 +1117,80 @@ struct WakeReservation {
     child_may_live: bool,
 }
 
+#[cfg(target_os = "linux")]
+struct ClaimSupervisor {
+    claim: String,
+    attempt: String,
+    receipt: tiller_providers::attempt_supervisor::ParentReceipt,
+}
+
+#[cfg(not(target_os = "linux"))]
+struct ClaimSupervisor;
+
+#[cfg(target_os = "linux")]
+fn save_claim_cleanup(
+    registry: &Registry,
+    mail: &FsPath,
+    session: &str,
+    claim: &str,
+    attempt: &str,
+) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let key = format!("peer:{claim}");
+    let dir = mail
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing session directory"))?;
+    let _admission = registry.lock_admission(session)?;
+    let writer = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join("writer.lock"))?;
+    if !writer.metadata()?.is_file() {
+        return Err(io::Error::other("Invalid writer lock"));
+    }
+    writer
+        .try_lock()
+        .map_err(|_| io::Error::other("A transcript writer acquired the session"))?;
+    let intent: Value = serde_json::from_reader(fs::File::open(
+        dir.join(format!("claim-attempt-{claim}.json")),
+    )?)?;
+    let envelope = fs::read(mail.join(format!("{key}.json")))?;
+    let admission = fs::read(mail.join("recovery").join(format!(
+        "admission-{:x}.json",
+        Sha256::digest(key.as_bytes())
+    )))?;
+    let saved: Value = serde_json::from_slice(&admission)?;
+    if intent["version"] != 1
+        || intent["session"] != session
+        || intent["claim"] != claim
+        || intent["attempt"] != attempt
+        || intent["envelopeSha256"] != format!("{:x}", Sha256::digest(&envelope))
+        || saved["session"] != session
+        || saved["key"] != key
+        || saved["attempt"] != attempt
+        || saved["nonce"]
+            .as_str()
+            .and_then(|n| Uuid::parse_str(n).ok())
+            .is_none()
+    {
+        return Err(io::Error::other("Claim cleanup evidence does not match"));
+    }
+    let proof = json!({"version":1,"session":session,"claim":claim,"attempt":attempt,
+        "nonce":saved["nonce"],"admissionSha256":format!("{:x}",Sha256::digest(&admission)),
+        "envelopeSha256":format!("{:x}",Sha256::digest(&envelope)),"localDescendantsReaped":true});
+    let mut file = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(format!("claim-cleanup-{claim}.json")))?;
+    file.write_all(proof.to_string().as_bytes())?;
+    file.sync_all()?;
+    fs::File::open(dir)?.sync_all()
+}
+
 impl WakeReservation {
     fn release(&mut self) {
         if !self.armed || self.child_may_live {
@@ -1230,9 +1321,13 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
         let mut reservation = reservation;
         let mut next = Some(prepared);
         let mut drained = false;
-        while let Some((mut command, addressed, mail, _connectors)) = next {
+        while let Some((mut command, addressed, mail, _connectors, supervisor)) = next {
             app.native_wake_processes.lock().await.insert(id.clone());
-            let clean_exit = if let Ok(mut child) = command.spawn() {
+            let spawned = command.spawn();
+            // Release the parent's duplicate after the helper has inherited
+            // it. The helper then owns admission until local cleanup ends.
+            drop(command);
+            let clean_exit = if let Ok(mut child) = spawned {
                 reservation.child_may_live = true;
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
@@ -1244,36 +1339,66 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 }
                 reservation.child_may_live = false;
                 app.native_wake_processes.lock().await.remove(&id);
-                if status.as_ref().is_ok_and(|s| !s.success())
-                    && let Some(code) = status.as_ref().ok().and_then(|s| s.code())
+                if let Ok(status) = &status
+                    && !status.success()
                 {
+                    let exit = status.code().map_or_else(
+                        || "was terminated before it reported a normal exit".to_owned(),
+                        |code| format!("exited with status {code}"),
+                    );
                     let _ = super::teams::launch_failed(
                         &app,
                         &id,
                         &format!(
-                            "Pi exited with status {code}. Inspect the conversation and subscription connection before retrying."
+                            "Pi {exit}. Inspect the conversation and subscription connection before retrying."
                         ),
+                        true,
                     );
                 }
-                status.is_ok_and(|status| status.success())
-                    && mail.parent().is_some_and(|dir| {
-                        let owner = fs::File::open(dir.join("owner.json"))
-                            .ok()
-                            .and_then(|file| serde_json::from_reader::<_, Value>(file).ok());
-                        owner
-                            .filter(|owner| pid.is_some_and(|pid| owner["pid"] == pid))
-                            .and_then(|owner| Uuid::parse_str(owner["epoch"].as_str()?).ok())
-                            .is_some_and(|epoch| {
-                                !dir.join(format!("stop-{epoch}")).exists()
-                                    && !dir.join(format!("release-{epoch}")).exists()
-                            })
-                    })
+                #[cfg(target_os = "linux")]
+                let supervised_exit = if let Some(supervisor) = supervisor {
+                    Some(
+                        status.as_ref().is_ok_and(|status| status.success())
+                            && supervisor.receipt.validate().await.is_ok()
+                            && save_claim_cleanup(
+                                &app.engine.native_registry(),
+                                &mail,
+                                &id,
+                                &supervisor.claim,
+                                &supervisor.attempt,
+                            )
+                            .is_ok(),
+                    )
+                } else {
+                    None
+                };
+                #[cfg(not(target_os = "linux"))]
+                let supervised_exit: Option<bool> = {
+                    let _ = supervisor;
+                    None
+                };
+                supervised_exit.unwrap_or_else(|| {
+                    status.is_ok_and(|status| status.success())
+                        && mail.parent().is_some_and(|dir| {
+                            let owner = fs::File::open(dir.join("owner.json"))
+                                .ok()
+                                .and_then(|file| serde_json::from_reader::<_, Value>(file).ok());
+                            owner
+                                .filter(|owner| pid.is_some_and(|pid| owner["pid"] == pid))
+                                .and_then(|owner| Uuid::parse_str(owner["epoch"].as_str()?).ok())
+                                .is_some_and(|epoch| {
+                                    !dir.join(format!("stop-{epoch}")).exists()
+                                        && !dir.join(format!("release-{epoch}")).exists()
+                                })
+                        })
+                })
             } else {
                 app.native_wake_processes.lock().await.remove(&id);
                 let _ = super::teams::launch_failed(
                     &app,
                     &id,
                     "Could not start the bundled Pi process. Inspect runtime diagnostics before retrying.",
+                    false,
                 );
                 false
             };
@@ -1371,6 +1496,7 @@ async fn addressed_command(
     HashSet<OsString>,
     PathBuf,
     Option<super::connectors::McpOperation>,
+    Option<ClaimSupervisor>,
 )> {
     if operations::held(app).is_some() {
         return None;
@@ -1410,8 +1536,9 @@ async fn addressed_command(
             chat.project_id.clone(),
         )
     };
+    let recovery_claim = super::teams::pending_claim_settlement(app, id);
     let (ready, team_edits) = super::teams::headless_access(app, id).await.ok()?;
-    if !ready {
+    if !ready && recovery_claim.is_none() {
         return None;
     }
     let is_team = registry
@@ -1427,7 +1554,7 @@ async fn addressed_command(
     let policy_project = match super::teams::connector_project(app, id) {
         Ok(team_project) => team_project.or(project),
         Err(problem) => {
-            let _ = super::teams::launch_failed(app, id, &problem);
+            let _ = super::teams::launch_failed(app, id, &problem, false);
             return None;
         }
     };
@@ -1435,21 +1562,136 @@ async fn addressed_command(
         match super::connectors::operation(app, policy_project.as_deref(), id, "chat").await {
             Ok(operation) => operation,
             Err(problem) => {
-                let _ = super::teams::launch_failed(app, id, &problem);
+                let _ = super::teams::launch_failed(app, id, &problem, false);
                 return None;
             }
         };
-    let mut command = app
-        .engine
-        .terminal_session_resolved(
-            &session.cwd,
-            id,
-            &provider,
-            allow_edits,
-            super::connectors::session(app, connectors.as_ref()),
+    #[cfg(target_os = "linux")]
+    let lane_claim = if recovery_claim.is_none() {
+        super::teams::active_lane_claim(app, id).ok()?
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let lane_claim: Option<String> = None;
+    #[cfg(target_os = "linux")]
+    let (mut command, supervisor) = if let Some(claim) = lane_claim {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let key = format!("peer:{claim}");
+        if !addressed.contains(&OsString::from(format!("{key}.json"))) {
+            return None;
+        }
+        let decision = app.decision_update.lock().await;
+        let dir = mail.parent()?;
+        let admission = registry.lock_admission(id).ok()?;
+        let writer = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join("writer.lock"))
+            .ok()?;
+        if !writer.metadata().ok()?.is_file() || writer.try_lock().is_err() {
+            return None;
+        }
+        if super::teams::active_lane_claim(app, id).ok()?.as_deref() != Some(claim.as_str()) {
+            return None;
+        }
+        let recovery = mail.join("recovery");
+        match fs::read_dir(&recovery) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.ok()?;
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("admission-")
+                    {
+                        return None;
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        let envelope = fs::read(mail.join(format!("{key}.json"))).ok()?;
+        let attempt = Uuid::new_v4().to_string();
+        let (mut command, receipt) = app
+            .engine
+            .terminal_session_resolved_for_claim(
+                &session.cwd,
+                id,
+                &provider,
+                allow_edits,
+                super::connectors::session(app, connectors.as_ref()),
+                &attempt,
+            )
+            .await
+            .ok()?;
+        let transfer = json!({"version":1,"session":id,"claim":claim,"attempt":attempt,
+            "envelopeSha256":format!("{:x}",Sha256::digest(&envelope))});
+        let mut reservation = tempfile::NamedTempFile::new_in(dir).ok()?;
+        reservation
+            .write_all(transfer.to_string().as_bytes())
+            .ok()?;
+        reservation.as_file().sync_all().ok()?;
+        reservation
+            .persist_noclobber(dir.join("claim-reservation.json"))
+            .ok()?;
+        fs::File::open(dir).ok()?.sync_all().ok()?;
+        let mut intent = tempfile::NamedTempFile::new_in(dir).ok()?;
+        let record = json!({"version":1,"session":id,"claim":claim,"attempt":attempt,
+            "envelopeSha256":format!("{:x}",Sha256::digest(&envelope))});
+        intent.write_all(record.to_string().as_bytes()).ok()?;
+        intent.as_file().sync_all().ok()?;
+        intent
+            .persist_noclobber(dir.join(format!("claim-attempt-{claim}.json")))
+            .ok()?;
+        fs::File::open(dir).ok()?.sync_all().ok()?;
+        tiller_providers::attempt_supervisor::attach_claim_admission(&mut command, admission)
+            .ok()?;
+        drop(writer);
+        drop(decision);
+        command.env("TILLER_NATIVE_CLAIM_KEY", &key);
+        (
+            command,
+            Some(ClaimSupervisor {
+                claim,
+                attempt,
+                receipt,
+            }),
         )
-        .await
-        .ok()?;
+    } else {
+        (
+            app.engine
+                .terminal_session_resolved(
+                    &session.cwd,
+                    id,
+                    &provider,
+                    allow_edits,
+                    super::connectors::session(app, connectors.as_ref()),
+                )
+                .await
+                .ok()?,
+            None,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (mut command, supervisor) = (
+        app.engine
+            .terminal_session_resolved(
+                &session.cwd,
+                id,
+                &provider,
+                allow_edits,
+                super::connectors::session(app, connectors.as_ref()),
+            )
+            .await
+            .ok()?,
+        None,
+    );
     command
         .args(["--mode", "rpc"])
         .env("TILLER_NATIVE_SURFACE", "headless")
@@ -1464,8 +1706,11 @@ async fn addressed_command(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    Some((command, addressed, mail, connectors))
+        .kill_on_drop(supervisor.is_none());
+    if let Some(key) = recovery_claim {
+        command.env("TILLER_NATIVE_RECOVERY_ONLY", key);
+    }
+    Some((command, addressed, mail, connectors, supervisor))
 }
 
 pub(super) fn held_messages(registry: &Registry, id: &str) -> io::Result<Vec<Value>> {

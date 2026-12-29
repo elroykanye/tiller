@@ -110,6 +110,10 @@ export function installMail(pi,lease){
   let closing=false,retiring=false,retirementAcknowledged=false,retirementGeneration,retirementTimer,settlementHandlers=0,settlementTimer,settlementRunning=false,settlementDelay=1000;
   const pendingMailTurns=new Map();
   const unsettledMail=new Set();
+  const supervisedClaim=process.env.TILLER_NATIVE_CLAIM_KEY;
+  const recoveryOnly=process.env.TILLER_NATIVE_RECOVERY_ONLY;
+  if(supervisedClaim && !/^peer:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(supervisedClaim))throw Error('Invalid supervised claim identity.');
+  if(recoveryOnly && !/^peer:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(recoveryOnly))throw Error('Invalid recovery claim identity.');
   const onSettlement=handler=>pi.on('agent_settled',async(...args)=>{
     settlementHandlers++;
     try{return await handler(...args);}
@@ -160,8 +164,16 @@ export function installMail(pi,lease){
     return !!stopDeferred;
   }
   function closeHeadless(context){
+    if(!context)return;
+    const claimNonce=supervisedClaim && pendingMailTurns.get(supervisedClaim);
+    const claimReady=claimNonce && existsSync(join(recovery,recoveryName('observed',supervisedClaim)))
+      && readdirSync(recovery).filter(name=>name.startsWith('settlement-')&&name.endsWith('.json')).some(name=>{
+        const saved=JSON.parse(readFileSync(join(recovery,name),'utf8'));
+        return saved.session===context.sessionManager.getSessionId() && saved.key===supervisedClaim
+          && saved.nonce===claimNonce && saved.operation==='delivery_settled';
+      });
     if(closing || retiring || !context || !context.isIdle() || draining || queued.size || pendingStopMail()
-        || settlementHandlers || settlementRunning || pendingMailTurns.size || unsettledMail.size)return;
+        || settlementHandlers || settlementRunning || (!claimReady && (pendingMailTurns.size || unsettledMail.size)))return;
     closeDeliveryWatch();
     context.shutdown();
   }
@@ -316,6 +328,7 @@ export function installMail(pi,lease){
   }
   const stopped=()=>existsSync(join(lease.dir,'stop-'+lease.epoch));
   async function drain(atToolBoundary=false){
+    if(recoveryOnly)return;
     if(draining){again=true;return;}
     // Ordinary mail is its own turn. At the end of a tool batch Pi can deliver
     // a result for the originating human task before the next model request.
@@ -331,6 +344,9 @@ export function installMail(pi,lease){
           if(atToolBoundary&&!name.startsWith('result:'))continue;
           if(existsSync(join(messages,name.slice(0,-5)+'.received')))continue;
           const mail=JSON.parse(readFileSync(join(messages,name),'utf8'));
+          // Only the assignment and its own bound result may enter this
+          // supervised writer. The service still validates result authority.
+          if(supervisedClaim && mail.key!==supervisedClaim && mail.key!==`result:${supervisedClaim}`)continue;
           if(mail.v!==undefined||mail.version!==1||name!==mail.key+'.json'||mail.target!==ctx.sessionManager.getSessionId()||seen.has(mail.key)||queued.has(mail.key))continue;
           if(noRedelivery(mail.key))continue;
           // The server currently authorizes one active delivery per turn.
@@ -362,7 +378,7 @@ export function installMail(pi,lease){
             const header=mail.key.startsWith('team-plan')?planningHeader:assignment?assignmentHeader:mail.delivery?.review_of?reviewHeader:notificationHeader;
             const mailNonce=mail.key.startsWith('idle:')?undefined:randomUUID();
             if(mailNonce){
-              saveRecovery('admission',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce:mailNonce,epoch:lease.epoch,at:Date.now()});
+              saveRecovery('admission',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce:mailNonce,epoch:lease.epoch,at:Date.now(),attempt:supervisedClaim?lease.attempt:undefined});
               pendingMailTurns.set(mail.key,mailNonce);
             }
             await pi.sendMessageAccepted({customType:'tiller.delivery',content:header+JSON.stringify({from:mail.source,message:mail.text,sandbox_checks:checks||undefined,assignment_result:mail.delivery?.assignment_result,review_result:mail.delivery?.review_result,task:mail.delivery?.task}),display:true,
@@ -453,16 +469,20 @@ export function installMail(pi,lease){
     const record={version:1,session:ctx.sessionManager.getSessionId(),entry:ctx.sessionManager.getLeafId(),
       deliveryEntry:entry.id,key:entry.details.key,nonce,operation,args,request,epoch:lease.epoch};
     saveRecovery('settlement',request,record);
+    // The supervisor must first observe the worker and its descendants exit.
+    // A later recovery-only owner will submit this exact durable intent.
+    if(supervisedClaim && entry.details.key===supervisedClaim && operation==='delivery_settled')return;
     await sendSavedSettlement(record);
   }
   async function retrySavedSettlements(){
-    if(closing || settlementRunning || settlementHandlers || !ctx)return;
+    if(closing || supervisedClaim || settlementRunning || settlementHandlers || !ctx)return;
     settlementRunning=true;
     try{
       let waiting=false;
       for(const name of readdirSync(recovery).filter(name=>name.startsWith('settlement-')&&name.endsWith('.json'))){
         const record=JSON.parse(readFileSync(join(recovery,name),'utf8'));
         if(name!==recoveryName('settlement',record.request))throw Error('Invalid saved mail settlement name.');
+        if(recoveryOnly && record.key!==recoveryOnly)continue;
         const observedPath=join(recovery,recoveryName('observed',record.key));
         if(!existsSync(observedPath)){waiting=true;continue;}
         const observed=JSON.parse(readFileSync(observedPath,'utf8'));
@@ -515,6 +535,7 @@ export function installMail(pi,lease){
     try{
       for(const item of event.deliveries)if(item && pendingMailTurns.get(item.key)===item.nonce){
         saveRecovery('observed',item.key,{version:1,session:ctx.sessionManager.getSessionId(),key:item.key,nonce:item.nonce,operationId:event.operationId,ready:!unsettledMail.has(item.nonce)});
+        if(supervisedClaim && item.key===supervisedClaim)continue;
         if(!unsettledMail.has(item.nonce)){
           removeSettlementsFor(item.key,item.nonce);
           removeRecovery('admission',item.key);removeRecovery('observed',item.key);removeRecovery('uncertain',item.key);pendingMailTurns.delete(item.key);
@@ -522,6 +543,7 @@ export function installMail(pi,lease){
       }
     }catch(error){reportError(error);}
     checkRetirement();
+    if(supervisedClaim && !closing)setImmediate(()=>closeHeadless(ctx));
   };
   pi.on('session_start',(_,context)=>{
     ctx=context;
@@ -530,7 +552,8 @@ export function installMail(pi,lease){
       const saved=JSON.parse(readFileSync(join(recovery,name),'utf8'));
       if(saved.version!==1 || saved.session!==context.sessionManager.getSessionId() || typeof saved.key!=='string'
           || typeof saved.nonce!=='string' || name!==recoveryName('admission',saved.key))throw Error('Invalid saved mail admission.');
-      if(noRedelivery(saved.key))continue;
+      if(recoveryOnly && saved.key!==recoveryOnly)continue;
+      if(noRedelivery(saved.key) && saved.key!==recoveryOnly)continue;
       const observedPath=join(recovery,recoveryName('observed',saved.key));
       const observed=existsSync(observedPath)?JSON.parse(readFileSync(observedPath,'utf8')):null;
       const readyPath=join(recovery,recoveryName('ready',saved.key));
@@ -550,6 +573,10 @@ export function installMail(pi,lease){
     process.on('tiller:mail-settled',onMailSettled);
     process.on('tiller:headless-shutdown-cancelled',resumeAfterShutdownCancelled);
     void retrySavedSettlements();
+    if(recoveryOnly){
+      const deadline=setTimeout(()=>{if(!closing){closeDeliveryWatch();context.shutdown();}},30000);
+      deadline.unref();
+    }
     retirementTimer=setInterval(checkRetirement,250);
     retirementTimer.unref();
     if(!stopListening){process.on('tiller:operation-stop-finished',onStopFinished);stopListening=true;}
