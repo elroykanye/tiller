@@ -7,6 +7,11 @@ mod macos_peer;
 #[cfg(target_os = "linux")]
 #[path = "linux_native.rs"]
 mod native;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[path = "portable_native.rs"]
+mod native;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub use native::{clear_ui_tasks, initialize_ui_tasks, poll_ui_tasks};
 mod origin;
 pub mod service;
 use axum::{
@@ -690,14 +695,17 @@ mod tests {
 
     #[test]
     fn terminal_launch_passes_the_working_directory_as_one_argument() {
-        let directory = Path::new("/tmp/project with spaces");
-        let command =
-            native::terminal_command("gnome-terminal", Some("--working-directory"), directory);
-        assert_eq!(command.get_current_dir(), Some(directory));
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            ["--working-directory", "/tmp/project with spaces"]
-        );
+        #[cfg(target_os = "linux")]
+        {
+            let directory = Path::new("/tmp/project with spaces");
+            let command =
+                native::terminal_command("gnome-terminal", Some("--working-directory"), directory);
+            assert_eq!(command.get_current_dir(), Some(directory));
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["--working-directory", "/tmp/project with spaces"]
+            );
+        }
         let blocked = Request::builder()
             .uri("tiller://app/api/desktop/open-terminal")
             .method("POST")

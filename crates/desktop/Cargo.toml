@@ -30,6 +30,10 @@ tiller-providers = { path = "../providers" }
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tao = "0.38"
+rfd = "0.18"
+
 [target.'cfg(windows)'.dependencies]
 tiller-terminal = { path = "../terminal" }
 

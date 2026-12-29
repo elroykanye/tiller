@@ -1,6 +1,9 @@
 #[cfg(target_os = "linux")]
 #[path = "linux_window.rs"]
 mod desktop_window;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[path = "portable_window.rs"]
+mod desktop_window;
 mod runtime_paths;
 use std::{
     env,
