@@ -214,14 +214,14 @@ async fn serve_authenticated(
         match serde_json::from_slice::<Call>(&line) {
             Ok(call)
                 if expected_start.is_some_and(|start| {
-                    app.engine
+                    !app.engine
                         .native_registry()
                         .owner(&call.session)
                         .ok()
                         .flatten()
-                        .and_then(|owner| owner["process_start"].as_str().map(str::to_owned))
-                        .as_deref()
-                        != Some(start)
+                        .is_some_and(|owner| {
+                            super::native_peer::matches(&owner, pid, &call.epoch, Some(start))
+                        })
                 }) =>
             {
                 Err("Writer process identity changed".into())

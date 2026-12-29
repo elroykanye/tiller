@@ -353,6 +353,7 @@ jobs:
           cargo test --locked -p tiller-server --lib workspace_change::tests
           cargo test --locked -p tiller-server --lib project_gate::tests
           cargo test --locked -p tiller-server --lib guarded_file::tests
+          cargo test --locked -p tiller-server --lib native_peer::tests
           cargo test --locked -p tiller-server --lib pi_context::tests
           cargo test --locked -p tiller-server --lib claim_evidence_rejects_a_hard_linked_file
           cargo test --locked -p tiller-server --lib prepared_claim_recovers_only_after_exclusive_non_start_proof

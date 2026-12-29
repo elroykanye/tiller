@@ -268,9 +268,7 @@ async fn serve_authenticated(
         .owner(&hello.session)?
         .ok_or_else(|| io::Error::other("No session writer"))?;
     if hello.v != 1
-        || owner["pid"] != pid
-        || expected_start.is_some_and(|start| owner["process_start"].as_str() != Some(start))
-        || owner["epoch"] != hello.epoch
+        || !super::native_peer::matches(&owner, pid, &hello.epoch, expected_start)
         || !matches!(owner["surface"].as_str(), Some("terminal" | "headless"))
     {
         return Err(io::Error::other("Invalid live-work writer"));
