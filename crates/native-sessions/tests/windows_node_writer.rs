@@ -19,7 +19,7 @@ fn node_holds_the_real_session_reservation_until_exit() {
     let node = std::env::var_os("NODE_EXE").expect("hosted Node executable");
     let addon = std::env::var_os("TILLER_TEST_WRITER_ADDON").expect("hosted writer addon");
     let mut child = Command::new(&node)
-        .args(["--expose-gc", "-e", "const addon=require(process.env.ADDON); globalThis.lease=addon.lock(process.env.SESSION); addon.appendHistory(lease,process.env.HISTORY,'{\"type\":\"message\"}\\n'); try { addon.appendHistory({},process.env.HISTORY,'{}\\n'); process.exit(4); } catch {} try { addon.appendHistory(lease,'other.jsonl','{}\\n'); process.exit(5); } catch {} addon.syncDirectory(process.env.SESSION); addon.syncDirectory(require('node:path').join(process.env.SESSION,'usage-pending')); try { addon.syncDirectory(require('node:path').join(process.env.SESSION,'missing')); process.exit(3); } catch {} global.gc(); console.log('ready'); process.stdin.once('data',()=>process.exit(0));"])
+        .args(["--expose-gc", "-e", "const addon=require(process.env.ADDON); globalThis.lease=addon.lock(process.env.SESSION); addon.appendHistory(lease,process.env.HISTORY,'{\"type\":\"message\"}\\n'); addon.saveSession(lease,'owner.json','first',false); addon.saveSession(lease,'owner.json','second',true); addon.saveSession(lease,process.env.HISTORY+'.interrupted-00000000-0000-4000-8000-000000000001',Buffer.from([255,0,1]),false); try { addon.saveSession(lease,'session.json','bad',true); process.exit(6); } catch {} try { addon.appendHistory({},process.env.HISTORY,'{}\\n'); process.exit(4); } catch {} try { addon.appendHistory(lease,'other.jsonl','{}\\n'); process.exit(5); } catch {} addon.syncDirectory(process.env.SESSION); addon.syncDirectory(require('node:path').join(process.env.SESSION,'usage-pending')); try { addon.syncDirectory(require('node:path').join(process.env.SESSION,'missing')); process.exit(3); } catch {} global.gc(); console.log('ready'); process.stdin.once('data',()=>process.exit(0));"])
         .env("ADDON", &addon)
         .env("SESSION", &dir)
         .env("HISTORY", &history)
@@ -31,6 +31,14 @@ fn node_holds_the_real_session_reservation_until_exit() {
         .read_line(&mut line)
         .unwrap();
     assert_eq!(line.trim(), "ready");
+    assert_eq!(std::fs::read(dir.join("owner.json")).unwrap(), b"second");
+    assert_eq!(
+        std::fs::read(dir.join(format!(
+            "{history}.interrupted-00000000-0000-4000-8000-000000000001"
+        )))
+        .unwrap(),
+        [255, 0, 1]
+    );
     assert_eq!(
         std::fs::read(dir.join(&history)).unwrap(),
         b"header\n{\"type\":\"message\"}\n"

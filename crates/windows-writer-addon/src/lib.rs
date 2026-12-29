@@ -50,6 +50,14 @@ unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) 
 }
 
 unsafe extern "C" fn append_history(env: Env, info: Info) -> Value {
+    unsafe { write_session(env, info, false) }
+}
+
+unsafe extern "C" fn save_session(env: Env, info: Info) -> Value {
+    unsafe { write_session(env, info, true) }
+}
+
+unsafe fn write_session(env: Env, info: Info, replace_file: bool) -> Value {
     type GetArgs = unsafe extern "C" fn(
         Env,
         Info,
@@ -60,31 +68,43 @@ unsafe extern "C" fn append_history(env: Env, info: Info) -> Value {
     ) -> i32;
     type GetString = unsafe extern "C" fn(Env, Value, *mut c_char, usize, *mut usize) -> i32;
     type GetExternal = unsafe extern "C" fn(Env, Value, *mut *mut c_void) -> i32;
+    type GetBool = unsafe extern "C" fn(Env, Value, *mut bool) -> i32;
+    type IsBuffer = unsafe extern "C" fn(Env, Value, *mut bool) -> i32;
+    type GetBuffer = unsafe extern "C" fn(Env, Value, *mut *mut c_void, *mut usize) -> i32;
     type GetUndefined = unsafe extern "C" fn(Env, *mut Value) -> i32;
     type Throw = unsafe extern "C" fn(Env, *const c_char, *const c_char) -> i32;
-    let (args, string, external, undefined, throw) = unsafe {
+    let (args, string, external, boolean, is_buffer, get_buffer, undefined, throw) = unsafe {
         (
             symbol(b"napi_get_cb_info\0"),
             symbol(b"napi_get_value_string_utf8\0"),
             symbol(b"napi_get_value_external\0"),
+            symbol(b"napi_get_value_bool\0"),
+            symbol(b"napi_is_buffer\0"),
+            symbol(b"napi_get_buffer_info\0"),
             symbol(b"napi_get_undefined\0"),
             symbol(b"napi_throw_error\0"),
         )
     };
-    if [args, string, external, undefined, throw]
-        .iter()
-        .any(|p| p.is_null())
+    if [
+        args, string, external, boolean, is_buffer, get_buffer, undefined, throw,
+    ]
+    .iter()
+    .any(|p| p.is_null())
     {
         return ptr::null_mut();
     }
     let args: GetArgs = unsafe { mem::transmute(args) };
     let string: GetString = unsafe { mem::transmute(string) };
     let external: GetExternal = unsafe { mem::transmute(external) };
+    let boolean: GetBool = unsafe { mem::transmute(boolean) };
+    let is_buffer: IsBuffer = unsafe { mem::transmute(is_buffer) };
+    let get_buffer: GetBuffer = unsafe { mem::transmute(get_buffer) };
     let undefined: GetUndefined = unsafe { mem::transmute(undefined) };
     let throw: Throw = unsafe { mem::transmute(throw) };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, ()> {
-        let mut count = 3;
-        let mut values = [ptr::null_mut(); 3];
+        let expected = if replace_file { 4 } else { 3 };
+        let mut count = expected;
+        let mut values = [ptr::null_mut(); 4];
         if unsafe {
             args(
                 env,
@@ -95,7 +115,7 @@ unsafe extern "C" fn append_history(env: Env, info: Info) -> Value {
                 ptr::null_mut(),
             )
         } != 0
-            || count != 3
+            || count != expected
         {
             return Err(());
         }
@@ -128,17 +148,47 @@ unsafe extern "C" fn append_history(env: Env, info: Info) -> Value {
         };
         let name = read_string(values[1])?;
         let name = std::str::from_utf8(&name).map_err(|_| ())?;
-        let record = read_string(values[2])?;
+        let mut is_buf = false;
+        if unsafe { is_buffer(env, values[2], &mut is_buf) } != 0 {
+            return Err(());
+        }
+        let record = if is_buf {
+            let mut data = ptr::null_mut();
+            let mut len = 0;
+            if unsafe { get_buffer(env, values[2], &mut data, &mut len) } != 0
+                || (len > 0 && data.is_null())
+            {
+                return Err(());
+            }
+            if len == 0 {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }.to_vec()
+            }
+        } else {
+            read_string(values[2])?
+        };
         let guard = leases().lock().map_err(|_| ())?;
         if !guard.contains(&(pointer as usize)) {
             return Err(());
         }
         // The address is registered until finalization, which uses the same mutex.
         let lease = unsafe { &*pointer.cast::<Lease>() };
-        lease
-            ._writer
-            .append_history_entry(name, &record)
-            .map_err(|_| ())?;
+        if replace_file {
+            let mut replace = false;
+            if unsafe { boolean(env, values[3], &mut replace) } != 0 {
+                return Err(());
+            }
+            lease
+                ._writer
+                .save_session_file(name, &record, replace)
+                .map_err(|_| ())?;
+        } else {
+            lease
+                ._writer
+                .append_history_entry(name, &record)
+                .map_err(|_| ())?;
+        }
         let mut output = ptr::null_mut();
         if unsafe { undefined(env, &mut output) } != 0 {
             return Err(());
@@ -403,6 +453,21 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
         )
     } != 0
         || unsafe { set(env, exports, c"appendHistory".as_ptr(), append) } != 0
+    {
+        return ptr::null_mut();
+    }
+    let mut save = ptr::null_mut();
+    if unsafe {
+        create(
+            env,
+            c"saveSession".as_ptr(),
+            11,
+            Some(save_session),
+            ptr::null_mut(),
+            &mut save,
+        )
+    } != 0
+        || unsafe { set(env, exports, c"saveSession".as_ptr(), save) } != 0
     {
         return ptr::null_mut();
     }
