@@ -943,9 +943,13 @@ impl Engine {
     }
 
     fn model_query(&self) -> Result<Command, String> {
+        self.model_query_for_keys(self.has_provider_keys())
+    }
+
+    fn model_query_for_keys(&self, has_keys: bool) -> Result<Command, String> {
         let mut command = match &self.pi {
             // The catalog sees provider keys only through the key module, loaded before Pi's own code.
-            Some(pi) if self.has_provider_keys() => {
+            Some(pi) if has_keys => {
                 let mut command = self.command(&pi.node);
                 command
                     .arg("--import")
@@ -956,9 +960,10 @@ impl Engine {
                     .env("WORKBENCH_PI_SDK", &pi.sdk);
                 command
             }
-            None if self.has_provider_keys() => return Err(KEYS_NEED_BUNDLED_PI.into()),
+            None if has_keys => return Err(KEYS_NEED_BUNDLED_PI.into()),
             _ => self.pi_command(),
         };
+        #[cfg(unix)]
         self.attach_provider_keys(&mut command)?;
         command
             .current_dir(&self.assets)
@@ -972,6 +977,19 @@ impl Engine {
             }
         }
         Ok(command)
+    }
+
+    fn spawn_model_rpc(&self) -> Result<PiRpc, String> {
+        #[cfg(unix)]
+        {
+            PiRpc::spawn(self.model_query()?)
+        }
+        #[cfg(windows)]
+        {
+            let frame = self.provider_key_frame()?;
+            let command = self.model_query_for_keys(frame.is_some())?;
+            PiRpc::spawn_with_frame(command, frame)
+        }
     }
 
     /// Replace the provider keys Pi launches receive, then drop the model catalog so it is read with them.
@@ -1035,6 +1053,7 @@ impl Engine {
     fn provider_query(&self) -> Result<Command, String> {
         let pi = self.pi.as_ref().ok_or(KEYS_NEED_BUNDLED_PI)?;
         let mut command = self.command(&pi.node);
+        #[cfg(unix)]
         self.attach_provider_keys(&mut command)?;
         command
             .arg(self.assets.join("provider-list.mjs"))
@@ -1050,10 +1069,34 @@ impl Engine {
     /// Every provider in Pi's registry, signed in or not, with how many models it has and how many are usable now.
     pub async fn pi_providers(&self) -> Result<Vec<PiProvider>, String> {
         const UNREADABLE: &str = "Pi could not list its providers.";
+        #[cfg(unix)]
         let output = tokio::time::timeout(Duration::from_secs(20), self.provider_query()?.output())
             .await
             .map_err(|_| "Pi took too long to list its providers.")?
             .map_err(|_| UNREADABLE)?;
+        #[cfg(windows)]
+        let output = {
+            use tokio::io::AsyncWriteExt;
+            let mut command = self.provider_query()?;
+            let mut frame = self.provider_key_frame()?;
+            if let Some(bytes) = &frame {
+                command.env("TILLER_PROVIDER_KEYS_STDIN_BYTES", bytes.len().to_string());
+                command.stdin(Stdio::piped());
+            }
+            let mut child = command.spawn().map_err(|_| UNREADABLE)?;
+            tokio::time::timeout(Duration::from_secs(20), async {
+                if let Some(mut bytes) = frame.take() {
+                    let mut stdin = child.stdin.take().ok_or(KEYS_NOT_PASSED)?;
+                    let result = stdin.write_all(&bytes).await;
+                    bytes.fill(0);
+                    result.map_err(|_| KEYS_NOT_PASSED)?;
+                    drop(stdin);
+                }
+                child.wait_with_output().await.map_err(|_| UNREADABLE)
+            })
+            .await
+            .map_err(|_| "Pi took too long to list its providers.")??
+        };
         if !output.status.success() {
             return Err(UNREADABLE.into());
         }
@@ -1068,10 +1111,25 @@ impl Engine {
             .is_empty()
     }
 
+    #[cfg(windows)]
+    fn provider_key_frame(&self) -> Result<Option<Vec<u8>>, String> {
+        let keys = self
+            .provider_keys
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        serde_json::to_vec(&*keys)
+            .map(Some)
+            .map_err(|_| KEYS_NOT_PASSED.into())
+    }
+
     /// Give a Pi launch the provider keys on fd 3. The pipe's ends are close-on-exec, and only the forked child dups
     /// the read end to fd 3, so no other process Tiller starts can inherit it. The environment carries only the fd
     /// number; the key module reads and closes the fd before Pi's own code runs. An error means the keys could not be
     /// passed: the caller must not start Pi, which would otherwise run as if no key had been saved.
+    #[cfg(unix)]
     pub fn attach_provider_keys(&self, command: &mut Command) -> Result<(), String> {
         let json = {
             let keys = self.provider_keys.lock().unwrap_or_else(|e| e.into_inner());
@@ -1115,6 +1173,17 @@ impl Engine {
         Ok(())
     }
 
+    // Interactive and RPC launches need to send the same frame before their own input.
+    // Until their launch paths do that, never start them while silently dropping keys.
+    #[cfg(windows)]
+    pub fn attach_provider_keys(&self, _command: &mut Command) -> Result<(), String> {
+        if self.has_provider_keys() {
+            Err(KEYS_NOT_PASSED.into())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Drop the cached model catalog, so the next read asks Pi again (after a sign-in or a settings change).
     pub fn forget_models(&self) {
         let mut cache = self.model_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -1150,8 +1219,7 @@ impl Engine {
         let generation = self
             .model_generation
             .load(std::sync::atomic::Ordering::SeqCst);
-        let command = self.model_query()?;
-        let mut rpc = PiRpc::spawn(command)?;
+        let mut rpc = self.spawn_model_rpc()?;
         let response = rpc
             .request(
                 "get_available_models",
@@ -1260,8 +1328,7 @@ impl Engine {
     /// Resolve a new chat's default from Pi's current model and available catalog.
     pub async fn default_pi_model(&self) -> Result<(String, String), String> {
         let models = self.subscription_models().await?;
-        let command = self.model_query()?;
-        let state = match PiRpc::spawn(command) {
+        let state = match self.spawn_model_rpc() {
             Ok(mut rpc) => rpc
                 .request("get_state", serde_json::json!({}), Duration::from_secs(5))
                 .await
@@ -1386,6 +1453,24 @@ impl Engine {
             "DBUS_SESSION_BUS_ADDRESS",
             "WORKBENCH_PI_SDK",
             "PI_CODING_AGENT_DIR",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        #[cfg(windows)]
+        for key in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "COMSPEC",
+            "PATHEXT",
         ] {
             if let Some(value) = env::var_os(key) {
                 cmd.env(key, value);

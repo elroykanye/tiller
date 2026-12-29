@@ -862,6 +862,10 @@ pub struct PiRpc {
     input: ChildStdin,
     output: tokio::io::Lines<BufReader<ChildStdout>>,
     next_id: u64,
+    #[cfg(windows)]
+    key_frame: Option<Vec<u8>>,
+    #[cfg(windows)]
+    sending_key_frame: bool,
 }
 
 impl PiRpc {
@@ -880,7 +884,24 @@ impl PiRpc {
             input,
             output,
             next_id: 0,
+            #[cfg(windows)]
+            key_frame: None,
+            #[cfg(windows)]
+            sending_key_frame: false,
         })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn spawn_with_frame(
+        mut command: Command,
+        frame: Option<Vec<u8>>,
+    ) -> Result<Self, String> {
+        if let Some(bytes) = &frame {
+            command.env("TILLER_PROVIDER_KEYS_STDIN_BYTES", bytes.len().to_string());
+        }
+        let mut rpc = Self::spawn(command)?;
+        rpc.key_frame = frame;
+        Ok(rpc)
     }
 
     pub async fn request(
@@ -897,7 +918,18 @@ impl PiRpc {
             .ok_or("Invalid Pi RPC request.")?;
         message.insert("id".into(), json!(id));
         message.insert("type".into(), json!(operation));
-        tokio::time::timeout(wait, async {
+        let response = tokio::time::timeout(wait, async {
+            #[cfg(windows)]
+            if let Some(mut bytes) = self.key_frame.take() {
+                self.sending_key_frame = true;
+                let result = self.input.write_all(&bytes).await;
+                bytes.fill(0);
+                self.sending_key_frame = false;
+                if result.is_err() {
+                    let _ = self._child.start_kill();
+                    return Err("Could not pass provider keys to Pi.".into());
+                }
+            }
             let line =
                 serde_json::to_string(&message).map_err(|_| "Could not encode Pi RPC request.")?;
             self.input
@@ -932,8 +964,13 @@ impl PiRpc {
             }
             Err("Pi exited before replying.".into())
         })
-        .await
-        .map_err(|_| "Pi RPC request timed out.")?
+        .await;
+        #[cfg(windows)]
+        if response.is_err() && self.sending_key_frame {
+            let _ = self._child.start_kill();
+            self.sending_key_frame = false;
+        }
+        response.map_err(|_| "Pi RPC request timed out.")?
     }
 }
 
