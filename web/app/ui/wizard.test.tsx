@@ -245,7 +245,7 @@ describe('New team', () => {
     expect(sent(p)).toEqual([{ kind: 'create', spec: {
       name: 'Sprint 51', managerModel: { provider: 'anthropic', id: 'claude-sonnet' }, source: { kind: 'goal', text: 'Ship the restore fix' },
       jobs: ['hourly', 'idle', 'handover', 'morning'], rules: { ...team().rules, cmd: 'manager' },
-      limits: { dailyTokens: 1_000_000, exhaustion: 'pause', smallerModels: {}, timezone: 'Africa/Lagos' },
+      limits: { dailyTokens: 1_000_000, dailyGptTokens: 0, exhaustion: 'pause', smallerModels: {}, timezone: 'Africa/Lagos' },
       lanes: [{ name: 'Lane 1', model: { provider: 'openai', id: 'gpt-5-codex' }, scope: '', environment: 'docker', dockerImage: null, mode: 'ask_edits', dailyTokens: 0, deadline: null, showStatus: false }],
     } }]);
     expect(p.onClose).toHaveBeenCalled();

@@ -198,6 +198,12 @@ it('links runtime settings to project overrides and observed diagnostics without
   await user.click(await within(body()).findByRole('button', { name:'Discard unsaved changes' }));
 });
 
+it('shows automatic compaction defaults and the last observed run status', async () => {
+  serve({ '/api/settings/pi/runtime': { supported: true, overrides: {} }, '/api/settings/pi/diagnostics': { tiller_version:'0.2.1', pi_version:'1.4.0', bundled_runtime:true, parked_pi_workers:0, subscriptions:{ gpt:false, claude:false }, last_run_turn:{ observed_at_ms: 1_700_000_000_000, settings:{compaction_enabled:false} } } });
+  open('Compaction and retries');
+  await waitFor(() => expect(within(body()).getByText(/Automatic compaction is on by default/)).toHaveTextContent('Off. This reflects that run'));
+});
+
 describe('Accounts', () => {
   it('shows which subscriptions are signed in, with the reported problem, and offers sign-in for the other', async () => {
     serve();
