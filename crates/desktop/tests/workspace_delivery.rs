@@ -6886,6 +6886,25 @@ signal.pidfd_send_signal(fd, getattr(signal, sys.argv[4]))
             )
             .await;
             assert_eq!(decision["recorded"], true);
+            let recovery_dir = root
+                .join("tiller-state/native-v1")
+                .join(session)
+                .join("mail/recovery");
+            let old_admission = fs::read_dir(&recovery_dir)
+                .unwrap()
+                .flatten()
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("admission-")
+                        && fs::read(entry.path())
+                            .ok()
+                            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                            .is_some_and(|saved| saved["key"] == old_key)
+                })
+                .expect("the original admission must be retained")
+                .path();
             let stopped = wait_for(router, &url, |t| t["tasks"][0]["state"] == "stopped").await;
             assert_eq!(stopped["lanes"][0]["state"], "stopped");
             assert_eq!(stopped["tasks"][0]["id"], task);
@@ -6913,6 +6932,23 @@ signal.pidfd_send_signal(fd, getattr(signal, sys.argv[4]))
             assert_eq!(current["lanes"][0]["mode"], "ask_edits");
             assert_ne!(current["tasks"][0]["claim"], running["tasks"][0]["claim"]);
             assert_ne!(original["epoch"], renewed["epoch"]);
+            assert!(
+                old_admission.exists(),
+                "the original admission must remain as evidence"
+            );
+            let new_key = format!("peer:{}", current["tasks"][0]["claim"].as_str().unwrap());
+            let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+            let history = registry.entries(session).unwrap();
+            let deliveries = history
+                .iter()
+                .filter(|entry| {
+                    entry["customType"] == "tiller.delivery" && entry["details"]["key"] == new_key
+                })
+                .count();
+            assert_eq!(
+                deliveries, 1,
+                "the replacement must be admitted exactly once"
+            );
             let stale_edit = format!("{route}/edits/{}", original["id"].as_str().unwrap());
             for epoch in [&original["epoch"], &renewed["epoch"]] {
                 assert_eq!(

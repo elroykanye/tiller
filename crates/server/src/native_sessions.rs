@@ -1473,6 +1473,51 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
     });
 }
 
+#[cfg(target_os = "linux")]
+fn admissions_allow_launch(registry: &Registry, id: &str, recovery: &FsPath) -> io::Result<bool> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let entries = match fs::read_dir(recovery) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Ok(false);
+        };
+        if !name.starts_with("admission-") {
+            continue;
+        }
+        let file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(entry.path())?;
+        if !file.metadata()?.is_file() {
+            return Ok(false);
+        }
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes)?;
+        if bytes.len() > 4096 {
+            return Ok(false);
+        }
+        let saved: Value = serde_json::from_slice(&bytes)?;
+        let Some(key) = saved["key"].as_str() else {
+            return Ok(false);
+        };
+        if saved["version"] != 1
+            || saved["session"] != id
+            || name != format!("admission-{:x}.json", Sha256::digest(key.as_bytes()))
+            || !registry.no_redelivery(id, key)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn pending_addressed(
     registry: &Registry,
     id: &str,
@@ -1639,22 +1684,8 @@ async fn addressed_command(
         if super::teams::active_lane_claim(app, id).ok()?.as_deref() != Some(claim.as_str()) {
             return None;
         }
-        let recovery = mail.join("recovery");
-        match fs::read_dir(&recovery) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.ok()?;
-                    if entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("admission-")
-                    {
-                        return None;
-                    }
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return None,
+        if !admissions_allow_launch(&registry, id, &mail.join("recovery")).ok()? {
+            return None;
         }
         let envelope = fs::read(mail.join(format!("{key}.json"))).ok()?;
         let attempt = Uuid::new_v4().to_string();
@@ -2381,6 +2412,41 @@ pub(super) async fn review_history(State(app): State<Arc<App>>) -> ResultJson {
 #[cfg(test)]
 mod mail_expiry_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launch_skips_only_an_exact_disposed_admission() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::at(temp.path());
+        let session = registry.create(temp.path()).unwrap();
+        let mail = registry.directory(&session.id).unwrap().join("mail");
+        let recovery = mail.join("recovery");
+        fs::create_dir_all(&recovery).unwrap();
+        let key = format!("peer:{}", Uuid::new_v4());
+        let nonce = Uuid::new_v4().to_string();
+        let name = format!("admission-{:x}.json", Sha256::digest(key.as_bytes()));
+        fs::write(
+            mail.join(format!("{key}.json")),
+            json!({"version":1,"target":session.id,"key":key}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            recovery.join(&name),
+            json!({"version":1,"session":session.id,"key":key,"nonce":nonce}).to_string(),
+        )
+        .unwrap();
+        assert!(!admissions_allow_launch(&registry, &session.id, &recovery).unwrap());
+        registry
+            .record_no_redelivery(&session.id, &key, &nonce, &nonce)
+            .unwrap();
+        assert!(admissions_allow_launch(&registry, &session.id, &recovery).unwrap());
+        assert!(
+            recovery.join(&name).exists(),
+            "the disposed admission is retained"
+        );
+        fs::write(recovery.join("admission-malformed.json"), b"not-json").unwrap();
+        assert!(!admissions_allow_launch(&registry, &session.id, &recovery).unwrap_or(false));
+    }
 
     #[test]
     fn recovery_status_reports_unknown_and_observed_without_message_contents() {
