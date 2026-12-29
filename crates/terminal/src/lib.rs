@@ -79,6 +79,8 @@ struct Work {
 struct Session {
     id: String,
     cwd: PathBuf,
+    // Keep the platform's history handles alive for this session's lifetime.
+    _history_guard: platform::HistoryGuard,
     process_id: Arc<Mutex<Option<u32>>>,
     work: SyncSender<Work>,
     stop: Arc<AtomicBool>,
@@ -275,8 +277,8 @@ impl Sessions {
             ));
         }
         let history = self.history_file(target, cwd);
-        let _history_file = platform::prepare_history(&self.history, &history)?;
-        let session = platform::launch(cwd.to_owned(), history, size)?;
+        let history_guard = platform::prepare_history(&self.history, &history)?;
+        let session = platform::launch(cwd.to_owned(), history, size, history_guard)?;
         let frame = session.frame(0);
         sessions
             .retain(|entry| entry.session.is_active() || (!entry.closed && entry.number.is_some()));

@@ -18,7 +18,9 @@ pub(super) fn current_cwd(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
-pub(super) fn prepare_history(directory: &Path, history: &Path) -> io::Result<fs::File> {
+pub(super) type HistoryGuard = fs::File;
+
+pub(super) fn prepare_history(directory: &Path, history: &Path) -> io::Result<HistoryGuard> {
     fs::create_dir_all(directory)?;
     if !fs::symlink_metadata(directory)?.is_dir() {
         return Err(io::Error::other(
@@ -99,12 +101,18 @@ fn shell_process(child: &dyn portable_pty::Child) -> io::Result<(Pid, OwnedFd)> 
     Ok((pid, pidfd_open(pid, PidfdFlags::empty())?))
 }
 
-pub(super) fn launch(cwd: PathBuf, history: PathBuf, size: Geometry) -> io::Result<Session> {
+pub(super) fn launch(
+    cwd: PathBuf,
+    history: PathBuf,
+    size: Geometry,
+    history_guard: HistoryGuard,
+) -> io::Result<Session> {
     let (work, receive) = mpsc::sync_channel(32);
     let (ready, opened) = mpsc::sync_channel(1);
     let mut session = Session {
         id: Uuid::new_v4().to_string(),
         cwd: cwd.clone(),
+        _history_guard: history_guard,
         process_id: Arc::new(Mutex::new(None)),
         work,
         stop: Arc::new(AtomicBool::new(false)),
