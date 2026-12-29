@@ -105,6 +105,35 @@ pub struct ManagedWriterGuard {
 }
 
 impl ManagedWriterGuard {
+    /// Read bounded metadata without following a replaced session file.
+    #[cfg(windows)]
+    pub fn read_session_file(&self, name: &str) -> io::Result<Vec<u8>> {
+        let allowed = matches!(name, "session.json" | "owner.json" | "team-binding.json")
+            || name
+                .strip_prefix("release-")
+                .is_some_and(|id| Uuid::parse_str(id).is_ok());
+        if !allowed || Path::new(name).components().count() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid session metadata name",
+            ));
+        }
+        let file = windows_private_dir::open_session_file_for_read(
+            &self._directory,
+            std::ffi::OsStr::new(name),
+        )?;
+        const LIMIT: u64 = 1024 * 1024;
+        if file.metadata()?.len() > LIMIT {
+            return Err(io::Error::other("Session metadata is too large"));
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(io::Error::other("Session metadata is too large"));
+        }
+        Ok(bytes)
+    }
+
     /// Append one complete Pi history entry while this exact session is owned.
     #[cfg(windows)]
     pub fn append_history_entry(&self, name: &str, record: &[u8]) -> io::Result<()> {
@@ -386,6 +415,9 @@ mod claim_decision_tests {
         let session = registry.create(root.path()).unwrap();
         let dir = registry.directory(&session.id).unwrap();
         let guard = registry.lock_fresh_writer(&session.id).unwrap();
+        let metadata: Value =
+            serde_json::from_slice(&guard.read_session_file("session.json").unwrap()).unwrap();
+        assert_eq!(metadata["id"], session.id);
         guard
             .save_session_file("owner.json", b"first", false)
             .unwrap();
@@ -414,6 +446,7 @@ mod claim_decision_tests {
         );
         let alias = dir.join("alias");
         fs::hard_link(dir.join("owner.json"), &alias).unwrap();
+        assert!(guard.read_session_file("owner.json").is_err());
         assert!(guard.save_session_file("owner.json", b"bad", true).is_err());
         assert!(
             guard
