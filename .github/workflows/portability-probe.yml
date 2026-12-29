@@ -9,6 +9,17 @@ permissions:
   contents: read
 
 jobs:
+  windows-terminal-live:
+    if: "contains(github.event.head_commit.message, '[windows-terminal-live]')"
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Walk through an isolated Windows terminal
+        run: cargo run --locked -p tiller-terminal --example windows_terminal_walkthrough
   windows-terminal-job-proof:
     if: "contains(github.event.head_commit.message, '[windows-terminal-job-proof]')"
     runs-on: windows-latest

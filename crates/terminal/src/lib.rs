@@ -4,6 +4,9 @@
 #[path = "linux.rs"]
 mod platform;
 #[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
+#[cfg(windows)]
 mod windows_helper;
 #[cfg(windows)]
 mod windows_history;

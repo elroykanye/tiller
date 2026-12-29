@@ -28,10 +28,23 @@ pub fn run(history: &OsStr) -> io::Result<i32> {
             read: *mut u32,
             overlapped: *mut c_void,
         ) -> i32;
+        fn GetConsoleMode(handle: *mut c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: *mut c_void, mode: u32) -> i32;
     }
     // Read only the barrier bytes: a buffered reader could consume user input meant for the shell.
     let input = io::stdin();
-    for expected in b"TILLER-START\n" {
+    let mut original_mode = 0u32;
+    // SAFETY: the standard input handle is live and mode points to writable storage.
+    let is_console = unsafe { GetConsoleMode(input.as_raw_handle(), &mut original_mode) } != 0;
+    if is_console {
+        const ENABLE_ECHO_INPUT: u32 = 0x0004;
+        // SAFETY: this changes only the helper's isolated terminal input mode.
+        if unsafe { SetConsoleMode(input.as_raw_handle(), original_mode & !ENABLE_ECHO_INPUT) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    for expected in b"TILLER-START\r" {
         let mut byte = 0u8;
         loop {
             let mut read = 0u32;
@@ -54,17 +67,20 @@ pub fn run(history: &OsStr) -> io::Result<i32> {
                     "Terminal start was interrupted.",
                 ));
             }
-            // A console may translate a newline to CRLF.
-            if *expected == b'\n' && byte == b'\r' {
-                continue;
-            }
-            if byte != *expected {
+            // ConPTY may translate the final Enter into a line-feed.
+            if byte != *expected && !(*expected == b'\r' && byte == b'\n') {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Invalid terminal start.",
                 ));
             }
             break;
+        }
+    }
+    if is_console {
+        // SAFETY: the handle remains live and original_mode came from GetConsoleMode.
+        if unsafe { SetConsoleMode(input.as_raw_handle(), original_mode) } == 0 {
+            return Err(io::Error::last_os_error());
         }
     }
     let quoted_history = history.replace('\'', "''");
