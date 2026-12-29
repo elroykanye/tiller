@@ -9,6 +9,17 @@ permissions:
   contents: read
 
 jobs:
+  background-unix-proof:
+    if: "contains(github.event.head_commit.message, '[background-unix-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise background task lifecycle with real processes
+        run: cargo test --locked -p tiller-background-tasks --test real_processes
   windows-pipe-proof:
     if: "contains(github.event.head_commit.message, '[windows-pipe-proof]')"
     runs-on: windows-latest

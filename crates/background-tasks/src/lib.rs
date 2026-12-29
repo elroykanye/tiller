@@ -1,13 +1,16 @@
 //! Permission-gated background commands owned by chats.
 //!
 //! The host supplies the same command permission decision it uses for foreground tools. Each
-//! accepted command gets its own Unix process group, so stopping the task also stops descendants.
+//! accepted command uses the platform's process containment and output storage.
+
+#[cfg(unix)]
+#[path = "process_unix.rs"]
+mod platform;
 
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    fmt, fs, io,
-    os::unix::{fs::OpenOptionsExt, process::ExitStatusExt},
+    fmt, io,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::Arc,
@@ -188,11 +191,7 @@ impl TaskManager {
         permission: Arc<dyn CommandPermission>,
         completion: mpsc::UnboundedSender<CompletionEvent>,
     ) -> Result<Self, TaskError> {
-        fs::create_dir_all(output_root.as_ref())?;
-        fs::set_permissions(
-            output_root.as_ref(),
-            <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
-        )?;
+        platform::prepare_output_root(output_root.as_ref())?;
         Ok(Self {
             output_filter: None,
             output_root: output_root.as_ref().canonicalize()?,
@@ -211,12 +210,7 @@ impl TaskManager {
     }
 
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchedTask, TaskError> {
-        self.launch_with(request, |r| {
-            let mut cmd = Command::new("/usr/bin/sh");
-            cmd.arg("-c").arg(&r.script);
-            cmd
-        })
-        .await
+        self.launch_with(request, platform::shell_command).await
     }
 
     /// Construct the host sandbox after canonicalizing and authorizing the request.
@@ -242,11 +236,7 @@ impl TaskManager {
 
         let task_id = Uuid::new_v4();
         let output_file = self.output_root.join(format!("{task_id}.log"));
-        let std_file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&output_file)?;
+        let std_file = platform::create_output(&output_file)?;
         let file = File::from_std(std_file);
 
         let mut command = command(&request);
@@ -255,12 +245,12 @@ impl TaskManager {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .process_group(0);
+            .kill_on_drop(true);
+        platform::configure_command(&mut command);
         let mut child = command.spawn()?;
-        let process_group = child.id().ok_or_else(|| {
+        let process = platform::process_identity(&child).ok_or_else(|| {
             TaskError::Invalid("The command exited before its process ID was read.".into())
-        })? as i32;
+        })?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         let (output_tx, output_rx) = broadcast::channel(128);
@@ -298,7 +288,7 @@ impl TaskManager {
             task_id,
             chat_id: request.chat_id,
             output_file: output_file.clone(),
-            process_group,
+            process,
             child,
             file,
             output_tx,
@@ -448,7 +438,7 @@ struct Monitor {
     task_id: Uuid,
     chat_id: String,
     output_file: PathBuf,
-    process_group: i32,
+    process: platform::ProcessIdentity,
     child: tokio::process::Child,
     file: File,
     output_tx: broadcast::Sender<OutputChunk>,
@@ -488,7 +478,7 @@ impl Monitor {
                 status = self.child.wait(), if closed == 2 => {
                     exit = Some(match status {
                         Ok(status) => status,
-                        Err(_) => synthetic_failure(),
+                        Err(_) => platform::synthetic_failure(),
                     });
                 }
                 event = pipe_rx.recv(), if closed < 2 => {
@@ -521,7 +511,7 @@ impl Monitor {
                         acknowledgements.push(request.complete);
                         if !stopped {
                             stopped = true;
-                            kill_group(self.process_group);
+                            platform::stop(&self.process);
                         }
                     }
                 }
@@ -533,7 +523,7 @@ impl Monitor {
         let status = TaskExitStatus {
             success: !stopped && exit.success(),
             code: exit.code(),
-            signal: exit.signal(),
+            signal: platform::signal(&exit),
             stopped,
         };
         {
@@ -564,16 +554,4 @@ impl Monitor {
 
 fn millis(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
-}
-
-fn kill_group(process_group: i32) {
-    // The process is the leader of this group. A negative PID targets every member, including
-    // grandchildren that inherited the group.
-    unsafe {
-        libc::kill(-process_group, libc::SIGKILL);
-    }
-}
-
-fn synthetic_failure() -> ExitStatus {
-    ExitStatus::from_raw(127 << 8)
 }
