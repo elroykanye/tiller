@@ -15,6 +15,11 @@ use tokio::process::Command;
 mod editor_windows;
 #[cfg(windows)]
 pub(super) use editor_windows::{editor_file, save_editor_file};
+#[cfg(windows)]
+#[path = "project_tree_windows.rs"]
+mod tree_windows;
+#[cfg(windows)]
+pub(super) use tree_windows::tree;
 
 fn git_command() -> Command {
     let mut command = Command::new("git");
@@ -575,6 +580,7 @@ pub struct TreeEntry {
     pub kind: &'static str,
 }
 
+#[cfg(not(windows))]
 pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
     use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, openat2, statat};
 

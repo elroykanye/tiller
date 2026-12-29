@@ -15,6 +15,17 @@ mod project {
         pub version: String,
         pub line_ending: &'static str,
     }
+    #[derive(Debug)]
+    pub struct TreeEntry {
+        pub path: String,
+        pub kind: &'static str,
+    }
+    fn ignored_folders<'a>(
+        _: &Path,
+        _: impl Iterator<Item = &'a str>,
+    ) -> std::collections::HashSet<String> {
+        Default::default()
+    }
     fn image_mime(_: &str) -> Option<&'static str> {
         None
     }
@@ -30,9 +41,47 @@ mod project {
     #[path = "editor.rs"]
     mod editor;
     pub(super) use editor::{editor_file, save_editor_file};
+    #[path = "tree.rs"]
+    mod tree_windows;
+    pub(super) use tree_windows::tree;
     pub(super) fn root(path: &Path) -> &Path {
         path
     }
+}
+
+#[test]
+fn tree_ignores_secrets_and_junctions() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    std::fs::create_dir(path.join("src")).unwrap();
+    std::fs::write(path.join("src/main.txt"), b"ok").unwrap();
+    std::fs::write(path.join(".env"), b"private").unwrap();
+    let status = std::process::Command::new("cmd.exe")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(path.join("outside"))
+        .arg(outside.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let entries = project::tree(&path, "").unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.path == "src" && entry.kind == "directory")
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.path == "outside" || entry.path == ".env")
+    );
+    let children = project::tree(&path, "src").unwrap();
+    assert!(
+        children
+            .iter()
+            .any(|entry| entry.path == "src\\main.txt" && entry.kind == "file")
+    );
+    assert!(project::tree(&path, "outside").is_err());
 }
 
 #[test]
