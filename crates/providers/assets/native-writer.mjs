@@ -3,7 +3,7 @@ import {
   closeSync, constants, existsSync, fsyncSync, ftruncateSync, linkSync, mkdirSync, openSync,
   fstatSync, lstatSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import {basename, dirname, isAbsolute, join} from 'node:path';
+import {basename, dirname, isAbsolute, join, toNamespacedPath} from 'node:path';
 import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
@@ -36,7 +36,12 @@ function lockDescriptor(fd) {
 
 function sameWindowsDirectory(left,right) {
   const a=statSync(left,{bigint:true}), b=statSync(right,{bigint:true});
-  return a.isDirectory() && b.isDirectory() && a.ino!==0n && b.ino!==0n && a.dev===b.dev && a.ino===b.ino;
+  if(!a.isDirectory() || !b.isDirectory())return false;
+  if(a.dev!==0n && b.dev!==0n && a.ino!==0n && b.ino!==0n)
+    return a.dev===b.dev && a.ino===b.ino;
+  // Some filesystems do not expose stable file IDs. Exact canonical names
+  // still establish equality without merging case-sensitive paths.
+  return toNamespacedPath(realpathSync(left))===toNamespacedPath(realpathSync(right));
 }
 
 function durableFile(path, bytes, replace) {
