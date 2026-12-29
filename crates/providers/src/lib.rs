@@ -12,6 +12,7 @@ pub use pi_runtime_controls::{
 
 mod pi_settings;
 mod pi_worker;
+mod project_config_paths;
 pub use pi_settings::{PiModelProfile, PiModelProfiles, PiSettings, Thinking};
 
 use pi_worker::{PiWorker, WORKFLOW_FILE, WorkerKey};

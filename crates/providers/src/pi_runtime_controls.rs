@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs, io,
     io::{BufRead, Read},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -1040,9 +1039,7 @@ impl Engine {
         let _package_job = self.pi_package_jobs.lock().await;
         let config = root.join(".pi");
         for path in [&config, &config.join("settings.json")] {
-            if path.symlink_metadata().is_ok_and(|metadata| {
-                metadata.file_type().is_symlink() || metadata.is_file() && metadata.nlink() > 1
-            }) {
+            if super::project_config_paths::is_unsafe(path).unwrap_or(true) {
                 return Err(
                     "Pi’s project configuration points outside its normal location.".into(),
                 );
