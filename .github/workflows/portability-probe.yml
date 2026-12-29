@@ -9,6 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  windows-webview-origin:
+    if: "contains(github.event.head_commit.message, '[webview-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise the real WebView2 custom origin
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/tiller-webview-proof"
+          mkdir -p "$root/src"
+          cp tests/windows-webview-origin.rs "$root/src/main.rs"
+          cp crates/desktop/src/origin.rs "$root/src/origin.rs"
+          printf '[package]\nname = "tiller-webview-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nwry = "=0.58.2"\ntao = "=0.38.0"\nserde_json = "1"\n' > "$root/Cargo.toml"
+          cargo run --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
   macos-pi-bundle:
     if: "contains(github.event.head_commit.message, '[mac-bundle-proof]')"
     strategy:

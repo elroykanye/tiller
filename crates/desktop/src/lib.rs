@@ -1,4 +1,5 @@
 mod bundle;
+mod origin;
 pub mod service;
 use axum::{
     Router,
@@ -8,6 +9,7 @@ use axum::{
 pub use bundle::{PI_ARCHIVE, install as install_pi};
 use gtk::{gio, prelude::*};
 use include_dir::{Dir, include_dir};
+use origin::{is_app_origin_for, is_app_url_for};
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -38,26 +40,8 @@ const EXPORT_WORKSPACE: &str = "/api/desktop/export-workspace";
 const IMPORT_WORKSPACE: &str = "/api/desktop/import-workspace";
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/out");
 
-fn is_app_url_for(uri: &Uri, windows: bool) -> bool {
-    let authority = uri.authority().map(|host| host.as_str());
-    if windows {
-        (uri.scheme_str() == Some("tiller") && authority == Some("localhost"))
-            || (uri.scheme_str() == Some("http") && authority == Some("tiller.localhost"))
-    } else {
-        uri.scheme_str() == Some("tiller") && authority == Some("app")
-    }
-}
-
 fn is_app_url(uri: &Uri) -> bool {
     is_app_url_for(uri, cfg!(target_os = "windows"))
-}
-
-fn is_app_origin_for(origin: &[u8], windows: bool) -> bool {
-    if windows {
-        origin == b"http://tiller.localhost" || origin == b"tiller://localhost"
-    } else {
-        origin == ORIGIN.as_bytes()
-    }
 }
 
 async fn dispatch(request: Request<Vec<u8>>, router: Router) -> Response<Vec<u8>> {
