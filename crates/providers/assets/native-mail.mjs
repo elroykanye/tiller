@@ -3,6 +3,23 @@ import {join} from 'node:path';
 import {createConnection} from 'node:net';
 import {createHash,randomUUID} from 'node:crypto';
 
+// Keep delivery keys in the records and encode only the Windows file name.
+// Literal uppercase and percent bytes are escaped so Windows' case-insensitive
+// lookup cannot conflate two different keys.
+export function mailStem(key,windows=process.platform==='win32'){
+  if(!windows)return key;
+  let encoded='';
+  for(const byte of Buffer.from(key,'utf8')){
+    if((byte>=97&&byte<=122)||(byte>=48&&byte<=57)||byte===45||byte===95||byte===46)encoded+=String.fromCharCode(byte);
+    else encoded+='%'+byte.toString(16).toUpperCase().padStart(2,'0');
+  }
+  const basename=encoded.split('.')[0];
+  if(/^(con|prn|aux|nul|conin%24|conout%24|com[1-9]|lpt[1-9])$/.test(basename))encoded='~r'+encoded;
+  return encoded.length>220?'~h'+createHash('sha256').update(key).digest('hex'):encoded;
+}
+export const mailEnvelope=(key,windows=process.platform==='win32')=>mailStem(key,windows)+'.json';
+export const mailReceipt=(key,windows=process.platform==='win32')=>mailStem(key,windows)+'.received';
+
 // Linux allows each user a small number of file watchers across every open app (128 by default). Without one left,
 // look at the folder on a timer: a refused watcher must not refuse an edit approval or leave team messages unread.
 export function watchFolder(folder,changed,start=watch,every=500){
@@ -77,7 +94,7 @@ export function installMail(pi,lease){
     };
     const decision=JSON.parse(readEvidence(path));
     const admissionBytes=readEvidence(join(recovery,recoveryName('admission',key)));
-    const envelopeBytes=readEvidence(join(messages,key+'.json'));
+    const envelopeBytes=readEvidence(join(messages,mailEnvelope(key)));
     const admission=JSON.parse(admissionBytes), envelope=JSON.parse(envelopeBytes);
     const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
     if(decision.version!==1 || decision.kind!=='no_redelivery' || decision.session!==ctx.sessionManager.getSessionId()
@@ -160,7 +177,7 @@ export function installMail(pi,lease){
   }
   function pendingStopMail(){
     if(stopDeferred && noRedelivery(stopDeferred))stopDeferred=undefined;
-    if(stopDeferred && (!existsSync(join(messages,stopDeferred+'.json')) || existsSync(join(messages,stopDeferred+'.received'))))stopDeferred=undefined;
+    if(stopDeferred && (!existsSync(join(messages,mailEnvelope(stopDeferred))) || existsSync(join(messages,mailReceipt(stopDeferred)))))stopDeferred=undefined;
     return !!stopDeferred;
   }
   function closeHeadless(context){
@@ -313,13 +330,13 @@ export function installMail(pi,lease){
   function receipts(){
     const seen=new Set();
     for(const e of ctx.sessionManager.getEntries()){
-      if(e.type==='custom_message' && e.customType==='tiller.delivery' && e.details?.key){
+      if(e.type==='custom_message' && e.customType==='tiller.delivery' && typeof e.details?.key==='string' && e.details.key){
         seen.add(e.details.key);
         queued.delete(e.details.key);
-        const mark=join(messages,e.details.key+'.received');
+        const mark=join(messages,mailReceipt(e.details.key));
         // Consumed periodic checks are pruned from the spool; their durable
         // delivery entry remains in Pi history and must not recreate old files.
-        if(typeof e.details.key==='string' && e.details.key.startsWith('team-job-pulse-') && !existsSync(join(messages,e.details.key+'.json')))continue;
+        if(typeof e.details.key==='string' && e.details.key.startsWith('team-job-pulse-') && !existsSync(join(messages,mailEnvelope(e.details.key))))continue;
         if(!existsSync(mark) && typeof e.details.key==='string' && /^[\w:.-]{1,180}$/.test(e.details.key))
           writeFileSync(mark,JSON.stringify({entry:e.id,session:ctx.sessionManager.getSessionId(),at:Date.now()}),{mode:0o600});
       }
@@ -341,13 +358,14 @@ export function installMail(pi,lease){
         const seen=receipts();
         for(const name of readdirSync(messages).filter(n=>n.endsWith('.json')).sort((a,b)=>Number(b.startsWith('team-plan'))-Number(a.startsWith('team-plan'))||a.localeCompare(b))){
           if(closing)return;
-          if(atToolBoundary&&!name.startsWith('result:'))continue;
+          if(atToolBoundary&&process.platform!=='win32'&&!name.startsWith('result:'))continue;
           if(existsSync(join(messages,name.slice(0,-5)+'.received')))continue;
           const mail=JSON.parse(readFileSync(join(messages,name),'utf8'));
           // Only the assignment and its own bound result may enter this
           // supervised writer. The service still validates result authority.
           if(supervisedClaim && mail.key!==supervisedClaim && mail.key!==`result:${supervisedClaim}`)continue;
-          if(mail.v!==undefined||mail.version!==1||name!==mail.key+'.json'||mail.target!==ctx.sessionManager.getSessionId()||seen.has(mail.key)||queued.has(mail.key))continue;
+          if(mail.v!==undefined||mail.version!==1||typeof mail.key!=='string'||name!==mailEnvelope(mail.key)||mail.target!==ctx.sessionManager.getSessionId()||seen.has(mail.key)||queued.has(mail.key))continue;
+          if(atToolBoundary&&!mail.key.startsWith('result:'))continue;
           if(noRedelivery(mail.key))continue;
           // The server currently authorizes one active delivery per turn.
           // Keep later envelopes on disk until the admitted one is settled.

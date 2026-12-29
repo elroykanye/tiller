@@ -2217,7 +2217,10 @@ fn verified_claim_cleanup(app: &App, session: &str, claim: &str) -> Option<Strin
     let admission: Value = serde_json::from_slice(&admission_bytes).ok()?;
     let nonce = admission["nonce"].as_str()?;
     Uuid::parse_str(nonce).ok()?;
-    let envelope_bytes = read_claim_evidence(&dir.join("mail").join(format!("{key}.json")))?;
+    let envelope_bytes = read_claim_evidence(
+        &dir.join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
+    )?;
     let intent: Value = serde_json::from_slice(&read_claim_evidence(
         &dir.join(format!("claim-attempt-{claim}.json")),
     )?)
@@ -2467,7 +2470,10 @@ async fn recover_interrupted(app: &App) {
             {
                 continue;
             }
-            match fs::read(dir.join("mail").join(format!("{key}.received"))) {
+            match fs::read(
+                dir.join("mail")
+                    .join(tiller_native_sessions::mail_filename::receipt(&key)),
+            ) {
                 Ok(bytes) => {
                     let Ok(receipt) = serde_json::from_slice::<Value>(&bytes) else {
                         continue;
@@ -2600,8 +2606,11 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                         .map_err(|e| e.to_string())?
                     {
                         let prior: Value = serde_json::from_slice(
-                            &fs::read(dir.join("mail").join(format!("{key}.json")))
-                                .map_err(|e| e.to_string())?,
+                            &fs::read(
+                                dir.join("mail")
+                                    .join(tiller_native_sessions::mail_filename::envelope(&key)),
+                            )
+                            .map_err(|e| e.to_string())?,
                         )
                         .map_err(|e| e.to_string())?;
                         if prior["source"] == source
@@ -2616,7 +2625,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                     }
                     if dir
                         .join("mail")
-                        .join(format!("{key}.received"))
+                        .join(tiller_native_sessions::mail_filename::receipt(&key))
                         .try_exists()
                         .map_err(|e| e.to_string())?
                     {
@@ -2649,7 +2658,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                 .directory(target)
                 .map_err(|e| e.to_string())?
                 .join("mail")
-                .join(format!("{key}.json"));
+                .join(tiller_native_sessions::mail_filename::envelope(&key));
             if registry
                 .no_redelivery(target, &key)
                 .map_err(|e| e.to_string())?
@@ -3028,7 +3037,7 @@ fn manager_pulse(
             .ok_or("Invalid manager timer delivery")?;
         if !directory
             .join("mail")
-            .join(format!("{key}.received"))
+            .join(tiller_native_sessions::mail_filename::receipt(&key))
             .exists()
         {
             registry
@@ -3062,7 +3071,9 @@ fn manager_pulse(
         else {
             continue;
         };
-        if !old.bytes().all(|byte| byte.is_ascii_digit()) || name == format!("{key}.json") {
+        if !old.bytes().all(|byte| byte.is_ascii_digit())
+            || name == tiller_native_sessions::mail_filename::envelope(&key)
+        {
             continue;
         }
         let receipt = mail.join(format!("team-job-pulse-{old}.received"));
@@ -3347,12 +3358,18 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         due.extend(deadline_reminders(t, now));
         for (key, text) in due {
             let key = format!("team-job-{key}");
-            if !dir.join(format!("{key}.json")).exists() {
+            if !dir
+                .join(tiller_native_sessions::mail_filename::envelope(&key))
+                .exists()
+            {
                 registry
                     .enqueue(team, &key, "service", None, &text)
                     .map_err(|e| e.to_string())?;
             }
-            if !dir.join(format!("{key}.received")).exists() {
+            if !dir
+                .join(tiller_native_sessions::mail_filename::receipt(&key))
+                .exists()
+            {
                 native_sessions::wake_addressed(app, team).await;
             }
         }
@@ -3373,7 +3390,9 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         let registry = app.engine.native_registry();
         let dir = registry.directory(team).map_err(|e| e.to_string())?;
         let key = plan_key(t);
-        let mail = dir.join("mail").join(format!("{key}.json"));
+        let mail = dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key));
         if mail.exists() {
             if !mail.with_extension("received").exists() {
                 native_sessions::wake_addressed(app, team).await;
@@ -3540,8 +3559,11 @@ pub(super) fn decide_team_mail(
             .find(|item| item["id"] == item_id)
             .ok_or("Original team message is unavailable")?;
         let envelope: Value = serde_json::from_reader(
-            fs::File::open(dir.join("mail").join(format!("{key}.json")))
-                .map_err(|e| e.to_string())?,
+            fs::File::open(
+                dir.join("mail")
+                    .join(tiller_native_sessions::mail_filename::envelope(&key)),
+            )
+            .map_err(|e| e.to_string())?,
         )
         .map_err(|_| "Invalid original delivery")?;
         let source = if kind == "letter" {
@@ -3595,7 +3617,7 @@ pub(super) fn decide_team_mail(
             .directory(successor)
             .map_err(|e| e.to_string())?
             .join("mail")
-            .join(format!("{key}.json"));
+            .join(tiller_native_sessions::mail_filename::envelope(&key));
         match fs::symlink_metadata(path) {
             Ok(_) => return Err("This message already reached a replacement session. Inspect that session before deciding.".into()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {},
@@ -3609,7 +3631,11 @@ pub(super) fn decide_team_mail(
         .find(|item| item["id"] == item_id)
         .ok_or("Original team message is unavailable")?;
     let envelope: Value = serde_json::from_reader(
-        fs::File::open(dir.join("mail").join(format!("{key}.json"))).map_err(|e| e.to_string())?,
+        fs::File::open(
+            dir.join("mail")
+                .join(tiller_native_sessions::mail_filename::envelope(&key)),
+        )
+        .map_err(|e| e.to_string())?,
     )
     .map_err(|_| "Invalid original delivery")?;
     let source = if kind == "letter" {
@@ -4296,7 +4322,7 @@ pub(super) fn board_gate(
         .directory(session)
         .map_err(|e| e.to_string())?
         .join("mail");
-    let path = dir.join(format!("{key}.json"));
+    let path = dir.join(tiller_native_sessions::mail_filename::envelope(&key));
     let envelope: Value =
         serde_json::from_reader(fs::File::open(&path).map_err(|_| "Missing team message")?)
             .map_err(|_| "Invalid team message")?;
@@ -5576,7 +5602,9 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         let key = format!("peer:{claim}");
         let session = session.ok_or("Assigned lane has no Pi session")?;
         let dir = reg.directory(session).map_err(|e| e.to_string())?;
-        let mail = dir.join("mail").join(format!("{key}.json"));
+        let mail = dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key));
         let receipt = mail.with_extension("received");
         let writer = reg.owner(session).map_err(|e| e.to_string())?;
         let received = receipt.try_exists().map_err(|e| e.to_string())?;
@@ -6312,7 +6340,9 @@ mod manager_pulse_tests {
         let first = manager_pulse(&registry, &session.id, 1_000_000, 300_000, true)
             .unwrap()
             .unwrap();
-        let mail = directory.join("mail").join(format!("{first}.json"));
+        let mail = directory
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&first));
         fs::remove_file(&mail).unwrap();
         assert_eq!(
             manager_pulse(&registry, &session.id, 1_000_001, 300_000, false).unwrap(),
@@ -6320,7 +6350,9 @@ mod manager_pulse_tests {
         );
         assert!(mail.exists());
         fs::write(
-            directory.join("mail").join(format!("{first}.received")),
+            directory
+                .join("mail")
+                .join(tiller_native_sessions::mail_filename::receipt(&first)),
             "ok",
         )
         .unwrap();
@@ -6337,7 +6369,7 @@ mod manager_pulse_tests {
         assert!(
             !directory
                 .join("mail")
-                .join(format!("{first}.received"))
+                .join(tiller_native_sessions::mail_filename::receipt(&first))
                 .exists()
         );
         assert!(

@@ -341,7 +341,10 @@ fn mail_recovery_status(
             && registry.no_redelivery(id, key)?
         {
             no_redelivery += 1;
-            let received = directory.parent().unwrap().join(format!("{key}.received"));
+            let received = directory
+                .parent()
+                .unwrap()
+                .join(tiller_native_sessions::mail_filename::receipt(&key));
             let observed = directory.join(format!(
                 "observed-{:x}.json",
                 Sha256::digest(key.as_bytes())
@@ -451,7 +454,10 @@ fn mail_recovery_status(
                         byte.is_ascii_alphanumeric() || b"-_: .".contains(&byte) && byte != b' '
                     })
                 {
-                    let path = directory.parent().unwrap().join(format!("{key}.json"));
+                    let path = directory
+                        .parent()
+                        .unwrap()
+                        .join(tiller_native_sessions::mail_filename::envelope(&key));
                     let source = fs::File::open(path)
                         .ok()
                         .and_then(|file| {
@@ -1172,7 +1178,7 @@ fn save_claim_cleanup(
     };
     let intent: Value =
         serde_json::from_slice(&read(&dir.join(format!("claim-attempt-{claim}.json")))?)?;
-    let envelope = read(&mail.join(format!("{key}.json")))?;
+    let envelope = read(&mail.join(tiller_native_sessions::mail_filename::envelope(&key)))?;
     let admission = read(&mail.join("recovery").join(format!(
         "admission-{:x}.json",
         Sha256::digest(key.as_bytes())
@@ -1537,9 +1543,33 @@ fn pending_addressed(
             continue;
         }
         let name = entry.file_name();
+        #[cfg(not(windows))]
         let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
             continue;
         };
+        #[cfg(windows)]
+        let envelope: Value = {
+            if !entry.file_type()?.is_file() {
+                return Err(io::Error::other("Invalid saved mail envelope"));
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(entry.path())?
+                .take(1_048_577)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > 1_048_576 {
+                return Err(io::Error::other("Saved mail envelope is too large"));
+            }
+            serde_json::from_slice(&bytes)?
+        };
+        #[cfg(windows)]
+        let key = envelope["key"]
+            .as_str()
+            .filter(|key| {
+                envelope["target"] == id
+                    && name.to_str()
+                        == Some(tiller_native_sessions::mail_filename::envelope(key).as_str())
+            })
+            .ok_or_else(|| io::Error::other("Invalid saved mail envelope"))?;
         if !registry.no_redelivery(id, key)? {
             pending.insert(name);
         }
@@ -1664,7 +1694,9 @@ async fn addressed_command(
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let key = format!("peer:{claim}");
-        if !addressed.contains(&OsString::from(format!("{key}.json"))) {
+        if !addressed.contains(&OsString::from(
+            tiller_native_sessions::mail_filename::envelope(&key),
+        )) {
             return None;
         }
         let decision = app.decision_update.lock().await;
@@ -1687,7 +1719,8 @@ async fn addressed_command(
         if !admissions_allow_launch(&registry, id, &mail.join("recovery")).ok()? {
             return None;
         }
-        let envelope = fs::read(mail.join(format!("{key}.json"))).ok()?;
+        let envelope =
+            fs::read(mail.join(tiller_native_sessions::mail_filename::envelope(&key))).ok()?;
         let attempt = Uuid::new_v4().to_string();
         let (mut command, receipt) = app
             .engine
@@ -1860,7 +1893,9 @@ pub(super) async fn release_mail(
     }
     let _serial = app.decision_update.lock().await;
     let dir = registry.directory(&id).map_err(native_error)?.join("mail");
-    let held = dir.join("held").join(format!("{key}.json"));
+    let held = dir
+        .join("held")
+        .join(tiller_native_sessions::mail_filename::envelope(&key));
     let mail: Value = serde_json::from_reader(fs::File::open(&held).map_err(native_error)?)
         .map_err(|e| native_error(e.into()))?;
     let source = mail["source"]
@@ -1902,7 +1937,11 @@ pub(super) async fn release_mail(
         .enqueue(source, &format!("decision:{key}"), &id, None, &summary)
         .map_err(native_error)?;
     if allowed {
-        fs::rename(&held, dir.join(format!("{key}.json"))).map_err(native_error)?;
+        fs::rename(
+            &held,
+            dir.join(tiller_native_sessions::mail_filename::envelope(&key)),
+        )
+        .map_err(native_error)?;
     } else {
         fs::rename(
             &held,
@@ -1932,18 +1971,30 @@ fn expire_held_letters(
     let mut expired = Vec::new();
     for file in files {
         let path = file?.path();
-        let Some(key) = path.file_stem().and_then(|s| s.to_str()) else {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
         if path.extension().and_then(|s| s.to_str()) != Some("json")
-            || !key
-                .strip_prefix("peer:")
-                .is_some_and(|s| Uuid::parse_str(s).is_ok())
+            || !stem.starts_with(&tiller_native_sessions::mail_filename::stem("peer:"))
+        {
+            continue;
+        }
+        #[cfg(not(windows))]
+        if !stem
+            .strip_prefix("peer:")
+            .is_some_and(|s| Uuid::parse_str(s).is_ok())
         {
             continue;
         }
         let mail: Value = serde_json::from_reader(fs::File::open(&path)?)?;
-        if mail["key"] != key
+        let Some(key) = mail["key"].as_str() else {
+            continue;
+        };
+        if path.file_name().and_then(|s| s.to_str())
+            != Some(tiller_native_sessions::mail_filename::envelope(key).as_str())
+            || !key
+                .strip_prefix("peer:")
+                .is_some_and(|s| Uuid::parse_str(s).is_ok())
             || mail["target"] != id
             || mail["delivery"]["expires_at"]
                 .as_u64()
@@ -2203,10 +2254,10 @@ pub(super) async fn send_from_directory(
                     };
                     ["", "held"].iter().any(|folder| {
                         ["json", "closed", "expired"].iter().any(|ext| {
-                            let file = dir
-                                .join("mail")
-                                .join(folder)
-                                .join(format!("{parent}.{ext}"));
+                            let file = dir.join("mail").join(folder).join(format!(
+                                "{}.{ext}",
+                                tiller_native_sessions::mail_filename::stem(parent)
+                            ));
                             fs::File::open(file)
                                 .ok()
                                 .and_then(|f| serde_json::from_reader::<_, Value>(f).ok())
@@ -2258,17 +2309,18 @@ pub(super) async fn inbox(State(app): State<Arc<App>>, Path(pid): Path<String>) 
                 let files=match fs::read_dir(folder){Ok(files)=>files,Err(e) if e.kind()==io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e)};
                 for file in files{
                     let path=file?.path();
-                    if !path.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with("peer:")) || !matches!(path.extension().and_then(|s|s.to_str()),Some("json"|"closed"|"expired")){continue}
+                    if !path.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with(&tiller_native_sessions::mail_filename::stem("peer:"))) || !matches!(path.extension().and_then(|s|s.to_str()),Some("json"|"closed"|"expired")){continue}
                     let mail:Value=serde_json::from_reader(fs::File::open(&path)?)?;
                     let Some(sender)=mail["source"].as_str() else{continue};
                     if recipient.cwd != root && (!registry.worktree_peers(sender, &recipient.id) || registry.get(sender)?.cwd != root) {
                         continue;
                     }
                     let Some(key)=mail["key"].as_str() else{continue};
+                    if path.file_stem().and_then(|s|s.to_str())!=Some(tiller_native_sessions::mail_filename::stem(key).as_str()) || !key.starts_with("peer:"){continue}
                     let sender_mail=registry.directory(sender)?.join("mail");
                     let mut reply:Option<Value>=None;
                     for prefix in ["result","reply"] {
-                        match fs::File::open(sender_mail.join(format!("{prefix}:{key}.json"))) {
+                        match fs::File::open(sender_mail.join(tiller_native_sessions::mail_filename::envelope(format!("{prefix}:{key}")))) {
                             Ok(file) => {
                                 reply=Some(serde_json::from_reader(file)?);
                                 break;
@@ -2277,7 +2329,7 @@ pub(super) async fn inbox(State(app): State<Arc<App>>, Path(pid): Path<String>) 
                             Err(e) => return Err(e),
                         }
                     }
-                    let idle_file=registry.directory(sender)?.join("mail").join(format!("idle:{key}.json"));
+                    let idle_file=registry.directory(sender)?.join("mail").join(tiller_native_sessions::mail_filename::envelope(format!("idle:{key}")));
                     let idle:Option<Value>=match fs::File::open(idle_file){Ok(f)=>Some(serde_json::from_reader(f)?),Err(e) if e.kind()==io::ErrorKind::NotFound=>None,Err(e)=>return Err(e)};
                     let state=match path.extension().and_then(|s|s.to_str()){
                         Some("closed")=>"Refused",Some("expired")=>"Expired",_ if held=>"Held",_ if reply.is_some()=>"Replied",_ if path.with_extension("received").exists()=>"Received",_=>"Queued"
@@ -2426,7 +2478,7 @@ mod mail_expiry_tests {
         let nonce = Uuid::new_v4().to_string();
         let name = format!("admission-{:x}.json", Sha256::digest(key.as_bytes()));
         fs::write(
-            mail.join(format!("{key}.json")),
+            mail.join(tiller_native_sessions::mail_filename::envelope(&key)),
             json!({"version":1,"target":session.id,"key":key}).to_string(),
         )
         .unwrap();
@@ -2474,7 +2526,9 @@ mod mail_expiry_tests {
         assert_eq!(unknown["pendingSettlements"], 1);
         assert!(!unknown.to_string().contains("private"));
         fs::write(
-            dir.parent().unwrap().join(format!("{key}.json")),
+            dir.parent()
+                .unwrap()
+                .join(tiller_native_sessions::mail_filename::envelope(&key)),
             json!({"key":key,"target":session.id,"source":"service"}).to_string(),
         )
         .unwrap();
@@ -2485,7 +2539,9 @@ mod mail_expiry_tests {
             "service"
         );
         fs::write(
-            dir.parent().unwrap().join(format!("{key}.json")),
+            dir.parent()
+                .unwrap()
+                .join(tiller_native_sessions::mail_filename::envelope(&key)),
             json!({"key":key,"target":"other","source":"wrong"}).to_string(),
         )
         .unwrap();
@@ -2559,14 +2615,15 @@ mod mail_expiry_tests {
                 .directory(&receiver.id)
                 .unwrap()
                 .join("mail/held")
-                .join(format!("{key}.expired"))
+                .join(format!(
+                    "{}.expired",
+                    tiller_native_sessions::mail_filename::stem(&key)
+                ))
                 .is_file()
         );
-        let receipt = registry
-            .directory(&sender.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("expired:{key}.json"));
+        let receipt = registry.directory(&sender.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("expired:{key}")),
+        );
         let envelope: Value = serde_json::from_reader(fs::File::open(receipt).unwrap()).unwrap();
         assert_eq!(envelope["source"], receiver.id);
         assert_eq!(envelope["target"], sender.id);

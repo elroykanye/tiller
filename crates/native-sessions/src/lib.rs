@@ -1,4 +1,5 @@
 //! Profile-local indexing for Pi sessions. Pi is the only transcript writer.
+pub mod mail_filename;
 pub mod process_identity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,7 +47,7 @@ mod claim_decision_tests {
         let admission = serde_json::json!({"version":1,"session":session,"key":key,"nonce":nonce,"attempt":attempt}).to_string();
         let envelope_hash = format!("{:x}", Sha256::digest(envelope.as_bytes()));
         let admission_hash = format!("{:x}", Sha256::digest(admission.as_bytes()));
-        fs::write(mail.join(format!("{key}.json")), &envelope).unwrap();
+        fs::write(mail.join(mail_filename::envelope(&key)), &envelope).unwrap();
         fs::write(recovery.join(format!("admission-{hash}.json")), &admission).unwrap();
         fs::write(dir.join(format!("claim-attempt-{claim}.json")), serde_json::json!({
             "version":1,"session":session,"claim":claim,"attempt":attempt,"envelopeSha256":envelope_hash
@@ -70,7 +71,7 @@ mod claim_decision_tests {
             .record_claim_no_redelivery(&session, &key, &nonce, &nonce)
             .unwrap();
         fs::write(
-            &mail.join(format!("{key}.json")),
+            &mail.join(mail_filename::envelope(&key)),
             serde_json::json!({"version":1,"key":key,"target":session,"text":"changed"})
                 .to_string(),
         )
@@ -150,7 +151,7 @@ impl Registry {
         let admission_bytes =
             read_disposition_evidence(&recovery.join(format!("admission-{digest}.json")))?;
         let admission: Value = serde_json::from_slice(&admission_bytes)?;
-        let envelope_bytes = read_disposition_evidence(&mail.join(format!("{key}.json")))?;
+        let envelope_bytes = read_disposition_evidence(&mail.join(mail_filename::envelope(key)))?;
         let envelope: Value = serde_json::from_slice(&envelope_bytes)?;
         if record["version"] != 1
             || record["kind"] != "no_redelivery"
@@ -263,7 +264,8 @@ impl Registry {
         let admission_bytes =
             read_disposition_evidence(&recovery.join(format!("admission-{digest}.json")))?;
         let admission: Value = serde_json::from_slice(&admission_bytes)?;
-        let envelope_bytes = read_disposition_evidence(&directory.join(format!("{key}.json")))?;
+        let envelope_bytes =
+            read_disposition_evidence(&directory.join(mail_filename::envelope(key)))?;
         let envelope: Value = serde_json::from_slice(&envelope_bytes)?;
         valid_id(nonce)?;
         if admission["version"] != 1
@@ -319,7 +321,7 @@ impl Registry {
             }
             return Err(io::Error::other("Another delivery decision already exists"));
         }
-        if !claim_cleanup && evidence_exists(&directory.join(format!("{key}.received")))? {
+        if !claim_cleanup && evidence_exists(&directory.join(mail_filename::receipt(key)))? {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "The delivery was recorded in the session; inspect it before deciding",
@@ -894,7 +896,7 @@ impl Registry {
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         serde_json::to_writer(&mut file, &envelope)?;
         file.as_file().sync_all()?;
-        match file.persist_noclobber(dir.join(format!("{key}.json"))) {
+        match file.persist_noclobber(dir.join(mail_filename::envelope(key))) {
             Ok(_) => File::open(dir)?.sync_all(),
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(e.error),

@@ -245,7 +245,7 @@ fn read_delivery(
         .directory(session)
         .map_err(|e| e.to_string())?
         .join("mail")
-        .join(format!("{key}.json"));
+        .join(tiller_native_sessions::mail_filename::envelope(&key));
     let file = fs::File::open(path).map_err(|_| "The original delivery receipt is unavailable")?;
     serde_json::from_reader(file).map_err(|_| "Could not read the delivery receipt".into())
 }
@@ -390,7 +390,10 @@ fn queued_assignment_delivery(
         .join("mail");
     for dir in [mail.clone(), mail.join("held")] {
         for extension in ["json", "closed", "expired"] {
-            match fs::File::open(dir.join(format!("{key}.{extension}"))) {
+            match fs::File::open(dir.join(format!(
+                "{}.{extension}",
+                tiller_native_sessions::mail_filename::stem(key)
+            ))) {
                 Ok(file) => {
                     return serde_json::from_reader(file)
                         .map(Some)
@@ -880,7 +883,7 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
                 .directory(&lane.id)
                 .unwrap()
                 .join("mail")
-                .join(format!("{key}.json")),
+                .join(tiller_native_sessions::mail_filename::envelope(&key)),
         )
         .unwrap(),
     )
@@ -1166,7 +1169,14 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     assert_eq!(correction["task"], key);
     let correction_key = correction["delivery"].as_str().unwrap();
     let corrected: Value = serde_json::from_slice(
-        &fs::read(lane_dir.join("mail").join(format!("{correction_key}.json"))).unwrap(),
+        &fs::read(
+            lane_dir
+                .join("mail")
+                .join(tiller_native_sessions::mail_filename::envelope(
+                    &correction_key,
+                )),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -1270,7 +1280,9 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     let mut expired = mail;
     expired["delivery"]["expires_at"] = json!(0);
     fs::write(
-        lane_dir.join("mail").join(format!("{key}.json")),
+        lane_dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
         expired.to_string(),
     )
     .unwrap();
@@ -1380,7 +1392,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                         .directory(&call.session)
                         .map_err(|e| e.to_string())?
                         .join("mail")
-                        .join(format!("{key}.json")),
+                        .join(tiller_native_sessions::mail_filename::envelope(&key)),
                 )
                 && let Ok(mail) = serde_json::from_reader::<_, Value>(file)
             {
@@ -2152,7 +2164,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 .directory(source)
                 .map_err(|e| e.to_string())?
                 .join("mail");
-            let file = dir.join(format!("{key}.json"));
+            let file = dir.join(tiller_native_sessions::mail_filename::envelope(&key));
             let mail: Value =
                 serde_json::from_reader(fs::File::open(&file).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
@@ -2200,7 +2212,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 }
             };
             let sender = &mail["delivery"];
-            let held = dir.join("held").join(format!("{key}.json"));
+            let held = dir
+                .join("held")
+                .join(tiller_native_sessions::mail_filename::envelope(&key));
             let approved = fs::read(held.with_extension("decision"))
                 .ok()
                 .and_then(|b| serde_json::from_slice::<String>(&b).ok())
@@ -2344,7 +2358,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         "delivery_expired"=>{
             let key=text("key")?;
             if key.strip_prefix("peer:").is_none_or(|s|Uuid::parse_str(s).is_err()){return Err("Invalid original question".into());}
-            let path=registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(format!("{key}.json"));
+            let path=registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(tiller_native_sessions::mail_filename::envelope(&key));
             let mail:Value=serde_json::from_reader(fs::File::open(&path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
             if mail["delivery"]["expires_at"].as_u64().is_none_or(|v|v>evidence_now()){return Err("This question is still active".into())}
             let target=mail["source"].as_str().ok_or("Unknown sender")?;
@@ -2389,7 +2403,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             if event["type"]!="custom_message" || event["customType"]!="tiller.delivery" || event["details"]["key"]!=key || !key.starts_with("peer:"){
                 return Err("No matching session question".into())
             }
-            let mail=fs::read(registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(format!("{key}.json"))).map_err(|_|"Missing original envelope")?;
+            let mail=fs::read(registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(tiller_native_sessions::mail_filename::envelope(&key))).map_err(|_|"Missing original envelope")?;
             let original:Value=serde_json::from_slice(&mail).map_err(|_|"Invalid original envelope")?;
             let target=original["source"].as_str().ok_or("Missing sending session")?;
             if original["target"]!=*source || event["details"]["source"]!=target || (registry.get(target).map_err(|_|"Unknown sender")?.cwd!=session.cwd && !registry.worktree_peers(source,target)

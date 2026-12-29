@@ -578,11 +578,9 @@ mod delivery_tests {
             )
             .await
             .unwrap();
-        let mailbox = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("background:{}.json", task.task_id));
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("background:{}", task.task_id)),
+        );
         timeout(Duration::from_secs(5), async {
             while !mailbox.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -622,11 +620,12 @@ mod delivery_tests {
             )
             .await
             .unwrap();
-        let held_mail = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("background:{}.json", second.task_id));
+        let held_mail = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!(
+                "background:{}",
+                second.task_id
+            )),
+        );
         timeout(Duration::from_secs(5), async {
             while !held_mail.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -699,11 +698,9 @@ mod delivery_tests {
             )
             .await
             .unwrap();
-        let mailbox = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("background:{}.json", task.task_id));
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("background:{}", task.task_id)),
+        );
         timeout(Duration::from_secs(5), async {
             loop {
                 if app

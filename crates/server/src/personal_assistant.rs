@@ -368,7 +368,7 @@ pub(super) async fn send(
         .directory(&manager)
         .map_err(|e| e.to_string())?
         .join("mail")
-        .join(format!("{key}.json"));
+        .join(tiller_native_sessions::mail_filename::envelope(&key));
     if let Ok(bytes) = fs::read(&file) {
         let existing: Value =
             serde_json::from_slice(&bytes).map_err(|_| "The existing PA message is invalid")?;
@@ -401,7 +401,11 @@ pub(super) fn reply_allowed(app: &App, pa: &str, key: &str) -> bool {
     let Ok(pa_dir) = registry.directory(pa) else {
         return false;
     };
-    let Ok(received) = fs::read(pa_dir.join("mail").join(format!("{key}.json"))) else {
+    let Ok(received) = fs::read(
+        pa_dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
+    ) else {
         return false;
     };
     let Ok(reply) = serde_json::from_slice::<Value>(&received) else {
@@ -416,7 +420,11 @@ pub(super) fn reply_allowed(app: &App, pa: &str, key: &str) -> bool {
     let Ok(manager_dir) = registry.directory(manager) else {
         return false;
     };
-    let Ok(bytes) = fs::read(manager_dir.join("mail").join(format!("{original}.json"))) else {
+    let Ok(bytes) = fs::read(
+        manager_dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&original)),
+    ) else {
         return false;
     };
     let Ok(mail) = serde_json::from_slice::<Value>(&bytes) else {

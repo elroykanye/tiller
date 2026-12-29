@@ -218,7 +218,7 @@ pub(super) async fn send(
         .directory(&receiver)
         .map_err(|e| e.to_string())?
         .join("mail")
-        .join(format!("{key}.json"));
+        .join(tiller_native_sessions::mail_filename::envelope(&key));
     if let Ok(bytes) = fs::read(&path) {
         let row: Value =
             serde_json::from_slice(&bytes).map_err(|_| "Invalid existing manager message")?;
@@ -246,7 +246,13 @@ pub(super) fn reply_valid(app: &App, recipient: &str, key: &str) -> Option<bool>
     let Some(reply) = registry
         .directory(recipient)
         .ok()
-        .and_then(|dir| fs::read(dir.join("mail").join(format!("{key}.json"))).ok())
+        .and_then(|dir| {
+            fs::read(
+                dir.join("mail")
+                    .join(tiller_native_sessions::mail_filename::envelope(&key)),
+            )
+            .ok()
+        })
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
     else {
         return Some(false);
@@ -258,7 +264,13 @@ pub(super) fn reply_valid(app: &App, recipient: &str, key: &str) -> Option<bool>
     let Some(mail) = registry
         .directory(sender)
         .ok()
-        .and_then(|dir| fs::read(dir.join("mail").join(format!("{original}.json"))).ok())
+        .and_then(|dir| {
+            fs::read(
+                dir.join("mail")
+                    .join(tiller_native_sessions::mail_filename::envelope(&original)),
+            )
+            .ok()
+        })
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
     else {
         return Some(false);

@@ -394,11 +394,9 @@ mod delivery_tests {
         };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         wake_managers(&runner.app).await;
-        let mailbox = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join("assignment:fixture-run:0.json");
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope("assignment:fixture-run:0"),
+        );
         assert!(
             mailbox.is_file(),
             "the status should reach the manager mailbox"

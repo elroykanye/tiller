@@ -39,7 +39,10 @@ pub(super) fn decision_allowed(app: &App, session: &str, key: &str) -> bool {
     let Ok(dir) = registry.directory(session) else {
         return false;
     };
-    let Ok(bytes) = fs::read(dir.join("mail").join(format!("{key}.json"))) else {
+    let Ok(bytes) = fs::read(
+        dir.join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
+    ) else {
         return false;
     };
     let Ok(mail) = serde_json::from_slice::<Value>(&bytes) else {

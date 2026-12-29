@@ -9,6 +9,50 @@ permissions:
   contents: read
 
 jobs:
+  mail-filename-proof:
+    if: "contains(github.event.head_commit.message, '[mail-filename-proof]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check the JavaScript spool names
+        run: node --test tests/mail-filenames.test.mjs
+      - name: Check the Rust spool names
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/tiller-mail-names"
+          mkdir -p "$root/src"
+          cp crates/native-sessions/src/mail_filename.rs "$root/src/lib.rs"
+          printf '[package]\nname = "tiller-mail-names"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nsha2 = "0.10"\n' > "$root/Cargo.toml"
+          cargo test --manifest-path "$root/Cargo.toml"
+  mail-linux-integration:
+    if: "contains(github.event.head_commit.message, '[mail-filename-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exercise mail delivery and recovery
+        run: |
+          node --test tests/pi-native-mail.test.mjs
+          cargo test --locked -p tiller-native-sessions
+          cargo test --locked -p tiller-server held_message_expires_once_and_the_sender_gets_its_receipt
+          cargo test --locked -p tiller-server recovery_status_reports_unknown_and_observed_without_message_contents
   windows-desktop-check:
     if: "contains(github.event.head_commit.message, '[windows-desktop-probe]')"
     runs-on: windows-latest

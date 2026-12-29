@@ -781,8 +781,12 @@ pub(super) async fn spawn_team_reviewer(
             .directory(&reviewer)
             .map_err(|e| e.to_string())?
             .join("mail");
-        if !mail.join(format!("{key}.json")).exists()
-            && !mail.join(format!("{key}.received")).exists()
+        if !mail
+            .join(tiller_native_sessions::mail_filename::envelope(&key))
+            .exists()
+            && !mail
+                .join(tiller_native_sessions::mail_filename::receipt(&key))
+                .exists()
         {
             registry.enqueue_with(&reviewer,&key,manager,Some(origin_entry),&reviewer_goal(&brief),json!({
                 "assignment":true,"allow_review_edits":false,"role":"reviewer","notify_when_idle":true,
@@ -2185,7 +2189,9 @@ mod team_review_wake_tests {
         let delivery = first["delivery"].as_str().unwrap();
         let dir = registry.directory(reviewer).unwrap();
         assert!(dir.join("team-review.json").is_file());
-        let mailbox = dir.join("mail").join(format!("{delivery}.json"));
+        let mailbox = dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&delivery));
         let work: Value = serde_json::from_slice(&fs::read(mailbox).unwrap()).unwrap();
         assert_eq!(work["source"], native.id);
         assert_eq!(work["target"], reviewer);
