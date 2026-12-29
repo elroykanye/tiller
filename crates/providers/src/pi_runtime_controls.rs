@@ -338,6 +338,16 @@ impl Engine {
         options: &RuntimeOptions,
         attempt: Option<(&str, &Path)>,
     ) -> Result<Command, String> {
+        self.prepare_runtime_for_attempt_framed(inventory, options, attempt, None)
+    }
+
+    pub(super) fn prepare_runtime_for_attempt_framed(
+        &self,
+        inventory: bool,
+        options: &RuntimeOptions,
+        attempt: Option<(&str, &Path)>,
+        key_frame: Option<&[u8]>,
+    ) -> Result<Command, String> {
         let Some(pi) = self.pi.as_ref().filter(|_| self.has_native_runtime()) else {
             if attempt.is_some() {
                 return Err("The packaged Pi runtime is unavailable for supervision.".into());
@@ -383,7 +393,17 @@ impl Engine {
         if inventory {
             command.env("TILLER_PI_INVENTORY", "1");
         }
-        self.attach_provider_keys(&mut command)?;
+        #[cfg(unix)]
+        {
+            let _ = key_frame;
+            self.attach_provider_keys(&mut command)?;
+        }
+        #[cfg(windows)]
+        if let Some(frame) = key_frame {
+            command.env("TILLER_PROVIDER_KEYS_STDIN_BYTES", frame.len().to_string());
+        } else {
+            self.attach_provider_keys(&mut command)?;
+        }
         Ok(command)
     }
 

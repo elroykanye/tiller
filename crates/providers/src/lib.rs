@@ -2352,6 +2352,16 @@ impl Engine {
         let idle_warming = inventory
             && keep_worker
             && runtime_options.cache_warming == Some(pi_runtime_controls::CacheWarming::Idle);
+        #[cfg(windows)]
+        let mut key_frame = self.provider_key_frame()?;
+        #[cfg(windows)]
+        let mut command = self.prepare_runtime_for_attempt_framed(
+            inventory || keep_worker,
+            &runtime_options,
+            supervised_attempt.zip(managed.as_deref()),
+            key_frame.as_deref(),
+        )?;
+        #[cfg(unix)]
         let mut command = self.prepare_runtime_for_attempt(
             inventory || keep_worker,
             &runtime_options,
@@ -2717,6 +2727,10 @@ impl Engine {
         } else {
             command.arg("--").arg(prompt.as_ref()).stdin(Stdio::null());
         }
+        #[cfg(windows)]
+        if key_frame.is_some() {
+            command.stdin(Stdio::piped());
+        }
         if let Some(socket) = workflow_socket.filter(|_| !keep_worker) {
             command.env("TILLER_CHAT_WORKFLOW", socket);
         }
@@ -2749,6 +2763,10 @@ impl Engine {
             loaded_sources,
             mail_fence,
         ) = if let Some(mut worker) = parked {
+            #[cfg(windows)]
+            if let Some(mut frame) = key_frame.take() {
+                frame.fill(0);
+            }
             if let (Some(snapshot), Some(path)) = (&mut worker.inventory, &activity_root) {
                 snapshot.cache_owner = Some(lease.epoch.number);
                 self.store_pi_inventory(path.clone(), snapshot.clone());
@@ -2790,7 +2808,33 @@ impl Engine {
                     .ok_or("Could not read Pi diagnostics.")?,
             )
             .lines();
+            #[cfg(unix)]
             let stdin = child.stdin.take();
+            #[cfg(windows)]
+            let stdin = {
+                let mut stdin = child.stdin.take();
+                if let Some(mut frame) = key_frame.take() {
+                    let sent = match stdin.as_mut() {
+                        Some(input) => matches!(
+                            tokio::time::timeout(Duration::from_secs(10), input.write_all(&frame))
+                                .await,
+                            Ok(Ok(()))
+                        ),
+                        None => false,
+                    };
+                    frame.fill(0);
+                    if !sent {
+                        let _ = child.start_kill();
+                        return Err(TurnError::CleanupUnknown {
+                            metered_tokens: None,
+                        });
+                    }
+                    if !use_rpc && !framed_stdin {
+                        stdin = None;
+                    }
+                }
+                stdin
+            };
             (child, stdout, stderr, stdin, binding, None, None, None)
         };
         drop(command);
