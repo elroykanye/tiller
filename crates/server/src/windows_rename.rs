@@ -117,11 +117,24 @@ pub(crate) fn directory_identity(dir: &cap_std::fs::Dir) -> io::Result<(u32, u64
 /// Remove a held child without following reparse points. A failure can leave a
 /// partially removed tree; the caller must report that to the user.
 pub(crate) fn remove_tree(parent: &cap_std::fs::Dir, name: &OsStr) -> io::Result<()> {
+    remove_tree_inner(parent, name, false)
+}
+
+pub(crate) fn remove_checkout_tree(parent: &cap_std::fs::Dir, name: &OsStr) -> io::Result<()> {
+    remove_tree_inner(parent, name, true)
+}
+
+fn remove_tree_inner(
+    parent: &cap_std::fs::Dir,
+    name: &OsStr,
+    remove_links: bool,
+) -> io::Result<()> {
     fn remove(
         parent: &cap_std::fs::Dir,
         name: &OsStr,
         depth: usize,
         count: &mut usize,
+        remove_links: bool,
     ) -> io::Result<()> {
         *count += 1;
         if depth > 128 || *count > 100_000 {
@@ -138,7 +151,9 @@ pub(crate) fn remove_tree(parent: &cap_std::fs::Dir, name: &OsStr) -> io::Result
             length: std::mem::size_of::<ObjectAttributes>() as u32,
             root: parent.as_raw_handle(),
             name: &mut name,
-            attributes: 0x40 | 0x1000,
+            // The final component is opened as a reparse point itself below;
+            // there are no untrusted intermediate components in this call.
+            attributes: 0x40,
             security: ptr::null_mut(),
             qos: ptr::null_mut(),
         };
@@ -178,15 +193,22 @@ pub(crate) fn remove_tree(parent: &cap_std::fs::Dir, name: &OsStr) -> io::Result
             return Err(io::Error::last_os_error());
         }
         let info = unsafe { info.assume_init() };
-        if info.attributes & 0x400 != 0 || unsafe { GetFileType(handle.as_raw_handle()) } != 1 {
+        let link = info.attributes & 0x400 != 0;
+        if (link && !remove_links) || unsafe { GetFileType(handle.as_raw_handle()) } != 1 {
             return Err(io::Error::other("Cannot remove a link or special item"));
         }
-        if info.attributes & 0x10 != 0 {
+        if !link && info.attributes & 0x10 != 0 {
             let directory =
                 cap_std::fs::Dir::from_std_file(std::fs::File::from(handle.try_clone()?));
             for child in directory.entries()? {
                 let child = child?;
-                remove(&directory, &child.file_name(), depth + 1, count)?;
+                remove(
+                    &directory,
+                    &child.file_name(),
+                    depth + 1,
+                    count,
+                    remove_links,
+                )?;
             }
         }
         let delete: u8 = 1;
@@ -211,7 +233,7 @@ pub(crate) fn remove_tree(parent: &cap_std::fs::Dir, name: &OsStr) -> io::Result
         }
         Ok(())
     }
-    remove(parent, name, 0, &mut 0)
+    remove(parent, name, 0, &mut 0, remove_links)
 }
 
 /// Open the same held directory with write access for a metadata flush.

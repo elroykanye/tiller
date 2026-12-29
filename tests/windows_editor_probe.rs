@@ -1,8 +1,44 @@
+mod checkouts_windows;
 mod guarded_dir;
 mod project_path;
 mod windows_project_roots;
 mod windows_rename;
 use std::path::PathBuf;
+
+#[tokio::test]
+async fn windows_checkout_preserve_and_cleanup_do_not_follow_links() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().canonicalize().unwrap().join("runtime");
+    let live = runtime.join("runs/run-1");
+    let saved = runtime.join("preserved-runs/run-1");
+    let cleanup = runtime.join("checkout-cleanup/run-1");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(live.join("work.txt"), b"work").unwrap();
+    std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+    assert!(
+        std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(live.join("external"))
+            .arg(&outside)
+            .status()
+            .unwrap()
+            .success()
+    );
+    checkouts_windows::move_checkout(&live, &saved).unwrap();
+    assert!(!live.exists());
+    assert_eq!(std::fs::read(saved.join("work.txt")).unwrap(), b"work");
+    assert_eq!(checkouts_windows::disk_bytes(&saved).await, Some(4));
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("keep.txt"), b"original").unwrap();
+    assert!(checkouts_windows::move_checkout(&saved, &live).is_err());
+    assert_eq!(std::fs::read(live.join("keep.txt")).unwrap(), b"original");
+    checkouts_windows::move_checkout(&saved, &cleanup).unwrap();
+    checkouts_windows::remove_checkout(&cleanup).unwrap();
+    assert!(!cleanup.exists());
+    assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+}
 mod project {
     pub(super) use crate::project_path::safe_name;
     use std::path::Path;

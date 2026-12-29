@@ -4,6 +4,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
+#[cfg(not(windows))]
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::{
@@ -20,7 +21,14 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+#[cfg(not(windows))]
 use tokio::process::Command;
+
+#[cfg(windows)]
+#[path = "checkouts_windows.rs"]
+mod platform;
+#[cfg(windows)]
+use platform::{disk_bytes, move_checkout, remove_checkout};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +93,7 @@ impl Locations {
     }
 }
 
+#[cfg(not(windows))]
 fn open_directory(
     base: impl AsFd,
     name: impl rustix::path::Arg,
@@ -99,10 +108,12 @@ fn open_directory(
     )?)
 }
 
+#[cfg(not(windows))]
 const WITHIN_CHECKOUT: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_XDEV);
 
+#[cfg(not(windows))]
 fn storage_parent(path: &FsPath, create: bool) -> io::Result<OwnedFd> {
     let parent = path.parent().expect("Tiller owns the parent path");
     let runtime = parent.parent().expect("Tiller owns the runtime path");
@@ -118,6 +129,7 @@ fn storage_parent(path: &FsPath, create: bool) -> io::Result<OwnedFd> {
     open_directory(&runtime_fd, directory, WITHIN_CHECKOUT)
 }
 
+#[cfg(not(windows))]
 fn move_checkout(from: &FsPath, to: &FsPath) -> io::Result<()> {
     let source = storage_parent(from, false)?;
     let destination = storage_parent(to, true)?;
@@ -139,6 +151,7 @@ fn move_checkout(from: &FsPath, to: &FsPath) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn remove_tree(parent: impl AsFd, name: &std::ffi::CStr) -> io::Result<()> {
     let root = Dir::new(open_directory(&parent, name, WITHIN_CHECKOUT)?)?;
     let mut stack = vec![(name.to_owned(), root)];
@@ -170,6 +183,7 @@ fn remove_tree(parent: impl AsFd, name: &std::ffi::CStr) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn remove_checkout(path: &FsPath) -> io::Result<()> {
     let parent = storage_parent(path, false)?;
     let name = path.file_name().expect("Validated checkout ID");
@@ -210,6 +224,7 @@ fn can_delete(status: &str) -> bool {
     matches!(status, "Completed" | "Cancelled")
 }
 
+#[cfg(not(windows))]
 async fn disk_bytes(path: &FsPath) -> Option<u64> {
     let output = tokio::time::timeout(
         Duration::from_secs(4),
