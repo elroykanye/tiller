@@ -828,6 +828,22 @@ mod human_recipient {
         assert!(Channel::project(&junction, true).is_err());
         assert!(!outside.join("channel").exists());
         std::fs::remove_dir(&junction).unwrap();
+        let legacy_parent = raw.join("tasks/active");
+        std::fs::create_dir_all(&legacy_parent).unwrap();
+        let legacy = legacy_parent.join("_SPRINT48-COMMS");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&legacy)
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "Could not create the legacy junction fixture"
+        );
+        assert!(Channel::project(&root, true).is_err());
+        assert!(!raw.join(".tiller").exists());
+        std::fs::remove_dir(&legacy).unwrap();
         let channel = Channel::project(&root, true).unwrap();
         let secret = outside.join("message");
         std::fs::write(&secret, b"unchanged").unwrap();
