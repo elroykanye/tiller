@@ -15,9 +15,9 @@ fn node_holds_the_real_session_reservation_until_exit() {
     let dir = registry.directory(&session.id).unwrap();
     let node = std::env::var_os("NODE_EXE").expect("hosted Node executable");
     let addon = std::env::var_os("TILLER_TEST_WRITER_ADDON").expect("hosted writer addon");
-    let mut child = Command::new(node)
+    let mut child = Command::new(&node)
         .args(["--expose-gc", "-e", "globalThis.lease=require(process.env.ADDON).lock(process.env.SESSION); global.gc(); console.log('ready'); process.stdin.once('data',()=>process.exit(0));"])
-        .env("ADDON", addon)
+        .env("ADDON", &addon)
         .env("SESSION", &dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -38,5 +38,34 @@ fn node_holds_the_real_session_reservation_until_exit() {
     assert!(std::fs::rename(&dir, dir.with_extension("moved")).is_err());
     child.stdin.take().unwrap().write_all(b"done\n").unwrap();
     assert!(child.wait().unwrap().success());
+    drop(registry.lock_fresh_writer(&session.id).unwrap());
+
+    for marker in ["admission-unresolved.json", "claim-reservation.json"] {
+        let marker_path = dir.join(marker);
+        std::fs::write(&marker_path, b"pending").unwrap();
+        let result = Command::new(&node)
+            .args(["-e", "try { require(process.env.ADDON).lock(process.env.SESSION); process.exit(2); } catch { process.exit(0); }"])
+            .env("ADDON", &addon)
+            .env("SESSION", &dir)
+            .status().unwrap();
+        assert!(result.success(), "Node accepted an unresolved reservation");
+        assert_eq!(std::fs::read(&marker_path).unwrap(), b"pending");
+        std::fs::remove_file(marker_path).unwrap();
+    }
+
+    let mut abrupt = Command::new(&node)
+        .args(["-e", "globalThis.lease=require(process.env.ADDON).lock(process.env.SESSION); console.log('ready'); setInterval(()=>{},1000);"])
+        .env("ADDON", &addon)
+        .env("SESSION", &dir)
+        .stdout(Stdio::piped())
+        .spawn().unwrap();
+    line.clear();
+    BufReader::new(abrupt.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    assert!(registry.lock_fresh_writer(&session.id).is_err());
+    abrupt.kill().unwrap();
+    abrupt.wait().unwrap();
     drop(registry.lock_fresh_writer(&session.id).unwrap());
 }

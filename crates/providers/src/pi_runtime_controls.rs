@@ -722,7 +722,7 @@ impl Engine {
         let mut command = self.prepare_runtime(false, &self.runtime_options())?;
         let managed = self.managed_directory(session, &directory)?;
         if let Some(dir) = managed.as_ref() {
-            self.bind_managed(&mut command, dir, "desktop");
+            self.bind_managed(&mut command, dir, "desktop")?;
         }
         let (namespace, model) = self.compaction_model(provider, managed.as_ref()).await?;
         command
