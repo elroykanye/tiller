@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {mailStem,mailEnvelope,mailReceipt} from '../crates/providers/assets/native-mail.mjs';
+import {mailStem,mailEnvelope,mailReceipt,matchesMailEnvelope} from '../crates/providers/assets/native-mail.mjs';
 
 test('Windows spool names preserve identity and remain portable',()=>{
   const examples=[['peer:abc','peer%3Aabc'],['team-plan-123','team-plan-123'],['A','%41'],
@@ -19,6 +19,10 @@ test('Windows spool names preserve identity and remain portable',()=>{
   assert.equal(new Set(examples.map(([key])=>mailStem(key,true).toLowerCase())).size,examples.length);
   const long=':'.repeat(180);
   assert.equal(mailStem(long,true),'~h'+createHash('sha256').update(long).digest('hex'));
+  const envelope={version:1,key:'peer:abc',target:'session'};
+  assert.equal(matchesMailEnvelope('peer%3Aabc.json',envelope,'session',true),true);
+  assert.equal(matchesMailEnvelope('peer%3Aabc.json',{...envelope,key:'peer:other'},'session',true),false);
+  assert.equal(matchesMailEnvelope('peer%3Aabc.json',envelope,'other',true),false);
 });
 
 test('encoded names can coexist on a Windows filesystem', {skip:process.platform!=='win32'}, async()=>{

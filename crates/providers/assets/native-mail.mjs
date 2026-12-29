@@ -19,6 +19,8 @@ export function mailStem(key,windows=process.platform==='win32'){
 }
 export const mailEnvelope=(key,windows=process.platform==='win32')=>mailStem(key,windows)+'.json';
 export const mailReceipt=(key,windows=process.platform==='win32')=>mailStem(key,windows)+'.received';
+export const matchesMailEnvelope=(name,mail,target,windows=process.platform==='win32')=>
+  mail?.v===undefined && mail?.version===1 && typeof mail?.key==='string' && name===mailEnvelope(mail.key,windows) && mail.target===target;
 
 // Linux allows each user a small number of file watchers across every open app (128 by default). Without one left,
 // look at the folder on a timer: a refused watcher must not refuse an edit approval or leave team messages unread.
@@ -364,7 +366,7 @@ export function installMail(pi,lease){
           // Only the assignment and its own bound result may enter this
           // supervised writer. The service still validates result authority.
           if(supervisedClaim && mail.key!==supervisedClaim && mail.key!==`result:${supervisedClaim}`)continue;
-          if(mail.v!==undefined||mail.version!==1||typeof mail.key!=='string'||name!==mailEnvelope(mail.key)||mail.target!==ctx.sessionManager.getSessionId()||seen.has(mail.key)||queued.has(mail.key))continue;
+          if(!matchesMailEnvelope(name,mail,ctx.sessionManager.getSessionId())||seen.has(mail.key)||queued.has(mail.key))continue;
           if(atToolBoundary&&!mail.key.startsWith('result:'))continue;
           if(noRedelivery(mail.key))continue;
           // The server currently authorizes one active delivery per turn.

@@ -35,6 +35,14 @@ jobs:
           cp crates/native-sessions/src/mail_filename.rs "$root/src/lib.rs"
           printf '[package]\nname = "tiller-mail-names"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nsha2 = "0.10"\n' > "$root/Cargo.toml"
           cargo test --manifest-path "$root/Cargo.toml"
+      - name: Check protected session files
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/tiller-secure-files"
+          mkdir -p "$root/src"
+          cp crates/native-sessions/src/secure_file.rs "$root/src/lib.rs"
+          printf '[package]\nname = "tiller-secure-files"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nlibc = "0.2"\ntempfile = "3"\n' > "$root/Cargo.toml"
+          cargo test --manifest-path "$root/Cargo.toml"
   mail-linux-integration:
     if: "contains(github.event.head_commit.message, '[mail-filename-proof]')"
     runs-on: ubuntu-24.04

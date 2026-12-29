@@ -1,12 +1,14 @@
 //! Profile-local indexing for Pi sessions. Pi is the only transcript writer.
 pub mod mail_filename;
 pub mod process_identity;
+mod secure_file;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -98,10 +100,7 @@ fn valid_id(id: &str) -> io::Result<()> {
 }
 
 fn read_disposition_evidence(path: &Path) -> io::Result<Vec<u8>> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+    let file = secure_file::open_no_follow(File::options().read(true), path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("Invalid delivery evidence"));
     }
@@ -234,14 +233,12 @@ impl Registry {
                 "Invalid delivery key",
             ));
         }
-        let writer = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.directory(id)?.join("writer.lock"))?;
+        let mut options = File::options();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let writer =
+            secure_file::open_no_follow(&mut options, &self.directory(id)?.join("writer.lock"))?;
         if !writer.metadata()?.is_file() {
             return Err(io::Error::other("Invalid transcript writer lock"));
         }
@@ -779,14 +776,11 @@ impl Registry {
     /// Hold the outer reservation through a direct managed-history mutation.
     pub fn lock_admission(&self, id: &str) -> io::Result<File> {
         let dir = self.directory(id)?;
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(dir.join("admission.lock"))?;
+        let mut options = File::options();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let lock = secure_file::open_no_follow(&mut options, &dir.join("admission.lock"))?;
         if !lock.metadata()?.is_file() {
             return Err(io::Error::other("Invalid transcript admission lock"));
         }

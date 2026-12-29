@@ -1549,6 +1549,7 @@ fn pending_addressed(
         };
         #[cfg(windows)]
         let envelope: Value = {
+            use std::io::Read;
             if !entry.file_type()?.is_file() {
                 return Err(io::Error::other("Invalid saved mail envelope"));
             }
