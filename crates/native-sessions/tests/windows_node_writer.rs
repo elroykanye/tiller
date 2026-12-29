@@ -156,3 +156,59 @@ fn managed_node_writer_uses_windows_session_operations() {
     assert!(child.wait().unwrap().success());
     drop(registry.lock_fresh_writer(&session.id).unwrap());
 }
+
+#[test]
+#[ignore = "requires the hosted Pi and Node addon fixture"]
+fn real_pi_session_uses_the_windows_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Registry::at(&root.path().join("profile"));
+    let session = registry.create(root.path()).unwrap();
+    let dir = registry.directory(&session.id).unwrap();
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut child = Command::new(std::env::var_os("NODE_EXE").unwrap())
+        .arg("--import")
+        .arg(repo.join("crates/providers/assets/pi-runtime.mjs"))
+        .arg(repo.join("tests/windows_real_pi_writer.mjs"))
+        .current_dir(root.path())
+        .env(
+            "WORKBENCH_PI_SDK",
+            repo.join(
+                "crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js",
+            ),
+        )
+        .env("TILLER_NATIVE_SESSION_DIR", &dir)
+        .env("TILLER_NATIVE_SURFACE", "desktop")
+        .env("TILLER_TEST_SESSION_ID", &session.id)
+        .env(
+            "TILLER_NATIVE_WRITER_ADDON",
+            std::env::var_os("TILLER_TEST_WRITER_ADDON").unwrap(),
+        )
+        .env(
+            "TILLER_NATIVE_IDENTITY_HELPER",
+            std::env::var_os("TILLER_TEST_IDENTITY_HELPER").unwrap(),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    assert!(registry.lock_fresh_writer(&session.id).is_err());
+    let history = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with(&format!("_{}.jsonl", session.id))
+        })
+        .unwrap();
+    let text = std::fs::read_to_string(history).unwrap();
+    assert!(text.contains("Windows writer fixture"));
+    child.stdin.take().unwrap().write_all(b"done\n").unwrap();
+    assert!(child.wait().unwrap().success());
+}
