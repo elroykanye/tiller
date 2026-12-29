@@ -318,6 +318,7 @@ jobs:
           cargo test --locked -p tiller-server --lib atomic_publish::tests
           cargo test --locked -p tiller-server --lib run_inputs::tests
           cargo test --locked -p tiller-server --lib workspace_change::tests
+          cargo test --locked -p tiller-server --lib project_gate::tests
           cargo test --locked -p tiller-server --lib guarded_file::tests
           cargo test --locked -p tiller-server --lib pi_context::tests
           cargo test --locked -p tiller-server --lib claim_evidence_rejects_a_hard_linked_file
