@@ -1,5 +1,8 @@
 //! User-controlled Linux shell sessions with bounded scrollback and private per-folder history.
 
+#[cfg(windows)]
+mod windows_job;
+
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},

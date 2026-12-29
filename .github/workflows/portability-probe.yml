@@ -227,6 +227,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check provider key input framing
         run: node --test crates/providers/tests/provider-key-stdin.test.mjs
+      - name: Check Windows terminal process containment
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-terminal-job-proof'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item crates/terminal/src/windows_job.rs (Join-Path $root 'src/lib.rs')
+          @'
+          [package]
+          name = "tiller-terminal-job-proof"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          $env:NODE_EXE = (Get-Command node).Source
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $env:GITHUB_WORKSPACE 'target')
       - name: Install UI dependencies
         run: npm ci --prefix web
       - name: Test channel behavior and path protections

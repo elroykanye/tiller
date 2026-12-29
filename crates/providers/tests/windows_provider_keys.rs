@@ -44,13 +44,13 @@ async fn provider_catalog_and_rpc_receive_framed_keys() {
     "#).unwrap();
     let node = PathBuf::from(std::env::var_os("NODE_EXE").expect("hosted Node executable"));
     let engine = Engine::new(
-        profile,
+        profile.clone(),
         PathBuf::from("missing-claude"),
         sdk_dir.join("missing"),
     )
     .unwrap()
     .with_pi(PiRuntime {
-        node,
+        node: node.clone(),
         cli: sdk_dir.join("cli.js"),
         sdk: sdk_dir.join("sdk.js"),
         claude_bridge: sdk_dir.join("missing"),
@@ -61,10 +61,45 @@ async fn provider_catalog_and_rpc_receive_framed_keys() {
     for index in 0..7 {
         keys.insert(format!("other-{index}"), "x".repeat(7000));
     }
+    let frame = serde_json::to_vec(&keys).unwrap();
     engine.set_provider_keys(keys).unwrap();
     let after = engine.pi_providers().await.unwrap();
     assert_eq!(after[0].available, 1);
-    let models = engine.subscription_models().await.unwrap();
+    let models = match engine.subscription_models().await {
+        Ok(models) => models,
+        Err(problem) => {
+            use tokio::io::AsyncWriteExt;
+            let mut child = tokio::process::Command::new(node)
+                .arg("--import")
+                .arg(profile.join("provider-assets/provider-keys.mjs"))
+                .arg(sdk_dir.join("cli.js"))
+                .env("WORKBENCH_PI_SDK", sdk_dir.join("sdk.js"))
+                .env("TILLER_PROVIDER_KEYS_STDIN_BYTES", frame.len().to_string())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let diagnostic = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let mut input = child.stdin.take().unwrap();
+                input.write_all(&frame).await.unwrap();
+                input
+                    .write_all(b"{\"type\":\"get_available_models\",\"id\":\"1\"}\n")
+                    .await
+                    .unwrap();
+                drop(input);
+                child.wait_with_output().await.unwrap()
+            })
+            .await
+            .unwrap();
+            panic!(
+                "{problem}; fixture status {:?}, stderr {}",
+                diagnostic.status,
+                String::from_utf8_lossy(&diagnostic.stderr)
+            );
+        }
+    };
     assert!(
         models
             .available
