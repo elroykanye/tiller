@@ -27,7 +27,11 @@ pub(super) fn create_output(path: &Path) -> io::Result<fs::File> {
 }
 
 pub(super) fn shell_command(request: &LaunchRequest) -> Command {
-    let mut command = Command::new("/usr/bin/sh");
+    #[cfg(target_os = "macos")]
+    let shell = "/bin/sh";
+    #[cfg(not(target_os = "macos"))]
+    let shell = "/usr/bin/sh";
+    let mut command = Command::new(shell);
     command.arg("-c").arg(&request.script);
     command
 }

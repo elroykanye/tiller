@@ -4,6 +4,10 @@ use tiller_background_tasks::{
 };
 use tokio::{sync::mpsc, time::timeout};
 
+#[cfg(target_os = "macos")]
+#[link(name = "proc")]
+unsafe extern "C" {}
+
 fn request(chat: &str, root: &std::path::Path, script: impl Into<String>) -> LaunchRequest {
     LaunchRequest {
         chat_id: chat.into(),
@@ -12,6 +16,7 @@ fn request(chat: &str, root: &std::path::Path, script: impl Into<String>) -> Lau
     }
 }
 
+#[cfg(target_os = "linux")]
 fn process_is_live(pid: i32) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
@@ -20,6 +25,35 @@ fn process_is_live(pid: i32) -> bool {
                 .and_then(|(_, fields)| fields.chars().next())
         })
         .is_some_and(|state| !matches!(state, 'Z' | 'X'))
+}
+
+#[cfg(target_os = "macos")]
+fn process_is_live(pid: i32) -> bool {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    // SAFETY: info points to writable storage of the stated size.
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<libc::proc_bsdinfo>() as i32,
+        )
+    };
+    if bytes == std::mem::size_of::<libc::proc_bsdinfo>() as i32 {
+        // SAFETY: a full-sized successful result initializes the structure.
+        return unsafe { info.assume_init() }.pbi_status != libc::SZOMB;
+    }
+    // A failed inspection is not proof of exit unless the kernel says the PID
+    // no longer exists. Permission or other errors must fail the fixture.
+    if unsafe { libc::kill(pid, 0) } == -1 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return false;
+        }
+        panic!("Could not inspect process {pid}: {error}");
+    }
+    panic!("Could not inspect the live process {pid}");
 }
 
 async fn completion_for(
