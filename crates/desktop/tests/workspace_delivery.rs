@@ -1256,6 +1256,33 @@ globalThis.setTimeout = function(callback, delay, ...args) {
 "#,
         );
     }
+    if scenario == ManagedFixture::TeamAutoReview {
+        // Record only bounded, allowlisted error categories in this fixture.
+        // Never copy raw process output or its inherited environment.
+        barrier.push_str(&format!(r#"
+import * as tillerDiagFs from 'node:fs';
+const tillerDiagBase = {};
+const tillerSessionArg = process.argv.indexOf('--session-id');
+const tillerDiagSession = process.argv[tillerSessionArg+1] ?? '';
+const tillerDiagPath = /^[0-9a-f-]{{36}}$/.test(tillerDiagSession) ? `${{tillerDiagBase}}/fixture-stderr-${{tillerDiagSession}}-${{process.pid}}.log` : undefined;
+const tillerOriginalStderr = process.stderr.write.bind(process.stderr);
+process.stderr.write = function(chunk, ...args) {{
+  try {{
+    const text = String(chunk);
+    const category = /This Pi session has another writer/.test(text) ? 'writer_busy'
+      : /Earlier session work needs recovery|lane launch needs recovery/.test(text) ? 'recovery_blocked'
+      : /ERR_MODULE_NOT_FOUND|Cannot find module/.test(text) ? 'module_missing'
+      : /ENOENT/.test(text) ? 'file_missing'
+      : /Error|Exception|fatal/i.test(text) ? 'other_error' : 'other_output';
+    if (tillerDiagPath) {{
+      const size = tillerDiagFs.existsSync(tillerDiagPath) ? tillerDiagFs.statSync(tillerDiagPath).size : 0;
+      if (size < 4096) tillerDiagFs.appendFileSync(tillerDiagPath, category+'\n');
+    }}
+  }} catch {{}}
+  return tillerOriginalStderr(chunk, ...args);
+}};
+"#, json!(root)));
+    }
     fixture_pi::wrap_cli(&mut bundled, &provider, &barrier);
     let assets = state.join("provider-assets");
     fixture_pi::write_launch(&state, scenario == ManagedFixture::SkillToggle);
@@ -4314,6 +4341,10 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
     })
     .await
     .unwrap();
+    assert!(
+        !folder.join("hello-world.html").exists(),
+        "the fixture is paused before its write tool call"
+    );
     let running = wait_team(router, &url, "claim running", |t| {
         t["tasks"][0]["state"] == "running" && t["tasks"][0]["claim"].is_string()
     })
@@ -4390,9 +4421,9 @@ async fn crash_recovery_fixture(router: &Router, root: &std::path::Path, pi: PiR
     })
     .await;
     assert_eq!(recovered["lanes"][0]["session"]["id"], session);
-    assert_eq!(
-        fs::read_to_string(folder.join("hello-world.html")).unwrap(),
-        PAGE
+    assert!(
+        !folder.join("hello-world.html").exists(),
+        "the interrupted request must not write after the unproven restart"
     );
     let raw = fs::read_to_string(&transcript).unwrap();
     assert_eq!(
@@ -5571,6 +5602,17 @@ async fn conversational_team_fixture(
                         "fixture provider received a non-title request: {}",
                         root.join("fixture-provider-non-title").exists()
                     );
+                    if let Ok(files) = fs::read_dir(&root) {
+                        let prefix = format!("fixture-stderr-{manager}-");
+                        for file in files
+                            .flatten()
+                            .filter(|file| file.file_name().to_string_lossy().starts_with(&prefix))
+                        {
+                            if let Ok(categories) = fs::read_to_string(file.path()) {
+                                eprintln!("disposable manager error categories: {categories}");
+                            }
+                        }
+                    }
                     let dir = root.join("tiller-state/native-v1").join(manager);
                     let owner: Option<Value> = fs::read(dir.join("owner.json"))
                         .ok()
