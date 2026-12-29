@@ -2865,7 +2865,11 @@ async fn interrupted_live_input_fixture(
         })),
     )
     .await;
-    request(router, &messages, Some(independent)).await;
+    let (status, _) = call(router, &messages, Some(independent)).await;
+    assert!(
+        status.is_success(),
+        "independent follow-up after the first recovery: {status}"
+    );
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let history = request(router, &session, None).await;
@@ -2901,10 +2905,12 @@ async fn interrupted_live_input_fixture(
         "text":input["text"],"request_id":input["request_id"],"resume_live_input":true,
         "chat_model":"GPT","run_model":"GPT","mode":"Build","delivery":"direct","auto":true,"manual":false
     });
-    assert_eq!(
-        request(router, &messages, Some(resume.clone())).await["accepted"],
-        true
+    let (status, first_resume) = call(router, &messages, Some(resume.clone())).await;
+    assert!(
+        status.is_success(),
+        "first explicit live-input resume: {status}"
     );
+    assert_eq!(first_resume["accepted"], true);
     let ready = root.join("resume-ready");
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -2942,11 +2948,41 @@ async fn interrupted_live_input_fixture(
     })
     .await
     .unwrap();
+    let second_dispatch = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let state = request(router, "/api/state", None).await;
+            let row = state["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == chat)
+                .unwrap();
+            if row["pending_attempt"]["local_cleanup_verified"] == true {
+                break row["pending_attempt"]["dispatch_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the supervisor did not confirm cleanup for the second interrupted writer");
+    request(
+        router,
+        &format!("/api/chats/{chat}/reply"),
+        Some(json!({
+            "action":"continue_without_replay", "expected_dispatch_id":second_dispatch
+        })),
+    )
+    .await;
     fs::write(root.join("resume-go"), "go").unwrap();
-    assert_eq!(
-        request(router, &messages, Some(resume.clone())).await["accepted"],
-        true
+    let (status, second_resume) = call(router, &messages, Some(resume.clone())).await;
+    assert!(
+        status.is_success(),
+        "second explicit live-input resume: {status}"
     );
+    assert_eq!(second_resume["accepted"], true);
     assert_eq!(
         request(router, &messages, Some(resume)).await["accepted"],
         true
