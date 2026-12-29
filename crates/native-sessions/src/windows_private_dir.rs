@@ -44,9 +44,9 @@ use windows_sys::{
             BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, FlushFileBuffers,
-            GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE,
-            VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+            FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA,
+            FlushFileBuffers, GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL,
+            SYNCHRONIZE, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
         },
         System::IO::IO_STATUS_BLOCK,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -265,8 +265,30 @@ pub fn create_new_file(
     directory: &OwnedHandle,
     name: &std::ffi::OsStr,
 ) -> io::Result<std::fs::File> {
+    open_private_file_relative(directory, name, true)
+}
+
+/// Open a session lock through an already retained private directory handle.
+/// The handle is opened without delete sharing and must remain alive while
+/// the caller holds the lock. This does not make unrelated path-based access
+/// safe if the directory itself is moved.
+pub fn open_lock_file(
+    directory: &OwnedHandle,
+    name: &std::ffi::OsStr,
+) -> io::Result<std::fs::File> {
+    open_private_file_relative(directory, name, false)
+}
+
+fn open_private_file_relative(
+    directory: &OwnedHandle,
+    name: &std::ffi::OsStr,
+    create_only: bool,
+) -> io::Result<std::fs::File> {
     let user = token_user()?;
-    verify_acl(directory, token_sid(&user), AclKind::Root)?;
+    let sid = token_sid(&user);
+    if verify_acl(directory, sid, AclKind::Root).is_err() {
+        verify_acl(directory, sid, AclKind::ChildDirectory)?;
+    }
     let mut components = Path::new(name).components();
     if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
         return Err(io::Error::new(
@@ -305,13 +327,21 @@ pub fn create_new_file(
     let status = unsafe {
         NtCreateFile(
             &mut raw,
-            FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
             &attributes,
             &mut status_block,
             ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ,
-            FILE_CREATE,
+            if create_only {
+                FILE_SHARE_READ
+            } else {
+                FILE_SHARE_READ | FILE_SHARE_WRITE
+            },
+            if create_only {
+                FILE_CREATE
+            } else {
+                FILE_OPEN_IF
+            },
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             ptr::null(),
             0,
@@ -791,6 +821,29 @@ fn verify_acl(handle: &OwnedHandle, sid: PSID, kind: AclKind) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_lock_excludes_another_writer_and_rejects_hard_links() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let _profile = ensure_tree(&profile).unwrap();
+        let stage = profile.join("stage");
+        let directory = create_new(&stage).unwrap();
+        let name = std::ffi::OsStr::new("writer.lock");
+        let first = open_lock_file(&directory, name).unwrap();
+        first.try_lock().unwrap();
+        let second = open_lock_file(&directory, name).unwrap();
+        assert!(second.try_lock().is_err());
+        drop(first);
+        second.try_lock().unwrap();
+        drop(second);
+        let lock_path = stage.join(name);
+        std::fs::write(&lock_path, b"keep").unwrap();
+        std::fs::hard_link(&lock_path, stage.join("alias.lock")).unwrap();
+        assert!(open_lock_file(&directory, name).is_err());
+        assert_eq!(std::fs::read(lock_path).unwrap(), b"keep");
+        assert!(open_lock_file(&directory, std::ffi::OsStr::new("../outside")).is_err());
+    }
 
     #[test]
     fn exclusive_private_directory_never_reuses_existing_content() {
