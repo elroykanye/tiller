@@ -101,16 +101,22 @@ pub(super) fn choose_path(
     filename: Option<&str>,
     callback: impl FnOnce(Option<PathBuf>) + 'static,
 ) {
-    let mut dialog = rfd::FileDialog::new().set_title(title);
-    if let Some(filename) = filename {
-        dialog = dialog.set_file_name(filename);
-    }
-    let selected = match kind {
-        DialogKind::Folder => dialog.pick_folder(),
-        DialogKind::Open => dialog.pick_file(),
-        DialogKind::Save => dialog.save_file(),
-    };
-    callback(selected);
+    let title = title.to_owned();
+    let filename = filename.map(str::to_owned);
+    // A modal dialog must start after the WebView protocol callback returns.
+    // Opening it inside that callback can re-enter WebView2 and deadlock.
+    spawn_local(async move {
+        let mut dialog = rfd::FileDialog::new().set_title(title);
+        if let Some(filename) = filename {
+            dialog = dialog.set_file_name(filename);
+        }
+        let selected = match kind {
+            DialogKind::Folder => dialog.pick_folder(),
+            DialogKind::Open => dialog.pick_file(),
+            DialogKind::Save => dialog.save_file(),
+        };
+        callback(selected);
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -227,5 +233,14 @@ mod tests {
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         assert!(clear_ui_tasks());
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn closing_during_a_ui_callback_waits_for_that_callback() {
+        initialize_ui_tasks(|| {});
+        spawn_local(async {
+            assert!(!clear_ui_tasks());
+        });
+        assert!(poll_ui_tasks());
     }
 }
