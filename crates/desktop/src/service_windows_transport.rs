@@ -180,7 +180,7 @@ mod tests {
                 Ok::<_, io::Error>(message)
             })
             .await;
-            if result.is_err() {
+            if !matches!(&result, Ok(Ok(_))) {
                 let _ = child.kill();
             }
             let status = child.wait().unwrap();
@@ -234,7 +234,49 @@ mod tests {
                 server.write_all(b"x").await?;
                 Ok::<_, io::Error>(peer.is_none())
             }).await;
-            if result.is_err() {
+            if !matches!(&result, Ok(Ok(_))) {
+                let _ = child.kill();
+            }
+            let status = child.wait().unwrap();
+            assert!(result.unwrap().unwrap());
+            assert!(status.success());
+        });
+    }
+
+    #[test]
+    fn rejects_a_server_running_a_different_executable() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let profile = root.path().join("profile");
+            let _guards = windows_private_dir::ensure_tree(&profile).unwrap();
+            let address = endpoint(&profile).unwrap();
+            let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+            let script = "$p = [IO.Pipes.NamedPipeServerStream]::new($env:TILLER_PIPE_FIXTURE_NAME, [IO.Pipes.PipeDirection]::InOut); $p.WaitForConnection(); [void]$p.ReadByte(); $p.Dispose()";
+            let mut child = std::process::Command::new(powershell)
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
+                .env("TILLER_PIPE_FIXTURE_NAME", address.file_name().unwrap())
+                .spawn()
+                .unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(15), async {
+                let mut client = loop {
+                    match connect(&address).await {
+                        Ok(client) => break client,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                };
+                let peer = authenticate_server(&client)?;
+                client.write_all(b"x").await?;
+                Ok::<_, io::Error>(peer.is_none())
+            }).await;
+            if !matches!(&result, Ok(Ok(_))) {
                 let _ = child.kill();
             }
             let status = child.wait().unwrap();
