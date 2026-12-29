@@ -1,9 +1,13 @@
 //! Windows executable identity and content checks for script approvals.
 use super::*;
-use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+use std::os::windows::{
+    ffi::{OsStrExt, OsStringExt},
+    fs::OpenOptionsExt,
+    io::AsRawHandle,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, GetFileInformationByHandle,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, GetFileInformationByHandle, GetLongPathNameW,
 };
 use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
 
@@ -106,6 +110,35 @@ fn comparable(path: &Path) -> Option<String> {
     Some(value)
 }
 
+fn expand_short_names(path: &Path) -> io::Result<PathBuf> {
+    let input: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: input is NUL-terminated; a null output requests the required size.
+    let needed = unsafe { GetLongPathNameW(input.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if needed > 32768 {
+        return Err(io::Error::other("Executable path is too long"));
+    }
+    let mut output = vec![0u16; needed as usize + 1];
+    // SAFETY: the buffer is writable for the specified number of UTF-16 units.
+    let length =
+        unsafe { GetLongPathNameW(input.as_ptr(), output.as_mut_ptr(), output.len() as u32) };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length as usize >= output.len() {
+        return Err(io::Error::other("Executable path changed"));
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &output[..length as usize],
+    )))
+}
+
 fn open(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
@@ -122,8 +155,12 @@ pub(super) fn fingerprint(path: &Path) -> Result<(u64, u64, String), String> {
     let canonical = path
         .canonicalize()
         .map_err(|_| "The script executable is unavailable.")?;
+    let expanded = expand_short_names(path).map_err(|_| "The script executable is unavailable.")?;
     if !matches!(extension.to_ascii_lowercase().as_str(), "exe" | "com")
-        || !comparable(path)
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        || !comparable(&expanded)
             .zip(comparable(&canonical))
             .is_some_and(|(given, actual)| given.eq_ignore_ascii_case(&actual))
     {
@@ -176,7 +213,7 @@ mod tests {
         fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
         let canonical = path.canonicalize().unwrap();
         assert!(
-            comparable(&path)
+            comparable(&expand_short_names(&path).unwrap())
                 .zip(comparable(&canonical))
                 .is_some_and(|(given, actual)| given.eq_ignore_ascii_case(&actual)),
             "path={path:?}, canonical={canonical:?}"
@@ -190,6 +227,16 @@ mod tests {
             .write_all(b"fixture")
             .unwrap();
         assert_ne!(first.2, fingerprint(&path).unwrap().2);
+        let junction = root.path().join("junction");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(fingerprint(&junction.join("tool.exe")).is_err());
+        fs::remove_dir(junction).unwrap();
         fs::hard_link(&path, root.path().join("alias.exe")).unwrap();
         assert!(fingerprint(&path).is_err());
     }
