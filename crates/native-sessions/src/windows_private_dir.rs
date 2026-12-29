@@ -430,15 +430,42 @@ mod tests {
 
     fn assert_child_acl(file: &OwnedHandle, user: &[usize], path: &Path) {
         if let Err(error) = verify_acl(file, token_sid(user), AclKind::ChildFile) {
-            let _ = std::process::Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "Get-Acl -LiteralPath $env:TILLER_ACL_FIXTURE | Format-List Owner,Sddl",
-                ])
-                .env("TILLER_ACL_FIXTURE", path)
-                .status();
+            let _ = std::process::Command::new("icacls").arg(path).status();
+            let mut owner = ptr::null_mut();
+            let mut acl: *mut ACL = ptr::null_mut();
+            let mut security: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            let status = unsafe {
+                GetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    &mut owner,
+                    ptr::null_mut(),
+                    &mut acl,
+                    ptr::null_mut(),
+                    &mut security,
+                )
+            };
+            let _security = LocalMemory(security);
+            if status == 0 && !owner.is_null() && !acl.is_null() {
+                let mut control = 0;
+                let mut revision = 0;
+                unsafe {
+                    GetSecurityDescriptorControl(security, &mut control, &mut revision);
+                }
+                let mut raw = ptr::null_mut();
+                let got_ace = unsafe { GetAce(acl, 0, &mut raw) } != 0 && !raw.is_null();
+                eprintln!(
+                    "ACL diagnostics: owner_matches={}, control={control:#x}, ace_count={}, first_ace_flags={:?}",
+                    unsafe { EqualSid(owner, token_sid(user)) != 0 },
+                    unsafe { (*acl).AceCount },
+                    if got_ace {
+                        Some(unsafe { (*raw.cast::<ACE_HEADER>()).AceFlags })
+                    } else {
+                        None
+                    }
+                );
+            }
             panic!("Created file did not satisfy the private ACL check: {error}");
         }
     }
