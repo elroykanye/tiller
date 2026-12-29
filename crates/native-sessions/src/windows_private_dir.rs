@@ -511,7 +511,7 @@ mod tests {
         let nested_file: OwnedHandle = std::fs::File::open(nested.join("child.txt"))
             .unwrap()
             .into();
-        verify_acl(&nested_file, token_sid(&user), AclKind::ChildFile).unwrap();
+        assert_child_acl(&nested_file, &user, &nested.join("child.txt"));
         drop(nested_file);
         sync_directory(&private).unwrap();
         sync_directory(&nested).unwrap();
