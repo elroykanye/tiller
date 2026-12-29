@@ -77,6 +77,18 @@ fn bundle_pi() {
             .hash(&mut hash);
     }
     env::var("TARGET").expect("Cargo target").hash(&mut hash);
+    #[cfg(windows)]
+    let writer_addon = {
+        println!("cargo:rerun-if-env-changed=TILLER_WINDOWS_WRITER_ADDON");
+        let path = PathBuf::from(env::var_os("TILLER_WINDOWS_WRITER_ADDON").expect(
+            "Build the Windows writer addon first using scripts/build-windows-desktop.ps1",
+        ));
+        println!("cargo:rerun-if-changed={}", path.display());
+        let bytes = fs::read(&path).expect("read the Windows writer addon");
+        assert!(bytes.starts_with(b"MZ"), "Invalid Windows writer addon");
+        bytes.hash(&mut hash);
+        path
+    };
     assert_eq!(
         env::var("TARGET").ok(),
         env::var("HOST").ok(),
@@ -135,6 +147,13 @@ fn bundle_pi() {
         status.success(),
         "Could not install pinned Pi build dependencies."
     );
+    #[cfg(windows)]
+    {
+        let addon_dir = stage.join("node_modules/tiller-native-writer");
+        fs::create_dir(&addon_dir).expect("create writer addon directory");
+        fs::copy(&writer_addon, addon_dir.join("writer.node"))
+            .expect("stage the Windows writer addon");
+    }
     for name in [
         "apply-modular-staged.mjs",
         "apply-bundle-candidate.mjs",

@@ -685,6 +685,10 @@ jobs:
       - name: Build and inspect the Windows Pi bundle
         shell: pwsh
         run: |
+          $target = Join-Path $env:GITHUB_WORKSPACE 'target'
+          cargo build --locked -p tiller-windows-writer-addon --target-dir $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TILLER_WINDOWS_WRITER_ADDON = Join-Path $target 'debug/tiller_windows_writer_addon.dll'
           $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-bundle-proof'
           New-Item -ItemType Directory -Force (Join-Path $root 'crates/desktop/src'), (Join-Path $root 'crates/server/src'), (Join-Path $root 'scripts'), (Join-Path $root 'web') | Out-Null
           Copy-Item crates/desktop/pi (Join-Path $root 'crates/desktop/pi') -Recurse
@@ -736,6 +740,7 @@ jobs:
               assert!(dir.path().join("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js").is_file());
               assert!(dir.path().join("node_modules/@earendil-works/pi-coding-agent/dist/index.js").is_file());
               assert!(dir.path().join("node_modules/claude-code-pi/src/index.ts").is_file());
+              assert!(dir.path().join("node_modules/tiller-native-writer/writer.node").is_file());
               let output = std::process::Command::new(node).arg("--version").output().unwrap();
               assert!(output.status.success());
               assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "v24.21.0");
@@ -1134,7 +1139,11 @@ jobs:
           $env:NODE_EXE = (Get-Command node).Source
           cargo test --locked -p tiller-providers --test windows_provider_keys
       - name: Check desktop compilation
-        run: cargo check --locked -p tiller-desktop
+        run: |
+          cargo build --locked -p tiller-windows-writer-addon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TILLER_WINDOWS_WRITER_ADDON = Join-Path $env:GITHUB_WORKSPACE 'target/debug/tiller_windows_writer_addon.dll'
+          cargo check --locked -p tiller-desktop
   windows-channel-proof:
     if: "contains(github.event.head_commit.message, '[windows-channel-proof]')"
     runs-on: windows-latest

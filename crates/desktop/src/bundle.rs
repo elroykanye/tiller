@@ -42,6 +42,12 @@ pub fn install(state: &Path) -> io::Result<PiRuntime> {
     }
     let _root_guard = platform::verify_root(&root)?;
     let modules = root.join("node_modules");
+    #[cfg(windows)]
+    if !modules.join("tiller-native-writer/writer.node").is_file() {
+        return Err(io::Error::other(
+            "The bundled Windows session writer is missing.",
+        ));
+    }
     let pi = modules.join("@earendil-works/pi-coding-agent/dist");
     let runtime = PiRuntime {
         node: super::bundle_layout::node(&modules, env::consts::OS, env::consts::ARCH)?,
