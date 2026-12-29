@@ -174,6 +174,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("tool.exe");
         fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+        let canonical = path.canonicalize().unwrap();
+        assert!(
+            comparable(&path)
+                .zip(comparable(&canonical))
+                .is_some_and(|(given, actual)| given.eq_ignore_ascii_case(&actual)),
+            "path={path:?}, canonical={canonical:?}"
+        );
         let first = fingerprint(&path).unwrap();
         assert_eq!(first, fingerprint(&path).unwrap());
         fs::OpenOptions::new()
