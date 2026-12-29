@@ -549,6 +549,9 @@ impl Registry {
         serde_json::to_writer(&metadata, &session)?;
         metadata.flush()?;
         metadata.sync_all()?;
+        // Release the child file before renaming its directory. Windows can
+        // otherwise deny the move while the file handle is still open.
+        drop(metadata);
         sync_directory(stage.path())?;
         if let Err(error) = fs::rename(stage.path(), &dir) {
             if dir.is_dir() {
