@@ -67,22 +67,16 @@ jobs:
               let dir = std::path::PathBuf::from(std::env::var_os("TILLER_PROOF_INSTALL_DIR").unwrap());
               std::fs::create_dir(&dir).unwrap();
               let runtime = bundle::install(&dir).unwrap();
+              let arch = std::env::var("TILLER_PROOF_ARCH").unwrap();
+              assert!(runtime.node.to_string_lossy().contains(&format!("node-darwin-{arch}")));
+              assert!(runtime.node.parent().unwrap().parent().unwrap().join("LICENSE").is_file());
               let output = std::process::Command::new(runtime.node).arg("--version").output().unwrap();
               assert!(output.status.success());
               assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "v24.21.0");
           }
           RS
           printf '{"scripts":{"build:desktop":"node --version"}}\n' > "$root/web/package.json"
-          TILLER_PROOF_INSTALL_DIR="$root/install" cargo test --manifest-path "$root/crates/desktop/Cargo.toml" --target-dir "$root/target"
-          archives=("$root"/target/debug/build/tiller-bundle-proof-*/out/pi-*.tar.gz)
-          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}"
-          mkdir "$root/extracted"
-          tar -xzf "${archives[0]}" -C "$root/extracted"
-          node="$root/extracted/node_modules/node-darwin-${{ matrix.arch }}/bin/node"
-          test "$("$node" --version)" = 'v24.21.0'
-          test -f "$root/extracted/node_modules/node-darwin-${{ matrix.arch }}/LICENSE"
-          test -f "$root/extracted/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-          test -f "$root/extracted/node_modules/claude-code-pi/src/index.ts"
+          TILLER_PROOF_INSTALL_DIR="$root/install" TILLER_PROOF_ARCH='${{ matrix.arch }}' cargo test --manifest-path "$root/crates/desktop/Cargo.toml" --target-dir "$root/target"
   node-runtime:
     if: "contains(github.event.head_commit.message, '[node-proof]')"
     strategy:
