@@ -181,6 +181,7 @@ mod tests {
         };
         let queued = |id: &str, project: &str, order| Run {
             id: id.into(),
+            chat_id: id.into(),
             project_id: Some(project.into()),
             status: "Queued".into(),
             queue_order: Some(order),
@@ -215,6 +216,17 @@ mod tests {
         assert_eq!(
             dispatchable(&data, std::iter::empty()),
             ["blocked", "first", "other", "last"]
+        );
+        let mut same_chat = data.clone();
+        same_chat
+            .runs
+            .iter_mut()
+            .find(|run| run.id == "last")
+            .unwrap()
+            .chat_id = "first".into();
+        assert_eq!(
+            dispatchable(&same_chat, std::iter::empty()),
+            ["blocked", "first", "other"]
         );
     }
 }
