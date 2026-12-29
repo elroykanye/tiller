@@ -273,6 +273,44 @@ fn open_parent(path: &Path) -> io::Result<cap_std::fs::Dir> {
     Ok(dir)
 }
 
+/// Create a missing private profile path without weakening existing parents.
+/// Retain all returned handles while path-based child processes use it.
+pub fn ensure_tree(path: &Path) -> io::Result<Vec<OwnedHandle>> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+        || path.file_name().is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected an absolute private directory",
+        ));
+    }
+    let mut missing = Vec::new();
+    let mut cursor = path;
+    loop {
+        match std::fs::symlink_metadata(cursor) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing.push(cursor.to_path_buf());
+                cursor = cursor.parent().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "Missing profile parent")
+                })?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if missing.is_empty() {
+        missing.push(path.to_path_buf());
+    }
+    let mut handles = Vec::with_capacity(missing.len());
+    for directory in missing.into_iter().rev() {
+        handles.push(ensure(&directory)?);
+    }
+    Ok(handles)
+}
+
 fn verify_acl(handle: &OwnedHandle, sid: PSID, child_file: bool) -> io::Result<()> {
     let mut owner = ptr::null_mut();
     let mut acl: *mut ACL = ptr::null_mut();
@@ -360,6 +398,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn creates_and_pins_missing_private_profile_parents() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("new").join("nested").join("profile");
+        let guards = ensure_tree(&profile).unwrap();
+        assert_eq!(guards.len(), 3);
+        let reopened = ensure_tree(&profile).unwrap();
+        assert_eq!(reopened.len(), 1);
+        drop(reopened);
+        let child = profile.join("child");
+        std::fs::write(&child, b"private").unwrap();
+        let file: OwnedHandle = std::fs::File::open(&child).unwrap().into();
+        let user = token_user().unwrap();
+        verify_acl(&file, token_sid(&user), true).unwrap();
+        drop(file);
+        assert!(std::fs::rename(root.path().join("new"), root.path().join("moved")).is_err());
+        drop(guards);
+        std::fs::rename(root.path().join("new"), root.path().join("moved")).unwrap();
+    }
+
+    #[test]
     fn child_process_inherits_private_file_permissions() {
         if let Some(directory) = std::env::var_os("TILLER_PRIVATE_DIR_CHILD") {
             std::fs::write(PathBuf::from(directory).join("from-child"), b"private").unwrap();
@@ -426,7 +484,9 @@ mod tests {
         assert!(created.success());
         assert!(ensure(&junction).is_err());
         assert!(ensure(&junction.join("child")).is_err());
+        assert!(ensure_tree(&junction.join("one").join("two")).is_err());
         assert!(!public.join("child").exists());
+        assert!(!public.join("one").exists());
         std::fs::remove_dir(&junction).unwrap();
         drop(guard);
     }
@@ -454,12 +514,14 @@ mod tests {
     #[test]
     fn held_directory_parent_cannot_be_renamed() {
         let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("parent");
-        std::fs::create_dir(&parent).unwrap();
+        let grandparent = root.path().join("grandparent");
+        let parent = grandparent.join("parent");
+        std::fs::create_dir_all(&parent).unwrap();
         let guard = ensure(&parent.join("private")).unwrap();
         assert!(std::fs::rename(&parent, root.path().join("moved-parent")).is_err());
+        assert!(std::fs::rename(&grandparent, root.path().join("moved-grandparent")).is_err());
         drop(guard);
-        std::fs::rename(&parent, root.path().join("moved-parent")).unwrap();
+        std::fs::rename(&grandparent, root.path().join("moved-grandparent")).unwrap();
     }
 
     #[test]

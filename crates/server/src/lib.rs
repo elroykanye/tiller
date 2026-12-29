@@ -159,6 +159,9 @@ struct App {
     chat_jobs: Mutex<HashMap<String, ChatJob>>,
     // Keep exclusive ownership until the workspace's integrations and shells have dropped.
     _lock: fs::File,
+    // Retain the validated profile and newly created parents while the runner lives.
+    #[cfg(windows)]
+    _profile_guards: Vec<std::os::windows::io::OwnedHandle>,
 }
 
 fn native_wake_active(app: &App, id: &str) -> bool {
@@ -10441,8 +10444,14 @@ impl Runner {
         ui_origin: String,
         pi: Option<PiRuntime>,
     ) -> io::Result<Self> {
+        #[cfg(windows)]
+        let profile_guards = tiller_native_sessions::windows_private_dir::ensure_tree(
+            &std::path::absolute(runtime)?,
+        )?;
+        #[cfg(not(windows))]
         fs::create_dir_all(runtime)?;
         let runtime = runtime.canonicalize()?;
+        #[cfg(unix)]
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -10580,6 +10589,8 @@ impl Runner {
             operations_update: Mutex::new(()),
             background,
             _lock: lock,
+            #[cfg(windows)]
+            _profile_guards: profile_guards,
             runtime,
             ui_origin,
             data: Mutex::new(data),

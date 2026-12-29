@@ -3227,12 +3227,15 @@ dependencies = [
 name = "tiller-native-sessions"
 version = "0.2.1"
 dependencies = [
+ "cap-fs-ext",
+ "cap-std",
  "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

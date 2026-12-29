@@ -3,6 +3,8 @@ mod file_revision;
 pub mod mail_filename;
 pub mod process_identity;
 mod secure_file;
+#[cfg(windows)]
+pub mod windows_private_dir;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(unix)]

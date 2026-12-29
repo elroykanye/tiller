@@ -9,6 +9,19 @@ permissions:
   contents: read
 
 jobs:
+  private-dir-linux-integration:
+    if: "contains(github.event.head_commit.message, '[private-dir-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Linux session behavior and compile the server
+        run: |
+          cargo test --locked -p tiller-native-sessions
+          cargo check --locked -p tiller-server
   windows-private-dir-proof:
     if: "contains(github.event.head_commit.message, '[private-dir-proof]')"
     runs-on: windows-latest
