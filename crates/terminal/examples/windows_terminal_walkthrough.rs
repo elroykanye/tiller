@@ -30,8 +30,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ) -> Result<String, Box<dyn std::error::Error>> {
         let until = Instant::now() + Duration::from_secs(30);
         let mut output = Vec::new();
+        let mut answered_cursor_queries = 0;
         while Instant::now() < until {
             output.extend_from_slice(&frame.bytes);
+            // A real terminal emulator replies to the console's cursor-position query.
+            let queries = output
+                .windows(4)
+                .filter(|bytes| *bytes == b"\x1b[6n")
+                .count();
+            if queries > answered_cursor_queries {
+                answered_cursor_queries += 1;
+                *frame = sessions.exchange(&frame.id, frame.next, "\x1b[1;1R".into(), None)?;
+                continue;
+            }
             let text = String::from_utf8_lossy(&output);
             let found = if marker == "CHILD_PID=" {
                 text.split(marker)
