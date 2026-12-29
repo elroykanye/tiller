@@ -9,6 +9,12 @@ use std::{
     ptr,
 };
 
+// Use the same final-component and hard-link checks as native session locks.
+// The remaining directory-ownership boundary must be implemented before this
+// fixture can be used by the product.
+#[path = "../crates/native-sessions/src/secure_file.rs"]
+mod secure_file;
+
 type Env = *mut c_void;
 type Value = *mut c_void;
 type Info = *mut c_void;
@@ -95,13 +101,11 @@ unsafe extern "C" fn lock(env: Env, info: Info) -> Value {
         if !path.is_absolute() {
             return Err(());
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .map_err(|_| ())?;
+        let file = secure_file::open_no_follow(
+            OpenOptions::new().read(true).write(true).create(true),
+            &path,
+        )
+        .map_err(|_| ())?;
         file.try_lock().map_err(|_| ())?;
         let data = Box::into_raw(Box::new(file)).cast::<c_void>();
         let mut result = ptr::null_mut();

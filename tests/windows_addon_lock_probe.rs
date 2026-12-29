@@ -6,10 +6,17 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 async fn main() -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("writer.lock");
+    let linked = root.path().join("linked.lock");
+    let alias = root.path().join("alias.lock");
+    std::fs::write(&linked, b"preserve")?;
+    std::fs::hard_link(&linked, &alias)?;
     let node = std::env::var_os("TILLER_HANDOFF_NODE").ok_or("Missing Node fixture")?;
     let addon = std::env::var_os("TILLER_TEST_WRITER_ADDON").ok_or("Missing addon fixture")?;
     let script = r#"
       const addon=require(process.env.TILLER_TEST_WRITER_ADDON);
+      let rejected=false;
+      try { addon.lock(process.env.TILLER_LINKED_PATH); } catch { rejected=true; }
+      if (!rejected) throw new Error('hard-linked lock was accepted');
       globalThis.guard=addon.lock(process.env.TILLER_LOCK_PATH);
       global.gc();
       console.log('ready');process.stdin.once('data',()=>process.exit(0));
@@ -17,6 +24,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut child = tokio::process::Command::new(node)
         .args(["--expose-gc", "-e", script])
         .env("TILLER_LOCK_PATH", &path)
+        .env("TILLER_LINKED_PATH", &linked)
         .env("TILLER_TEST_WRITER_ADDON", addon)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -55,6 +63,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     other
         .try_lock()
         .map_err(|e| format!("Node did not release the lock: {e:?}"))?;
+    if std::fs::read(&alias)? != b"preserve" {
+        return Err("A rejected hard link was modified".into());
+    }
     println!("Node's in-process lock excluded a competing writer and released on close.");
     Ok(())
 }
