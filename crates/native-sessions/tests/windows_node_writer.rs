@@ -13,10 +13,11 @@ fn node_holds_the_real_session_reservation_until_exit() {
     let registry = Registry::at(&root.path().join("profile"));
     let session = registry.create(root.path()).unwrap();
     let dir = registry.directory(&session.id).unwrap();
+    std::fs::create_dir(dir.join("usage-pending")).unwrap();
     let node = std::env::var_os("NODE_EXE").expect("hosted Node executable");
     let addon = std::env::var_os("TILLER_TEST_WRITER_ADDON").expect("hosted writer addon");
     let mut child = Command::new(&node)
-        .args(["--expose-gc", "-e", "globalThis.lease=require(process.env.ADDON).lock(process.env.SESSION); global.gc(); console.log('ready'); process.stdin.once('data',()=>process.exit(0));"])
+        .args(["--expose-gc", "-e", "const addon=require(process.env.ADDON); globalThis.lease=addon.lock(process.env.SESSION); addon.syncDirectory(process.env.SESSION); addon.syncDirectory(require('node:path').join(process.env.SESSION,'usage-pending')); try { addon.syncDirectory(require('node:path').join(process.env.SESSION,'missing')); process.exit(3); } catch {} global.gc(); console.log('ready'); process.stdin.once('data',()=>process.exit(0));"])
         .env("ADDON", &addon)
         .env("SESSION", &dir)
         .stdin(Stdio::piped())

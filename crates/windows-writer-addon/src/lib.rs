@@ -37,6 +37,93 @@ unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) 
     }
 }
 
+// Windows does not let Node open a directory with ordinary file flags for a
+// directory flush. Reuse the private-directory implementation instead.
+unsafe extern "C" fn sync_directory(env: Env, info: Info) -> Value {
+    type GetArgs = unsafe extern "C" fn(
+        Env,
+        Info,
+        *mut usize,
+        *mut Value,
+        *mut Value,
+        *mut *mut c_void,
+    ) -> i32;
+    type GetString = unsafe extern "C" fn(Env, Value, *mut u16, usize, *mut usize) -> i32;
+    type GetUndefined = unsafe extern "C" fn(Env, *mut Value) -> i32;
+    type Throw = unsafe extern "C" fn(Env, *const c_char, *const c_char) -> i32;
+    let (args, string, undefined, throw) = unsafe {
+        (
+            symbol(b"napi_get_cb_info\0"),
+            symbol(b"napi_get_value_string_utf16\0"),
+            symbol(b"napi_get_undefined\0"),
+            symbol(b"napi_throw_error\0"),
+        )
+    };
+    if args.is_null() || string.is_null() || undefined.is_null() || throw.is_null() {
+        return ptr::null_mut();
+    }
+    let args: GetArgs = unsafe { mem::transmute(args) };
+    let string: GetString = unsafe { mem::transmute(string) };
+    let undefined: GetUndefined = unsafe { mem::transmute(undefined) };
+    let throw: Throw = unsafe { mem::transmute(throw) };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, ()> {
+        let mut count = 1;
+        let mut value = ptr::null_mut();
+        if unsafe {
+            args(
+                env,
+                info,
+                &mut count,
+                &mut value,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        } != 0
+            || count != 1
+        {
+            return Err(());
+        }
+        let mut len = 0;
+        if unsafe { string(env, value, ptr::null_mut(), 0, &mut len) } != 0
+            || len == 0
+            || len > 32767
+        {
+            return Err(());
+        }
+        let mut buf = vec![0u16; len + 1];
+        let mut written = 0;
+        if unsafe { string(env, value, buf.as_mut_ptr(), buf.len(), &mut written) } != 0
+            || written != len
+            || buf[..len].contains(&0)
+        {
+            return Err(());
+        }
+        let path = PathBuf::from(OsString::from_wide(&buf[..len]));
+        if !path.is_absolute() {
+            return Err(());
+        }
+        tiller_native_sessions::windows_private_dir::sync_directory(&path).map_err(|_| ())?;
+        let mut output = ptr::null_mut();
+        if unsafe { undefined(env, &mut output) } != 0 {
+            return Err(());
+        }
+        Ok(output)
+    }));
+    match result {
+        Ok(Ok(value)) => value,
+        _ => {
+            unsafe {
+                throw(
+                    env,
+                    ptr::null(),
+                    c"Could not safely save the session directory.".as_ptr(),
+                )
+            };
+            ptr::null_mut()
+        }
+    }
+}
+
 unsafe extern "C" fn lock(env: Env, info: Info) -> Value {
     type GetArgs = unsafe extern "C" fn(
         Env,
@@ -170,6 +257,21 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
         )
     } != 0
         || unsafe { set(env, exports, c"lock".as_ptr(), function) } != 0
+    {
+        return ptr::null_mut();
+    }
+    let mut sync = ptr::null_mut();
+    if unsafe {
+        create(
+            env,
+            c"syncDirectory".as_ptr(),
+            13,
+            Some(sync_directory),
+            ptr::null_mut(),
+            &mut sync,
+        )
+    } != 0
+        || unsafe { set(env, exports, c"syncDirectory".as_ptr(), sync) } != 0
     {
         return ptr::null_mut();
     }
