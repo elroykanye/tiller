@@ -33,6 +33,19 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    if argument.as_deref() == Some(OsStr::new("--internal-process-identity")) {
+        let mut args = env::args_os().skip(2);
+        let pid = args
+            .next()
+            .and_then(|value| value.to_str().and_then(|value| value.parse::<u32>().ok()))
+            .filter(|pid| *pid > 0)
+            .ok_or("Invalid process identity request")?;
+        if args.next().is_some() {
+            return Err("Invalid process identity request".into());
+        }
+        println!("{}", tiller_native_sessions::process_identity::start(pid)?);
+        return Ok(());
+    }
     #[cfg(windows)]
     if argument.as_deref() == Some(OsStr::new("--internal-terminal-helper")) {
         let mut args = env::args_os().skip(2);

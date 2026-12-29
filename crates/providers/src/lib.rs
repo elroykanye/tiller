@@ -1529,6 +1529,10 @@ impl Engine {
             .env("TILLER_NATIVE_SESSION_DIR", directory)
             .env("TILLER_NATIVE_SURFACE", surface)
             .arg("--no-extensions");
+        #[cfg(any(target_os = "macos", windows))]
+        if let Ok(executable) = std::env::current_exe() {
+            command.env("TILLER_NATIVE_IDENTITY_HELPER", executable);
+        }
     }
 
     pub fn terminal_session(

@@ -66,6 +66,8 @@ jobs:
           cargo test --locked -p tiller-server note_file_tests
           cargo test --locked -p tiller-server native_live::tests::overlong_and_incomplete_frames_are_rejected
           cargo test --locked -p tiller-server native_protocol::team_manager_can_request_exact_script_approval_from_a_delivered_message
+          npm ci --ignore-scripts --no-audit --no-fund --prefix crates/desktop/pi
+          node --test tests/pi-native-writer.test.mjs
   background-windows-proof:
     if: "contains(github.event.head_commit.message, '[background-windows-proof]')"
     runs-on: windows-latest

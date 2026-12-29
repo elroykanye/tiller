@@ -8,6 +8,22 @@ import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {compactionProviders} from './pi-compaction-usage.mjs';
 
+function processStart(pid) {
+  if (process.platform === 'linux') {
+    const identity = readFileSync('/proc/' + pid + '/stat','utf8').split(') ').at(-1).split(' ')[19];
+    if (!/^\d+$/.test(identity || '')) throw Error('Tiller could not identify the session writer.');
+    return identity;
+  }
+  const helper = process.env.TILLER_NATIVE_IDENTITY_HELPER;
+  if (!helper) throw Error('Tiller could not identify the session writer.');
+  const result = spawnSync(helper, ['--internal-process-identity', String(pid)],
+    {encoding:'utf8', timeout:3000, maxBuffer:1024, windowsHide:true});
+  const identity = result.stdout?.trim();
+  if (result.status !== 0 || !/^(?:macos:\d+:\d+|windows:\d+)$/.test(identity || ''))
+    throw Error('Tiller could not identify the session writer.');
+  return identity;
+}
+
 function durableFile(path, bytes, replace) {
   const stage = path + '.tmp-' + randomUUID();
   const fd = openSync(stage, 'wx', 0o600);
@@ -114,7 +130,7 @@ export function installNativeWriter(Manager, dir, surface) {
       const claim=JSON.parse(readFileSync(request,'utf8'));
       let live=false;
       if(claim.epoch===previous.epoch && Number.isInteger(claim.pid)){
-        try{live=readFileSync('/proc/'+claim.pid+'/stat','utf8').split(') ').at(-1).split(' ')[19]===claim.start;}catch{}
+        try{live=processStart(claim.pid)===claim.start;}catch{}
       }
       const surfaceMatches=surface===claim.target || (surface==='headless' && claim.target==='desktop');
       if(live && Date.now()-Math.max(statSync(request).mtimeMs,previous.heartbeat_ms)<60000 && (!surfaceMatches || process.ppid!==claim.pid)){
@@ -124,8 +140,8 @@ export function installNativeWriter(Manager, dir, surface) {
   }
   const epoch = randomUUID();
   const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:process.pid, surface, attempt:inherited===undefined?undefined:expectedAttempt,
-    boot:readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim(),
-    process_start:readFileSync('/proc/self/stat','utf8').split(') ').at(-1).split(' ')[19]};
+    boot:process.platform==='linux'?readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim():undefined,
+    process_start:processStart(process.pid)};
   const heartbeat=()=>durableFile(ownerPath,JSON.stringify({...owner,heartbeat_ms:Date.now()}),true);
   heartbeat();
   const pulse=setInterval(heartbeat,5000);

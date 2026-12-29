@@ -56,6 +56,10 @@ test('a terminal and desktop share one native writer and preserve acknowledged e
     const [output]=await Promise.race([once(child.stdout,'data'),once(child,'exit').then(([code])=>{throw Error('Writer stopped at startup: '+code);})]);
     const first=output.toString().trim();
     assert.match(first,/^[a-z0-9]+$/i);
+    const owner=JSON.parse(await readFile(join(dir,'owner.json'),'utf8'));
+    const processStart=(await readFile(`/proc/${child.pid}/stat`,'utf8')).split(') ').at(-1).split(' ')[19];
+    assert.equal(owner.pid,child.pid);
+    assert.equal(owner.process_start,processStart);
     const file=(await readdir(dir)).find(name=>name.endsWith('.jsonl'));
     const acknowledged=await readFile(join(dir,file),'utf8');
     await assert.rejects(run(process.execPath,[...args,open],options),e=>e.stderr.includes('still completing earlier work'));
