@@ -92,7 +92,7 @@ jobs:
           #[derive(Clone, Copy)] enum DialogKind { Folder, Open, Save }
           enum AnnouncementResult { Delivered, NoActiveWindow, Unsupported }
           mod portable_native;
-          pub use portable_native::{clear_ui_tasks, initialize_ui_tasks, poll_ui_tasks};
+          pub use portable_native::{clear_ui_tasks, initialize_ui_tasks, poll_ui_tasks, set_ui_parent};
           mod portable_window;
           fn runtime_path() -> Result<std::path::PathBuf, &'static str> { Ok(std::env::temp_dir()) }
           pub mod service {
@@ -135,7 +135,7 @@ jobs:
           #[derive(Clone, Copy)] enum DialogKind { Folder, Open, Save }
           enum AnnouncementResult { Delivered, NoActiveWindow, Unsupported }
           mod portable_native;
-          pub use portable_native::{clear_ui_tasks, initialize_ui_tasks, poll_ui_tasks};
+          pub use portable_native::{clear_ui_tasks, initialize_ui_tasks, poll_ui_tasks, set_ui_parent};
           mod portable_window;
           fn runtime_path() -> Result<std::path::PathBuf, &'static str> { Ok(std::env::temp_dir()) }
           pub mod service {

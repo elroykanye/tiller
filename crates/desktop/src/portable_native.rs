@@ -5,6 +5,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
+    rc::Rc,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
 };
@@ -23,6 +24,7 @@ struct UiTasks {
 
 thread_local! {
     static TASKS: RefCell<UiTasks> = RefCell::new(UiTasks::default());
+    static PARENT: RefCell<Option<Rc<tao::window::Window>>> = const { RefCell::new(None) };
 }
 
 struct WakeUi(UiWake);
@@ -38,6 +40,11 @@ impl Wake for WakeUi {
 /// Install the event-loop wakeup on its UI thread before creating the app view.
 pub fn initialize_ui_tasks(wake: impl Fn() + Send + Sync + 'static) {
     TASKS.with(|tasks| tasks.borrow_mut().wake = Some(Arc::new(wake)));
+}
+
+/// Associate native dialogs with the app's window on the UI thread.
+pub fn set_ui_parent(window: Rc<tao::window::Window>) {
+    PARENT.with(|parent| *parent.borrow_mut() = Some(window));
 }
 
 pub(super) fn spawn_local(future: impl Future<Output = ()> + 'static) {
@@ -92,6 +99,7 @@ pub fn clear_ui_tasks() -> bool {
         (std::mem::take(&mut tasks.tasks), !tasks.polling)
     });
     drop(pending);
+    PARENT.with(|parent| parent.borrow_mut().take());
     can_close
 }
 
@@ -107,6 +115,10 @@ pub(super) fn choose_path(
     // Opening it inside that callback can re-enter WebView2 and deadlock.
     spawn_local(async move {
         let mut dialog = rfd::FileDialog::new().set_title(title);
+        let parent = PARENT.with(|parent| parent.borrow().clone());
+        if let Some(parent) = &parent {
+            dialog = dialog.set_parent(parent.as_ref());
+        }
         if let Some(filename) = filename {
             dialog = dialog.set_file_name(filename);
         }

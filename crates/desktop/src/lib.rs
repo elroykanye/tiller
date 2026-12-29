@@ -11,7 +11,7 @@ mod native;
 #[path = "portable_native.rs"]
 mod native;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub use native::{clear_ui_tasks, initialize_ui_tasks, poll_ui_tasks};
+pub use native::{clear_ui_tasks, initialize_ui_tasks, poll_ui_tasks, set_ui_parent};
 mod origin;
 pub mod service;
 use axum::{

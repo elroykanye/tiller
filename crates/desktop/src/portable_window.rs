@@ -20,16 +20,19 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let profile = runtime_path()?;
     let runtime = Rc::new(Runtime::new()?);
     let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
-    let window = WindowBuilder::new()
-        .with_title("Tiller")
-        .with_inner_size(LogicalSize::new(1360.0, 860.0))
-        .build(&event_loop)?;
+    let window = Rc::new(
+        WindowBuilder::new()
+            .with_title("Tiller")
+            .with_inner_size(LogicalSize::new(1360.0, 860.0))
+            .build(&event_loop)?,
+    );
+    tiller_desktop::set_ui_parent(window.clone());
     let mut view = Some(
         WebViewBuilder::new()
             .with_html(
                 "<!doctype html><html><body><p id=message>Starting Tiller…</p></body></html>",
             )
-            .build(&window)?,
+            .build(window.as_ref())?,
     );
     // The context stays alive for at least as long as the corresponding webview.
     let mut context: Option<WebContext> = None;
@@ -72,7 +75,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         view.take();
                         let mut next_context = WebContext::new(Some(profile.join("webview")));
                         match tiller_desktop::webview(&mut next_context, &runtime, routes)
-                            .build(&window)
+                            .build(window.as_ref())
                         {
                             Ok(next_view) => {
                                 context = Some(next_context);
@@ -90,7 +93,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                     view.take();
                     view = WebViewBuilder::new()
                         .with_html(format!("<!doctype html><html><body><h1>Tiller could not start</h1><p>{text}</p></body></html>"))
-                        .build(&window)
+                        .build(window.as_ref())
                         .ok();
                 }
             }
