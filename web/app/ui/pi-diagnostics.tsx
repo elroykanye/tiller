@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { request } from '../../lib/runner';
+import { isNativeDesktop } from '../../lib/desktop-origin';
 import { Button } from '@mantine/core';
 import { Actions, Field, providerName, when } from './settings-parts';
 import { boundedSettingsRead } from './settings-read';
@@ -34,7 +35,7 @@ export function PiDiagnostics() {
     if (exportState.pending) return;
     setExportState({ pending: true, notice: null, error: null });
     try {
-      if (window.location.protocol === 'tiller:') {
+      if (isNativeDesktop()) {
         const result = await request<{ saved: boolean }>('desktop/export-pi-diagnostics', {}, { 'x-tiller-desktop': 'export-pi-diagnostics' });
         setExportState({ pending: false, notice: result.saved ? 'Diagnostics saved.' : 'Diagnostics export cancelled.', error: null });
       } else {

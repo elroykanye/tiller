@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Button } from '@mantine/core';
 import { Actions, Field, Sub, Text } from './settings-parts';
 import { request } from '../../lib/runner';
+import { isNativeDesktop } from '../../lib/desktop-origin';
 import { ReadyConnectors } from './ready-connectors';
 import { clearSubmittedDraft, useSetupDraft } from './setup-draft';
 import { useTrackedSettingsSave } from './tracked-settings-save';
@@ -86,7 +87,7 @@ export function ConnectorsSection({ compact = false, section = 'services', onCha
         serviceSnapshot.current = { ...serviceSnapshot.current, [tool]: next };
         setStatus(serviceSnapshot.current); onChanged?.();
       } catch (error) { await read(); throw new Error(`The request for ${label} returned an error: ${message(error)}. Check its current status.`); }
-      if (action === 'start' && next.url && window.location.protocol === 'tiller:') {
+      if (action === 'start' && next.url && isNativeDesktop()) {
         try { await request('desktop/open-sign-in', { url: next.url }, { 'x-tiller-desktop': 'open-sign-in' }); }
         catch (error) { throw new Error(`Sign-in for ${label} started, but the browser could not open: ${message(error)}. Use the link below.`); }
       }

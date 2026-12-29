@@ -3,6 +3,7 @@
 // commands the register route takes. The engine answers with the new project's id.
 import { useState, type FormEvent } from 'react';
 import { request } from '../../lib/runner';
+import { isNativeDesktop } from '../../lib/desktop-origin';
 import { Button } from '@mantine/core';
 
 export function AddProjectForm({ onAdded, onCancel }: { onAdded: (id: string) => void; onCancel: () => void }) {
@@ -11,7 +12,7 @@ export function AddProjectForm({ onAdded, onCancel }: { onAdded: (id: string) =>
   const [setup, setSetup] = useState('');
   const [busy, setBusy] = useState<'browse' | 'add' | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const desktop = typeof window !== 'undefined' && window.location.protocol === 'tiller:';
+  const desktop = isNativeDesktop();
 
   const browse = async () => {
     setBusy('browse'); setProblem(null);

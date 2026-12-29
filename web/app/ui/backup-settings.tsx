@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { request } from '../../lib/runner';
+import { isNativeDesktop } from '../../lib/desktop-origin';
 import { Button } from '@mantine/core';
 import { Actions } from './settings-parts';
 import { counted } from './words';
@@ -28,7 +29,7 @@ export function resetBackupSettingsForTests() { backupState = initialState; list
 
 export function BackupSettings() {
   const [native, setNative] = useState(false);
-  useEffect(() => setNative(window.location.protocol === 'tiller:'), []);
+  useEffect(() => setNative(isNativeDesktop()), []);
   const { preview, busy, error, result } = useSyncExternalStore(subscribe, () => backupState, () => initialState);
   const setPreview = (value: Preview | null) => updateBackup({ preview: value });
   const setResult = (value: string | null) => updateBackup({ result: value });

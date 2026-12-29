@@ -19,7 +19,12 @@ use tower::ServiceExt;
 use wry::{NewWindowResponse, RequestAsyncResponder, WebContext, WebViewBuilder};
 
 pub const ORIGIN: &str = "tiller://app";
+#[cfg(not(target_os = "windows"))]
 const HOME_URL: &str = "tiller://app/";
+// WebView2 maps this custom URL to http://tiller.localhost before loading it.
+// localhost is reserved for the local machine; do not use a public domain.
+#[cfg(target_os = "windows")]
+const HOME_URL: &str = "tiller://localhost/";
 const PICK_FOLDER: &str = "/api/desktop/pick-folder";
 const OPEN_SIGN_IN: &str = "/api/desktop/open-sign-in";
 const OPEN_TERMINAL: &str = "/api/desktop/open-terminal";
@@ -33,8 +38,26 @@ const EXPORT_WORKSPACE: &str = "/api/desktop/export-workspace";
 const IMPORT_WORKSPACE: &str = "/api/desktop/import-workspace";
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../web/out");
 
+fn is_app_url_for(uri: &Uri, windows: bool) -> bool {
+    let authority = uri.authority().map(|host| host.as_str());
+    if windows {
+        (uri.scheme_str() == Some("tiller") && authority == Some("localhost"))
+            || (uri.scheme_str() == Some("http") && authority == Some("tiller.localhost"))
+    } else {
+        uri.scheme_str() == Some("tiller") && authority == Some("app")
+    }
+}
+
 fn is_app_url(uri: &Uri) -> bool {
-    uri.scheme_str() == Some("tiller") && uri.authority().map(|host| host.as_str()) == Some("app")
+    is_app_url_for(uri, cfg!(target_os = "windows"))
+}
+
+fn is_app_origin_for(origin: &[u8], windows: bool) -> bool {
+    if windows {
+        origin == b"http://tiller.localhost" || origin == b"tiller://localhost"
+    } else {
+        origin == ORIGIN.as_bytes()
+    }
 }
 
 async fn dispatch(request: Request<Vec<u8>>, router: Router) -> Response<Vec<u8>> {
@@ -48,7 +71,9 @@ async fn dispatch(request: Request<Vec<u8>>, router: Router) -> Response<Vec<u8>
             .headers
             .get(header::ORIGIN)
             .and_then(|value| value.to_str().ok());
-        if source.is_some_and(|source| source != ORIGIN) {
+        if source.is_some_and(|source| {
+            !is_app_origin_for(source.as_bytes(), cfg!(target_os = "windows"))
+        }) {
             return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
         }
         parts
@@ -106,7 +131,7 @@ fn trusted_desktop_request(request: &Request<Vec<u8>>, action: &str) -> bool {
         && request
             .headers()
             .get(header::ORIGIN)
-            .is_none_or(|value| value.as_bytes() == ORIGIN.as_bytes())
+            .is_none_or(|value| is_app_origin_for(value.as_bytes(), cfg!(target_os = "windows")))
         && request
             .headers()
             .get("x-tiller-desktop")
@@ -487,7 +512,12 @@ pub fn webview<'a>(
     routes: Router,
 ) -> WebViewBuilder<'a> {
     let handle = runtime.handle().clone();
-    WebViewBuilder::new_with_web_context(context)
+    let builder = WebViewBuilder::new_with_web_context(context);
+    #[cfg(target_os = "windows")]
+    let builder = builder.with_initialization_script(
+        "Object.defineProperty(window, '__TILLER_NATIVE__', { value: true });",
+    );
+    builder
         .with_url(HOME_URL)
         .with_asynchronous_custom_protocol("tiller".into(), move |_, request, responder| {
             if is_app_url(request.uri()) && request.uri().path() == ANNOUNCE_CONNECTOR_APPROVAL {
@@ -695,6 +725,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn native_app_origins_are_exact_and_platform_specific() {
+        let url = |s: &str| s.parse::<Uri>().unwrap();
+        assert!(is_app_url_for(&url("tiller://app/"), false));
+        assert!(!is_app_url_for(&url("http://tiller.localhost/"), false));
+        assert!(is_app_url_for(&url("tiller://localhost/"), true));
+        assert!(is_app_url_for(
+            &url("http://tiller.localhost/api/chats"),
+            true
+        ));
+        for foreign in [
+            "http://tiller.localhost.evil/",
+            "http://tiller.localhost:1234/",
+            "https://tiller.localhost/",
+            "tiller://app/",
+        ] {
+            assert!(!is_app_url_for(&url(foreign), true), "{foreign}");
+        }
+        assert!(is_app_origin_for(b"http://tiller.localhost", true));
+        assert!(!is_app_origin_for(b"http://tiller.localhost.evil", true));
+        assert!(!is_app_origin_for(b"http://tiller.localhost:1234", true));
+        assert!(!is_app_origin_for(b"http://tiller.localhost", false));
+        assert!(is_app_origin_for(b"tiller://app", false));
+    }
 
     #[test]
     fn backup_preview_names_the_file_without_changing_error_responses() {
