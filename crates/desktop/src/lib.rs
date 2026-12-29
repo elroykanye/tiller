@@ -1,6 +1,9 @@
 mod bundle;
 #[cfg(target_os = "macos")]
 mod macos_peer;
+#[cfg(target_os = "linux")]
+#[path = "linux_native.rs"]
+mod native;
 mod origin;
 pub mod service;
 use axum::{
@@ -9,7 +12,7 @@ use axum::{
     http::{Method, Request, Response, StatusCode, Uri, header},
 };
 pub use bundle::{PI_ARCHIVE, install as install_pi};
-use gtk::{gio, prelude::*};
+use gtk::prelude::*;
 use include_dir::{Dir, include_dir};
 use origin::{is_app_origin_for, is_app_url_for};
 use std::{
@@ -124,26 +127,19 @@ fn trusted_desktop_request(request: &Request<Vec<u8>>, action: &str) -> bool {
             .is_some_and(|value| value == action)
 }
 
-fn announce_to_active_window(message: &str) -> Response<Vec<u8>> {
-    use gtk::glib::subclass::SignalId;
+enum AnnouncementResult {
+    Delivered,
+    NoActiveWindow,
+    Unsupported,
+}
 
-    let Some(accessible) = gtk::Window::list_toplevels()
-        .into_iter()
-        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
-        .find(|window| window.is_active())
-        .and_then(|window| window.accessible())
-    else {
-        return response(StatusCode::CONFLICT, "text/plain", Vec::new());
+fn announce_to_active_window(message: &str) -> Response<Vec<u8>> {
+    let status = match native::announce(message) {
+        AnnouncementResult::Delivered => StatusCode::NO_CONTENT,
+        AnnouncementResult::NoActiveWindow => StatusCode::CONFLICT,
+        AnnouncementResult::Unsupported => StatusCode::NOT_IMPLEMENTED,
     };
-    if let Some(notification) = SignalId::lookup("notification", accessible.type_()) {
-        // ATK_LIVE_POLITE leaves current speech uninterrupted.
-        accessible.emit::<()>(notification, &[&message, &1i32]);
-    } else if let Some(announcement) = SignalId::lookup("announcement", accessible.type_()) {
-        accessible.emit::<()>(announcement, &[&message]);
-    } else {
-        return response(StatusCode::NOT_IMPLEMENTED, "text/plain", Vec::new());
-    }
-    response(StatusCode::NO_CONTENT, "text/plain", Vec::new())
+    response(status, "text/plain", Vec::new())
 }
 
 fn announce_connector_approval(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -225,7 +221,7 @@ fn open_sign_in(body: &[u8]) -> Response<Vec<u8>> {
     };
     let link = data.as_ref().and_then(|data| data["url"].as_str());
     if let Some(link) = link.filter(|url| is_sign_in_url(url))
-        && gio::AppInfo::launch_default_for_uri(link, gio::AppLaunchContext::NONE).is_ok()
+        && native::open_uri(link).is_ok()
     {
         return response(StatusCode::OK, "application/json", b"{}".to_vec());
     }
@@ -678,8 +674,7 @@ pub fn webview<'a>(
         .with_new_window_req_handler(|url, _| {
             if url.parse::<Uri>().is_ok_and(|uri| {
                 matches!(uri.scheme_str(), Some("https" | "http")) && uri.host().is_some()
-            }) && let Err(error) =
-                gio::AppInfo::launch_default_for_uri(&url, gio::AppLaunchContext::NONE)
+            }) && let Err(error) = native::open_uri(&url)
             {
                 eprintln!("Unable to open external link: {error}");
             }
