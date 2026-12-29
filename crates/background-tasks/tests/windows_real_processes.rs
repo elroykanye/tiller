@@ -94,6 +94,38 @@ async fn real_windows_tasks_stream_exit_and_stop_a_detached_child() {
     assert!(event.status.success);
     assert!(event.output_file.is_file());
 
+    let mut quoted = manager
+        .launch(request(
+            "chat-quoted",
+            project.path(),
+            r#"echo "two words" & echo second"#,
+        ))
+        .await
+        .unwrap();
+    let mut text = Vec::new();
+    loop {
+        match timeout(Duration::from_secs(10), quoted.output.recv()).await {
+            Ok(Ok(chunk)) if chunk.stream == OutputStream::Stdout => text.extend(chunk.bytes),
+            Ok(Ok(_)) => (),
+            Ok(Err(_)) => break,
+            Err(_) => break,
+        }
+        if String::from_utf8_lossy(&text).contains("second") {
+            break;
+        }
+    }
+    assert!(String::from_utf8_lossy(&text).contains("\"two words\""));
+    assert!(String::from_utf8_lossy(&text).contains("second"));
+    let event = timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (event.chat_id.as_str(), event.task_id),
+        ("chat-quoted", quoted.task_id)
+    );
+    assert!(event.status.success);
+
     let silent = manager
         .launch(request("chat-silent", project.path(), "exit /b 0"))
         .await

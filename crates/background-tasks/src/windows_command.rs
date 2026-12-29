@@ -34,6 +34,13 @@ impl WindowsTaskCommand {
         self
     }
 
+    /// Append an argument without Windows argv quoting, for interpreters such
+    /// as cmd.exe that parse their command line themselves.
+    pub fn raw_arg(&mut self, value: impl AsRef<OsStr>) -> &mut Self {
+        self.command.raw_arg(value);
+        self
+    }
+
     pub fn env(&mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
         self.command.env(name, value);
         self
