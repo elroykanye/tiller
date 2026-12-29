@@ -9,6 +9,31 @@ permissions:
   contents: read
 
 jobs:
+  macos-desktop-build:
+    if: "contains(github.event.head_commit.message, '[macos-desktop-build]')"
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install desktop UI dependencies
+        run: npm ci --prefix web
+      - name: Build the macOS desktop and bundled runtime
+        run: cargo build --locked --release -p tiller-desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tiller-macos-desktop-${{ github.sha }}
+          path: target/release/tiller
+          if-no-files-found: error
+          retention-days: 7
   windows-desktop-build:
     if: "contains(github.event.head_commit.message, '[windows-desktop-build]')"
     runs-on: windows-latest
