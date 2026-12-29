@@ -1,6 +1,5 @@
 //! Opt-in GitHub synchronization of project continuity files.
 use super::*;
-use std::os::unix::fs::MetadataExt;
 use tokio::process::Command;
 
 const INTERVAL: u64 = 60 * 60 * 1000;
@@ -103,16 +102,14 @@ fn inspect_tree(path: &FsPath, total: &mut u64) -> Result<bool, String> {
         }
         return Ok(files);
     }
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 16 * 1024 * 1024 {
-        return Err("A record is linked, unsupported or too large to sync.".into());
-    }
+    let bytes = tiller_native_sessions::read_single_link_limited(path, 16 * 1024 * 1024)
+        .map_err(|_| "A record is linked, unsupported or too large to sync.")?;
     *total = total
-        .checked_add(meta.len())
+        .checked_add(bytes.len() as u64)
         .ok_or("Records are too large to sync.")?;
     if *total > MAX_BYTES {
         return Err("Continuity records exceed the 50 MiB sync limit.".into());
     }
-    let bytes = fs::read(path).map_err(|_| "Could not read a continuity record.")?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| "Only text continuity records can be synchronized.")?;
     if tiller_channel::private(text) {
@@ -256,9 +253,10 @@ pub(super) async fn snapshot_records(
         }
         Ok(meta)
             if meta.is_dir()
-                && fs::symlink_metadata(&owner)
-                    .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() <= 64)
-                && fs::read(&owner).ok().as_deref() == Some(b"tiller-record-export-v1\n") => {}
+                && tiller_native_sessions::read_single_link_limited(&owner, 64)
+                    .ok()
+                    .as_deref()
+                    == Some(b"tiller-record-export-v1\n") => {}
         _ => return Err("The records export folder is not owned by Tiller.".into()),
     }
     if !activity_bytes.is_empty() {
@@ -298,9 +296,10 @@ async fn commit(root: &FsPath, c: &Config) -> Result<Option<String>, String> {
         continuity::atomic(&marker, b"tiller-records-v1\n")
             .map_err(|_| "Could not mark the records repository.")?;
     } else if !git_meta.is_ok_and(|meta| meta.is_dir())
-        || !fs::symlink_metadata(&marker)
-            .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1 && meta.len() <= 64)
-        || fs::read(&marker).ok().as_deref() != Some(b"tiller-records-v1\n")
+        || tiller_native_sessions::read_single_link_limited(&marker, 64)
+            .ok()
+            .as_deref()
+            != Some(b"tiller-records-v1\n")
     {
         return Err(
             "The records folder already contains a Git repository not created by Tiller.".into(),

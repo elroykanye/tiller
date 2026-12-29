@@ -30,6 +30,22 @@ pub fn open_single_link_read(path: &Path) -> io::Result<File> {
     secure_file::open_single_link_read(path)
 }
 
+/// Read a bounded regular single-link file without following a final symlink.
+pub fn read_single_link_limited(path: &Path, maximum: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = open_single_link_read(path)?;
+    if file.metadata()?.len() > maximum {
+        return Err(io::Error::other("File exceeds the permitted size"));
+    }
+    let mut bytes = Vec::new();
+    file.take(maximum.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > maximum {
+        return Err(io::Error::other("File exceeds the permitted size"));
+    }
+    Ok(bytes)
+}
+
 /// Open or create an append-only file in a caller-owned protected directory.
 /// The final component must be a regular file, not a link or reparse point.
 pub fn open_private_append_no_follow(path: &Path) -> io::Result<File> {

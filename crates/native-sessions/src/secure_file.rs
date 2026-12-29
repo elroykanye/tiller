@@ -107,15 +107,22 @@ mod tests {
         assert_eq!(contents, "receipt");
         drop(file);
         assert!(open_single_link_read(&original).is_ok());
+        assert_eq!(
+            crate::read_single_link_limited(&original, 7).unwrap(),
+            b"receipt"
+        );
+        assert!(crate::read_single_link_limited(&original, 6).is_err());
         #[cfg(unix)]
         {
             let link = dir.path().join("symbolic");
             std::os::unix::fs::symlink(&original, &link).unwrap();
             assert!(open_no_follow(OpenOptions::new().read(true), &link).is_err());
             assert!(open_single_link_read(&link).is_err());
+            assert!(crate::read_single_link_limited(&link, 100).is_err());
             let hardlink = dir.path().join("hardlink");
             std::fs::hard_link(&original, &hardlink).unwrap();
             assert!(open_single_link_read(&original).is_err());
+            assert!(crate::read_single_link_limited(&original, 100).is_err());
         }
         #[cfg(windows)]
         {
@@ -131,6 +138,7 @@ mod tests {
             std::fs::hard_link(&original, &link).unwrap();
             assert!(open_no_follow(OpenOptions::new().read(true), &link).is_err());
             assert!(open_single_link_read(&original).is_err());
+            assert!(crate::read_single_link_limited(&original, 100).is_err());
             assert_eq!(std::fs::read(&original).unwrap(), b"receipt");
         }
     }
