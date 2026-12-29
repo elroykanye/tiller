@@ -27,7 +27,9 @@ pub(crate) fn open_single_link_read(path: &Path) -> io::Result<File> {
 #[cfg(unix)]
 pub(crate) fn open_no_follow(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let file = options.custom_flags(libc::O_NOFOLLOW).open(path)?;
+    let file = options
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("Expected a regular session file"));
     }
@@ -95,6 +97,27 @@ fn single_link(file: &File) -> io::Result<bool> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn private_append_creates_a_restricted_regular_file() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.jsonl");
+        let mut file = crate::open_private_append_no_follow(&path).unwrap();
+        file.write_all(b"record\n").unwrap();
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        let alias = dir.path().join("alias");
+        std::fs::hard_link(&path, &alias).unwrap();
+        assert!(crate::open_private_append_no_follow(&path).is_err());
+    }
 
     #[test]
     fn opens_regular_files_and_rejects_unsafe_aliases() {

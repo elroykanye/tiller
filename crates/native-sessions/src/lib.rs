@@ -49,7 +49,14 @@ pub fn read_single_link_limited(path: &Path, maximum: u64) -> io::Result<Vec<u8>
 /// Open or create an append-only file in a caller-owned protected directory.
 /// The final component must be a regular file, not a link or reparse point.
 pub fn open_private_append_no_follow(path: &Path) -> io::Result<File> {
-    let file = secure_file::open_no_follow(File::options().append(true).create(true), path)?;
+    let mut options = File::options();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = secure_file::open_no_follow(&mut options, path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
