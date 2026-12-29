@@ -43,8 +43,9 @@ impl TerminalJob {
         Ok(Self(handle))
     }
 
-    /// A successful return confirms that Windows reports no remaining job processes.
-    pub(crate) fn terminate_and_wait(&self, wait: Duration) -> io::Result<()> {
+    /// Wait for the job's active count to reach zero. Individual process handles
+    /// can become signalled later; callers requiring confirmed exit must wait for them.
+    pub(crate) fn terminate_and_wait_for_empty_job(&self, wait: Duration) -> io::Result<()> {
         // SAFETY: this object owns a live job handle.
         if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
             return Err(io::Error::last_os_error());
@@ -129,10 +130,11 @@ mod tests {
         };
         assert!(!raw.is_null());
         let descendant = unsafe { OwnedHandle::from_raw_handle(raw) };
-        job.terminate_and_wait(Duration::from_secs(10)).unwrap();
-        // SAFETY: the owned process handle is live and no wait is requested.
+        job.terminate_and_wait_for_empty_job(Duration::from_secs(10))
+            .unwrap();
+        // SAFETY: the owned process handle is live; wait for actual exit, not only the job count.
         assert_eq!(
-            unsafe { WaitForSingleObject(descendant.as_raw_handle(), 0) },
+            unsafe { WaitForSingleObject(descendant.as_raw_handle(), 10_000) },
             WAIT_OBJECT_0
         );
         launcher.wait().unwrap();

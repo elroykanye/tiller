@@ -9,6 +9,33 @@ permissions:
   contents: read
 
 jobs:
+  windows-terminal-job-proof:
+    if: "contains(github.event.head_commit.message, '[windows-terminal-job-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify terminal process containment
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tiller-terminal-job-proof'
+          New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
+          Copy-Item crates/terminal/src/windows_job.rs (Join-Path $root 'src/lib.rs')
+          @'
+          [package]
+          name = "tiller-terminal-job-proof"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
+          $env:NODE_EXE = (Get-Command node).Source
+          cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $env:GITHUB_WORKSPACE 'target')
   linux-terminal-core-proof:
     if: "contains(github.event.head_commit.message, '[terminal-core-proof]')"
     runs-on: ubuntu-latest
