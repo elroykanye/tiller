@@ -50,7 +50,7 @@ fn matches_image(process: *mut c_void, image: &File) -> io::Result<bool> {
         NtQueryInformationProcess(
             process,
             PROCESS_IMAGE_FILE_MAPPING,
-            (&mut image_handle as *mut _).cast(),
+            (&mut image_handle as *mut std::os::windows::io::RawHandle).cast(),
             std::mem::size_of_val(&image_handle) as u32,
             ptr::null_mut(),
         )
