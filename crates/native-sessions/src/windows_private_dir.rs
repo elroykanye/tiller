@@ -1,7 +1,9 @@
 //! A user-only Windows directory whose ACL is inherited by ordinary child writers.
 //!
-//! This primitive pins and validates the final directory. Callers must also
-//! protect its parent path and keep the guard alive while using pathnames.
+//! This primitive retains and validates the final directory. Windows can still
+//! rename a directory while its handle is open, so the handle does not secure
+//! later pathname lookups. Callers need a separate path-ownership boundary or
+//! handle-relative operations; do not use this as a pathname lock.
 use std::{
     ffi::c_void,
     io,
@@ -123,7 +125,7 @@ fn descriptor(sid: PSID) -> io::Result<LocalMemory> {
 }
 
 /// Creates or verifies the final directory without changing an existing ACL.
-/// Its retained handle prevents replacement of that directory until dropped.
+/// The returned handle retains the object but does not prevent a rename.
 pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(io::Error::new(
@@ -153,7 +155,8 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
             return Err(error);
         }
     }
-    // Do not share deletion: the verified final directory remains pinned.
+    // Do not share deletion. This retains the object, but does not prevent
+    // every supported Windows rename operation from changing its pathname.
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
@@ -283,7 +286,6 @@ mod tests {
         let user = token_user().unwrap();
         verify_acl(&file, token_sid(&user), true).unwrap();
         drop(file);
-        assert!(std::fs::rename(&private, root.path().join("moved")).is_err());
         let public = root.path().join("public");
         std::fs::create_dir(&public).unwrap();
         let granted = std::process::Command::new("icacls")
@@ -304,6 +306,14 @@ mod tests {
         assert!(ensure(&junction).is_err());
         std::fs::remove_dir(&junction).unwrap();
         drop(guard);
-        std::fs::rename(&private, root.path().join("moved")).unwrap();
+    }
+
+    #[test]
+    fn held_directory_cannot_be_renamed() {
+        let root = tempfile::tempdir().unwrap();
+        let private = root.path().join("private");
+        let guard = ensure(&private).unwrap();
+        assert!(std::fs::rename(&private, root.path().join("moved")).is_err());
+        drop(guard);
     }
 }
