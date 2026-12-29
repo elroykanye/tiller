@@ -3218,6 +3218,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tiller-channel",
+ "tiller-native-sessions",
  "time",
  "tokio",
  "uuid",

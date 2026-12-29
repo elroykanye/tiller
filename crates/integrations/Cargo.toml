@@ -18,5 +18,8 @@ time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(windows)'.dependencies]
+tiller-native-sessions = { path = "../native-sessions" }
+
 [dev-dependencies]
 tempfile = "3"
