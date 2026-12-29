@@ -1,6 +1,10 @@
 //! Edit one runtime option in the registered project's Pi settings, preserving other keys.
 use super::*;
+#[cfg(not(target_os = "macos"))]
 #[path = "pi_project_options_linux.rs"]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "pi_project_options_macos.rs"]
 mod platform;
 
 #[derive(Deserialize)]
@@ -158,7 +162,8 @@ mod tests {
     #[test]
     fn edit_preserves_unrelated_options_and_rejects_stale_or_linked_settings() {
         let project = tempfile::tempdir().unwrap();
-        let dir = project.path();
+        let root = project.path().canonicalize().unwrap();
+        let dir = root.as_path();
         assert_eq!(edit(dir, field(None, None)).unwrap()["version"], "absent");
         assert!(!dir.join(".pi").exists());
         let saved = edit(dir, field(Some("absent"), Some(json!(8000)))).unwrap();

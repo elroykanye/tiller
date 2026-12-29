@@ -9,6 +9,23 @@ permissions:
   contents: read
 
 jobs:
+  macos-settings-proof:
+    if: "contains(github.event.head_commit.message, '[macos-settings-proof]')"
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the actual macOS settings file adapter
+        run: |
+          root="$RUNNER_TEMP/tiller-macos-settings"
+          mkdir -p "$root/src"
+          cp tests/macos_settings_probe.rs "$root/src/lib.rs"
+          cp crates/server/src/pi_project_options_macos.rs "$root/src/platform.rs"
+          printf '[package]\nname = "tiller-macos-settings-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nrustix = { version = "1", features = ["fs"] }\nserde_json = "1"\nsha2 = "0.10"\nuuid = { version = "1", features = ["v4"] }\ntempfile = "3"\n' > "$root/Cargo.toml"
+          cargo test --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
   records-linux-proof:
     if: "contains(github.event.head_commit.message, '[records-linux-proof]')"
     runs-on: ubuntu-24.04
