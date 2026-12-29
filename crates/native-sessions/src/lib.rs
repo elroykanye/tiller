@@ -424,22 +424,7 @@ impl Registry {
                 "Invalid delivery key",
             ));
         }
-        let mut options = File::options();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let writer =
-            secure_file::open_no_follow(&mut options, &self.directory(id)?.join("writer.lock"))?;
-        if !writer.metadata()?.is_file() {
-            return Err(io::Error::other("Invalid transcript writer lock"));
-        }
-        writer.try_lock().map_err(|problem| match problem {
-            std::fs::TryLockError::WouldBlock => {
-                io::Error::new(io::ErrorKind::WouldBlock, "Transcript has an active writer")
-            }
-            std::fs::TryLockError::Error(error) => error,
-        })?;
-        let _admission = self.lock_admission(id)?;
+        let _writer = self.lock_fresh_writer(id)?;
         if !team_authorized && evidence_exists(&self.directory(id)?.join("team-binding.json"))? {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
