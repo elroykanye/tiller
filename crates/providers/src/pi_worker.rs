@@ -1,10 +1,11 @@
-use super::{Engine, PiInventory, TurnError, pi_runtime_controls::PiInventoryLease};
+use super::{
+    Engine, PiInventory, TurnError, file_stamp::FileStamp, pi_runtime_controls::PiInventoryLease,
+};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs,
     io::{self, Seek, SeekFrom, Write},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -79,43 +80,11 @@ impl WorkerKey {
     }
 }
 
-#[derive(PartialEq, Eq)]
-struct FileStamp {
-    device: u64,
-    inode: u64,
-    size: u64,
-    changed: i64,
-    changed_nsec: i64,
-    modified: i64,
-    modified_nsec: i64,
-    mode: u32,
-}
-
-impl FileStamp {
-    fn read(path: &Path) -> Option<Self> {
-        let metadata = fs::metadata(path).ok()?;
-        Some(Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            size: metadata.len(),
-            changed: metadata.ctime(),
-            changed_nsec: metadata.ctime_nsec(),
-            modified: metadata.mtime(),
-            modified_nsec: metadata.mtime_nsec(),
-            mode: metadata.mode(),
-        })
-    }
-}
-
 pub(super) type LoadedSources = BTreeMap<PathBuf, Option<String>>;
 
 pub(super) fn loaded_sources_are_current(sources: &LoadedSources) -> bool {
     sources.iter().all(|(path, stamp)| {
-        let current = FileStamp::read(path).map(|metadata| {
-            let changed =
-                i128::from(metadata.changed) * 1_000_000_000 + i128::from(metadata.changed_nsec);
-            format!("{}:{}:{changed}", metadata.device, metadata.inode)
-        });
+        let current = FileStamp::read(path).map(|metadata| metadata.node_stamp());
         current.as_ref() == stamp.as_ref()
     })
 }
