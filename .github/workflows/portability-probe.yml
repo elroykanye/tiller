@@ -48,6 +48,8 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --prefix crates/desktop/pi
           node --test tests/pi-native-writer.test.mjs
+          rustc --edition 2024 --test crates/server/src/project_path.rs -o "$RUNNER_TEMP/tiller-project-path-test"
+          "$RUNNER_TEMP/tiller-project-path-test"
   windows-writer-addon-proof:
     if: "contains(github.event.head_commit.message, '[windows-writer-addon-proof]')"
     runs-on: windows-latest
