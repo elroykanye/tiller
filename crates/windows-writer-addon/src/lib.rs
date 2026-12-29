@@ -61,11 +61,16 @@ unsafe extern "C" fn recover_history(env: Env, info: Info) -> Value {
     unsafe { write_session(env, info, WriteKind::Recover) }
 }
 
+unsafe extern "C" fn read_session(env: Env, info: Info) -> Value {
+    unsafe { write_session(env, info, WriteKind::Read) }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WriteKind {
     Append,
     Save,
     Recover,
+    Read,
 }
 
 unsafe fn write_session(env: Env, info: Info, kind: WriteKind) -> Value {
@@ -83,8 +88,9 @@ unsafe fn write_session(env: Env, info: Info, kind: WriteKind) -> Value {
     type IsBuffer = unsafe extern "C" fn(Env, Value, *mut bool) -> i32;
     type GetBuffer = unsafe extern "C" fn(Env, Value, *mut *mut c_void, *mut usize) -> i32;
     type GetUndefined = unsafe extern "C" fn(Env, *mut Value) -> i32;
+    type CreateString = unsafe extern "C" fn(Env, *const c_char, usize, *mut Value) -> i32;
     type Throw = unsafe extern "C" fn(Env, *const c_char, *const c_char) -> i32;
-    let (args, string, external, boolean, is_buffer, get_buffer, undefined, throw) = unsafe {
+    let (args, string, external, boolean, is_buffer, get_buffer, undefined, create_string, throw) = unsafe {
         (
             symbol(b"napi_get_cb_info\0"),
             symbol(b"napi_get_value_string_utf8\0"),
@@ -93,11 +99,20 @@ unsafe fn write_session(env: Env, info: Info, kind: WriteKind) -> Value {
             symbol(b"napi_is_buffer\0"),
             symbol(b"napi_get_buffer_info\0"),
             symbol(b"napi_get_undefined\0"),
+            symbol(b"napi_create_string_utf8\0"),
             symbol(b"napi_throw_error\0"),
         )
     };
     if [
-        args, string, external, boolean, is_buffer, get_buffer, undefined, throw,
+        args,
+        string,
+        external,
+        boolean,
+        is_buffer,
+        get_buffer,
+        undefined,
+        create_string,
+        throw,
     ]
     .iter()
     .any(|p| p.is_null())
@@ -111,12 +126,13 @@ unsafe fn write_session(env: Env, info: Info, kind: WriteKind) -> Value {
     let is_buffer: IsBuffer = unsafe { mem::transmute(is_buffer) };
     let get_buffer: GetBuffer = unsafe { mem::transmute(get_buffer) };
     let undefined: GetUndefined = unsafe { mem::transmute(undefined) };
+    let create_string: CreateString = unsafe { mem::transmute(create_string) };
     let throw: Throw = unsafe { mem::transmute(throw) };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, ()> {
         let expected = match kind {
             WriteKind::Append => 3,
             WriteKind::Save => 4,
-            WriteKind::Recover => 2,
+            WriteKind::Recover | WriteKind::Read => 2,
         };
         let mut count = expected;
         let mut values = [ptr::null_mut(); 4];
@@ -164,10 +180,12 @@ unsafe fn write_session(env: Env, info: Info, kind: WriteKind) -> Value {
         let name = read_string(values[1])?;
         let name = std::str::from_utf8(&name).map_err(|_| ())?;
         let mut is_buf = false;
-        if kind != WriteKind::Recover && unsafe { is_buffer(env, values[2], &mut is_buf) } != 0 {
+        if !matches!(kind, WriteKind::Recover | WriteKind::Read)
+            && unsafe { is_buffer(env, values[2], &mut is_buf) } != 0
+        {
             return Err(());
         }
-        let record = if kind == WriteKind::Recover {
+        let record = if matches!(kind, WriteKind::Recover | WriteKind::Read) {
             Vec::new()
         } else if is_buf {
             let mut data = ptr::null_mut();
@@ -205,8 +223,16 @@ unsafe fn write_session(env: Env, info: Info, kind: WriteKind) -> Value {
                 ._writer
                 .append_history_entry(name, &record)
                 .map_err(|_| ())?;
-        } else {
+        } else if kind == WriteKind::Recover {
             lease._writer.recover_history_tail(name).map_err(|_| ())?;
+        } else {
+            let bytes = lease._writer.read_session_file(name).map_err(|_| ())?;
+            std::str::from_utf8(&bytes).map_err(|_| ())?;
+            let mut output = ptr::null_mut();
+            if unsafe { create_string(env, bytes.as_ptr().cast(), bytes.len(), &mut output) } != 0 {
+                return Err(());
+            }
+            return Ok(output);
         }
         let mut output = ptr::null_mut();
         if unsafe { undefined(env, &mut output) } != 0 {
@@ -491,6 +517,21 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
         return ptr::null_mut();
     }
     let mut sync = ptr::null_mut();
+    let mut read = ptr::null_mut();
+    if unsafe {
+        create(
+            env,
+            c"readSession".as_ptr(),
+            11,
+            Some(read_session),
+            ptr::null_mut(),
+            &mut read,
+        )
+    } != 0
+        || unsafe { set(env, exports, c"readSession".as_ptr(), read) } != 0
+    {
+        return ptr::null_mut();
+    }
     let mut recover = ptr::null_mut();
     if unsafe {
         create(
