@@ -9,6 +9,31 @@ permissions:
   contents: read
 
 jobs:
+  windows-owner-proof:
+    if: "contains(github.event.head_commit.message, '[windows-owner-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check inherited ACLs from PowerShell
+        id: powershell
+        continue-on-error: true
+        shell: pwsh
+        run: cargo test --locked -p tiller-native-sessions windows_private_dir::tests::protects_inherited_files_and_refuses_existing_unsafe_directories -- --exact --nocapture
+      - name: Check inherited ACLs from Bash
+        id: bash
+        continue-on-error: true
+        shell: bash
+        run: cargo test --locked -p tiller-native-sessions windows_private_dir::tests::protects_inherited_files_and_refuses_existing_unsafe_directories -- --exact --nocapture
+      - name: Report both results
+        if: always()
+        shell: bash
+        run: |
+          test '${{ steps.powershell.outcome }}' = success
+          test '${{ steps.bash.outcome }}' = success
   private-dir-linux-integration:
     if: "contains(github.event.head_commit.message, '[private-dir-proof]')"
     runs-on: ubuntu-24.04

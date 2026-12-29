@@ -448,6 +448,22 @@ mod tests {
             };
             let _security = LocalMemory(security);
             if status == 0 && !owner.is_null() && !acl.is_null() {
+                use windows_sys::Win32::Security::{
+                    CreateWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+                };
+                let is_owner = |kind| {
+                    let mut buffer = [0u32; 17];
+                    let mut length = std::mem::size_of_val(&buffer) as u32;
+                    unsafe {
+                        CreateWellKnownSid(
+                            kind,
+                            ptr::null_mut(),
+                            buffer.as_mut_ptr().cast(),
+                            &mut length,
+                        ) != 0
+                            && EqualSid(owner, buffer.as_mut_ptr().cast()) != 0
+                    }
+                };
                 let mut control = 0;
                 let mut revision = 0;
                 unsafe {
@@ -456,8 +472,10 @@ mod tests {
                 let mut raw = ptr::null_mut();
                 let got_ace = unsafe { GetAce(acl, 0, &mut raw) } != 0 && !raw.is_null();
                 eprintln!(
-                    "ACL diagnostics: owner_matches={}, control={control:#x}, ace_count={}, first_ace_flags={:?}",
+                    "ACL diagnostics: owner_matches={}, owner_is_admin={}, owner_is_system={}, control={control:#x}, ace_count={}, first_ace_flags={:?}",
                     unsafe { EqualSid(owner, token_sid(user)) != 0 },
+                    is_owner(WinBuiltinAdministratorsSid),
+                    is_owner(WinLocalSystemSid),
                     unsafe { (*acl).AceCount },
                     if got_ace {
                         Some(unsafe { (*raw.cast::<ACE_HEADER>()).AceFlags })
