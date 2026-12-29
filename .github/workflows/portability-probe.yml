@@ -252,7 +252,8 @@ jobs:
           $workspace = Join-Path $root 'workspace'
           New-Item -ItemType Directory -Force (Join-Path $context 'src'), (Join-Path $workspace 'src') | Out-Null
           Copy-Item crates/server/src/guarded_file.rs (Join-Path $context 'src/storage.rs')
-          'mod storage;' | Set-Content -Encoding utf8 (Join-Path $context 'src/lib.rs')
+          Copy-Item crates/server/src/guarded_dir.rs (Join-Path $context 'src/guarded_dir.rs')
+          'mod guarded_dir; mod storage;' | Set-Content -Encoding utf8 (Join-Path $context 'src/lib.rs')
           $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
           @"
           [package]
@@ -315,7 +316,8 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'tiller-windows-context'
           New-Item -ItemType Directory -Force (Join-Path $root 'src') | Out-Null
           Copy-Item crates/server/src/guarded_file.rs (Join-Path $root 'src/storage.rs')
-          'mod storage;' | Set-Content -Encoding utf8 (Join-Path $root 'src/lib.rs')
+          Copy-Item crates/server/src/guarded_dir.rs (Join-Path $root 'src/guarded_dir.rs')
+          'mod guarded_dir; mod storage;' | Set-Content -Encoding utf8 (Join-Path $root 'src/lib.rs')
           $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
           @"
           [package]

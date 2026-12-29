@@ -62,34 +62,20 @@ fn open_impl(path: &Path, require_single_link: bool) -> io::Result<File> {
 
 #[cfg(windows)]
 fn open_impl(path: &Path, require_single_link: bool) -> io::Result<File> {
-    use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-    use std::path::{Component, PathBuf};
-    let mut parts = path.components().peekable();
-    let Some(Component::Prefix(prefix)) = parts.next() else {
-        return Err(io::Error::other("Capture path is not absolute"));
-    };
-    if !matches!(parts.next(), Some(Component::RootDir)) {
-        return Err(io::Error::other("Capture path is not absolute"));
-    }
-    let mut anchor = prefix.as_os_str().to_os_string();
-    anchor.push("\\");
-    let mut dir =
-        cap_std::fs::Dir::open_ambient_dir(PathBuf::from(anchor), cap_std::ambient_authority())?;
-    while let Some(part) = parts.next() {
-        let Component::Normal(name) = part else {
-            return Err(io::Error::other("Invalid capture path"));
-        };
-        if parts.peek().is_none() {
-            let mut options = cap_std::fs::OpenOptions::new();
-            options.read(true).follow(FollowSymlinks::No);
-            return check(
-                dir.open_with(name, &options)?.into_std(),
-                require_single_link,
-            );
-        }
-        dir = dir.open_dir_nofollow(name)?;
-    }
-    Err(io::Error::other("Missing capture file"))
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("Missing capture file"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing capture directory"))?;
+    let dir = super::guarded_dir::open_absolute(parent)?;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    check(
+        dir.open_with(name, &options)?.into_std(),
+        require_single_link,
+    )
 }
 
 fn check(file: File, require_single_link: bool) -> io::Result<File> {

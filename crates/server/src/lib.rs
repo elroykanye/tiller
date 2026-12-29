@@ -4,6 +4,8 @@ mod atomic_publish;
 mod background;
 mod guarded_file;
 #[cfg(windows)]
+mod guarded_dir;
+#[cfg(windows)]
 mod gate_process_windows;
 mod native_peer;
 mod chat_context;
