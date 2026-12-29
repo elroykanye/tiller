@@ -4,6 +4,13 @@ name: Desktop portability probe
 on:
   push:
     branches: [fix/solo-recovery-status]
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: Hosted diagnostic to run
+        required: true
+        type: choice
+        options: [windows-desktop]
 
 permissions:
   contents: read
@@ -761,7 +768,7 @@ jobs:
           cargo test --locked -p tiller-server held_message_expires_once_and_the_sender_gets_its_receipt
           cargo test --locked -p tiller-server recovery_status_reports_unknown_and_observed_without_message_contents
   windows-desktop-check:
-    if: "contains(github.event.head_commit.message, '[windows-desktop-probe]')"
+    if: "contains(github.event.head_commit.message, '[windows-desktop-probe]') || (github.event_name == 'workflow_dispatch' && inputs.probe == 'windows-desktop')"
     runs-on: windows-latest
     timeout-minutes: 25
     env:
