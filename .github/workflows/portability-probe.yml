@@ -9,6 +9,29 @@ permissions:
   contents: read
 
 jobs:
+  windows-private-fs-proof:
+    if: "contains(github.event.head_commit.message, '[private-fs-proof]')"
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify private storage and durability on Windows
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/tiller-private-fs-proof"
+          mkdir -p "$root/src"
+          cp tests/windows-private-fs-proof.rs "$root/src/main.rs"
+          printf '[package]\nname = "tiller-private-fs-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nprivate-fs = "=0.2.2"\ntempfile = "3"\n' > "$root/Cargo.toml"
+          cargo run --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-private-fs-lock-${{ github.sha }}
+          path: ${{ runner.temp }}/tiller-private-fs-proof/Cargo.lock
+          retention-days: 7
   macos-peer-lock:
     if: "contains(github.event.head_commit.message, '[mac-peer-proof]')"
     runs-on: ubuntu-24.04
