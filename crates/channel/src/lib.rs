@@ -828,7 +828,7 @@ mod human_recipient {
         assert!(Channel::project(&junction, true).is_err());
         assert!(!outside.join("channel").exists());
         std::fs::remove_dir(&junction).unwrap();
-        let legacy_parent = raw.join("tasks/active");
+        let legacy_parent = raw.join("tasks").join("active");
         std::fs::create_dir_all(&legacy_parent).unwrap();
         let legacy = legacy_parent.join("_SPRINT48-COMMS");
         let status = std::process::Command::new("cmd.exe")
