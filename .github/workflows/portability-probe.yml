@@ -18,8 +18,8 @@ jobs:
       CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@v4
-      - name: Test Windows channel and resolve its pinned dependencies
-        run: cargo test -p tiller-channel
+      - name: Test Windows channel and its pinned dependencies
+        run: cargo test --locked -p tiller-channel
       - uses: actions/upload-artifact@v4
         if: always()
         with:

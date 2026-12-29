@@ -528,7 +528,7 @@ impl Channel {
                 options.read(true);
             }
             FileMode::Append => {
-                options.append(true).create(true);
+                options.write(true).append(true).create(true);
             }
             FileMode::ReadWriteCreate => {
                 options.read(true).write(true).create(true);
@@ -830,6 +830,7 @@ mod human_recipient {
         std::fs::hard_link(&secret, raw.join(".tiller/channel/.chat.lock")).unwrap();
         assert!(channel.send(&letter("HUMAN")).is_err());
         assert_eq!(std::fs::read(&secret).unwrap(), b"unchanged");
+        drop(channel);
         std::fs::remove_dir_all(&raw).unwrap();
     }
 
