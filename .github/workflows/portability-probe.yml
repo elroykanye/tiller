@@ -237,6 +237,10 @@ jobs:
         run: cargo test --locked -p tiller-integrations github::tests::connection_choice_survives_replacement -- --exact
       - name: Check provider compilation
         run: cargo check --locked -p tiller-providers
+      - name: Verify provider keys reach catalog and RPC
+        run: |
+          $env:NODE_EXE = (Get-Command node).Source
+          cargo test --locked -p tiller-providers --test windows_provider_keys
       - name: Check desktop compilation
         run: cargo check --locked -p tiller-desktop
   windows-channel-proof:

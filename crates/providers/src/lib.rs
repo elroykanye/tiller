@@ -1524,7 +1524,16 @@ impl Engine {
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
     ) -> Result<Command, String> {
-        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, None, None)
+        self.terminal_session_with_model(
+            cwd,
+            id,
+            provider,
+            allow_edits,
+            connectors,
+            None,
+            None,
+            None,
+        )
     }
 
     pub async fn terminal_session_resolved(
@@ -1534,6 +1543,43 @@ impl Engine {
         provider: &str,
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
+    ) -> Result<Command, String> {
+        self.terminal_session_resolved_inner(cwd, id, provider, allow_edits, connectors, None)
+            .await
+    }
+
+    /// Prepare a managed Windows process together with the frame its caller must write first.
+    #[cfg(windows)]
+    pub async fn terminal_session_resolved_framed(
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+    ) -> Result<(Command, Option<Vec<u8>>), String> {
+        let frame = self.provider_key_frame()?;
+        let command = self
+            .terminal_session_resolved_inner(
+                cwd,
+                id,
+                provider,
+                allow_edits,
+                connectors,
+                frame.as_deref(),
+            )
+            .await?;
+        Ok((command, frame))
+    }
+
+    async fn terminal_session_resolved_inner(
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+        key_frame: Option<&[u8]>,
     ) -> Result<Command, String> {
         let directory = self
             .managed_directory(id, cwd)?
@@ -1568,6 +1614,7 @@ impl Engine {
             connectors,
             Some(&model),
             None,
+            key_frame,
         )
     }
 
@@ -1614,6 +1661,7 @@ impl Engine {
             connectors,
             Some(&model),
             Some(attempt),
+            None,
         )?;
         let receipt = attempt_supervisor::attach_receipt(&mut command, attempt)
             .map_err(|_| "Could not prepare the claim supervisor channel.")?;
@@ -1629,14 +1677,16 @@ impl Engine {
         connectors: Option<McpSession<'_>>,
         resolved: Option<&str>,
         attempt: Option<&str>,
+        key_frame: Option<&[u8]>,
     ) -> Result<Command, String> {
         let directory = self
             .managed_directory(id, cwd)?
             .ok_or("Unknown managed session")?;
-        let mut command = self.prepare_runtime_for_attempt(
+        let mut command = self.prepare_runtime_for_attempt_framed(
             false,
             &self.runtime_options(),
             attempt.map(|attempt| (attempt, directory.as_path())),
+            key_frame,
         )?;
         self.bind_managed(&mut command, &directory, "terminal");
         let settings = self.settings();

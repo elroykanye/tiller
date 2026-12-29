@@ -1,6 +1,8 @@
 use super::*;
 use std::ffi::OsString;
 use tiller_native_sessions::Registry;
+#[cfg(windows)]
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 pub(super) async fn list(State(app): State<Arc<App>>, Path(pid): Path<String>) -> ResultJson {
@@ -1356,7 +1358,7 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
         let mut reservation = reservation;
         let mut next = Some(prepared);
         let mut drained = false;
-        while let Some((mut command, addressed, mail, _connectors, supervisor)) = next {
+        while let Some((mut command, addressed, mail, _connectors, supervisor, key_frame)) = next {
             app.native_wake_processes.lock().await.insert(id.clone());
             let spawned = command.spawn();
             // Release the parent's duplicate after the helper has inherited
@@ -1366,6 +1368,26 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 reservation.child_may_live = true;
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
+                #[cfg(windows)]
+                let mut _keep_rpc_open = _keep_rpc_open;
+                #[cfg(windows)]
+                if let Some(mut frame) = key_frame {
+                    let sent = match _keep_rpc_open.as_mut() {
+                        Some(input) => matches!(
+                            tokio::time::timeout(Duration::from_secs(10), input.write_all(&frame))
+                                .await,
+                            Ok(Ok(()))
+                        ),
+                        None => false,
+                    };
+                    frame.fill(0);
+                    if !sent {
+                        let _ = child.start_kill();
+                        return;
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = key_frame;
                 let pid = child.id();
                 let status = child.wait().await;
                 if status.is_err() {
@@ -1613,6 +1635,7 @@ async fn addressed_command(
     PathBuf,
     Option<super::connectors::McpOperation>,
     Option<ClaimSupervisor>,
+    Option<Vec<u8>>,
 )> {
     if operations::held(app).is_some() {
         return None;
@@ -1783,7 +1806,7 @@ async fn addressed_command(
             None,
         )
     };
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(not(target_os = "linux"), not(windows)))]
     let (mut command, supervisor) = (
         app.engine
             .terminal_session_resolved(
@@ -1797,6 +1820,22 @@ async fn addressed_command(
             .ok()?,
         None,
     );
+    #[cfg(windows)]
+    let (mut command, key_frame) = app
+        .engine
+        .terminal_session_resolved_framed(
+            &session.cwd,
+            id,
+            &provider,
+            allow_edits,
+            super::connectors::session(app, connectors.as_ref()),
+        )
+        .await
+        .ok()?;
+    #[cfg(windows)]
+    let supervisor: Option<ClaimSupervisor> = None;
+    #[cfg(not(windows))]
+    let key_frame: Option<Vec<u8>> = None;
     command
         .args(["--mode", "rpc"])
         .env("TILLER_NATIVE_SURFACE", "headless")
@@ -1815,7 +1854,7 @@ async fn addressed_command(
     if let Some(key) = recovery_claim {
         command.env("TILLER_NATIVE_RECOVERY_ONLY", key);
     }
-    Some((command, addressed, mail, connectors, supervisor))
+    Some((command, addressed, mail, connectors, supervisor, key_frame))
 }
 
 pub(super) fn held_messages(registry: &Registry, id: &str) -> io::Result<Vec<Value>> {

@@ -707,6 +707,16 @@ impl Engine {
         }
         self.discard_parked_pi(session).await;
         let settings = self.settings();
+        #[cfg(windows)]
+        let key_frame = self.provider_key_frame()?;
+        #[cfg(windows)]
+        let mut command = self.prepare_runtime_for_attempt_framed(
+            false,
+            &self.runtime_options(),
+            None,
+            key_frame.as_deref(),
+        )?;
+        #[cfg(unix)]
         let mut command = self.prepare_runtime(false, &self.runtime_options())?;
         let managed = self.managed_directory(session, &directory)?;
         if let Some(dir) = managed.as_ref() {
@@ -759,7 +769,10 @@ impl Engine {
                 .arg("--extension")
                 .arg(self.assets.join("native-owner.mjs"));
         }
+        #[cfg(unix)]
         let mut rpc = PiRpc::spawn(command)?;
+        #[cfg(windows)]
+        let mut rpc = PiRpc::spawn_with_frame(command, key_frame)?;
         let state = rpc
             .request("get_state", json!({}), Duration::from_secs(15))
             .await?;
