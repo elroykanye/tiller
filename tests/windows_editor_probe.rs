@@ -1,6 +1,8 @@
 mod guarded_dir;
 mod project_path;
+mod windows_project_roots;
 mod windows_rename;
+use std::path::PathBuf;
 mod project {
     pub(super) use crate::project_path::safe_name;
     use std::path::Path;
@@ -48,6 +50,84 @@ mod project {
     pub(super) fn root(path: &Path) -> &Path {
         path
     }
+}
+
+#[test]
+fn windows_folder_grants_reject_private_paths_and_links() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let project = base.join("Project");
+    let runtime = base.join("Runtime");
+    let private = base.join("Private");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(project.join("src/file.txt"), b"ok").unwrap();
+    let restricted = vec![private.clone()];
+    assert!(windows_project_roots::allowed(
+        &project,
+        &runtime,
+        Some(&base),
+        &restricted
+    ));
+    assert!(!windows_project_roots::allowed(
+        &base,
+        &runtime,
+        Some(&base),
+        &restricted
+    ));
+    assert!(!windows_project_roots::allowed(
+        &private,
+        &runtime,
+        Some(&base),
+        &restricted
+    ));
+    assert!(!windows_project_roots::allowed(
+        &base.join(".ssh"),
+        &runtime,
+        Some(&base),
+        &restricted
+    ));
+    let upper = PathBuf::from(project.to_string_lossy().to_uppercase());
+    assert_eq!(
+        windows_project_roots::relative(&project, &upper),
+        Some(PathBuf::new())
+    );
+    assert!(!windows_project_roots::disjoint(&project, &upper));
+    let dir = windows_project_roots::open_folder(&project).unwrap();
+    let id = windows_project_roots::identity(&dir).unwrap();
+    assert!(!id.0.is_empty() && !id.1.is_empty());
+    assert!(windows_project_roots::beneath(
+        &dir,
+        std::path::Path::new("src/file.txt")
+    ));
+    assert!(windows_project_roots::beneath(
+        &dir,
+        std::path::Path::new("src/new.txt")
+    ));
+    assert!(!windows_project_roots::beneath(
+        &dir,
+        std::path::Path::new("../Private")
+    ));
+    let junction = project.join("outside");
+    assert!(
+        std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&private)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!windows_project_roots::beneath(
+        &dir,
+        std::path::Path::new("outside/secret")
+    ));
+    drop(dir);
+    std::fs::rename(&project, base.join("OldProject")).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let replacement = windows_project_roots::open_folder(&project).unwrap();
+    assert_ne!(id, windows_project_roots::identity(&replacement).unwrap());
 }
 
 #[test]

@@ -98,6 +98,22 @@ fn component(name: &OsStr) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
+pub(crate) fn directory_identity(dir: &cap_std::fs::Dir) -> io::Result<(u32, u64)> {
+    let mut info = MaybeUninit::<FileInformation>::uninit();
+    // SAFETY: dir holds a live handle and info points to writable storage.
+    if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    if info.attributes & 0x410 != 0x10 {
+        return Err(io::Error::other("Expected an ordinary directory"));
+    }
+    Ok((
+        info.volume,
+        (u64::from(info.index_high) << 32) | u64::from(info.index_low),
+    ))
+}
+
 /// Remove a held child without following reparse points. A failure can leave a
 /// partially removed tree; the caller must report that to the user.
 pub(crate) fn remove_tree(parent: &cap_std::fs::Dir, name: &OsStr) -> io::Result<()> {

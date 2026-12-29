@@ -2,12 +2,6 @@ mod agent_profiles;
 mod artifacts;
 mod atomic_publish;
 mod background;
-mod guarded_file;
-#[cfg(windows)]
-mod guarded_dir;
-#[cfg(windows)]
-mod gate_process_windows;
-mod native_peer;
 mod chat_context;
 mod chat_titles;
 mod chat_transport;
@@ -20,12 +14,18 @@ mod continuity;
 mod decisions;
 mod external_mail;
 mod fixture;
+#[cfg(windows)]
+mod gate_process_windows;
+#[cfg(windows)]
+mod guarded_dir;
+mod guarded_file;
 mod hooks;
 mod image_reference;
 mod integration_reference;
 mod key_broker;
 mod ledger;
 mod native_live;
+mod native_peer;
 mod native_protocol;
 mod native_sessions;
 mod notebook;
@@ -39,12 +39,12 @@ mod phone;
 mod pi_context;
 mod pi_project_options;
 mod pi_runtime;
+mod process_check;
 mod project;
-mod project_path;
 mod project_gate;
 mod project_inspector;
+mod project_path;
 mod project_roots;
-mod process_check;
 mod provider_keys;
 mod record_paths;
 mod records_sync;
@@ -63,11 +63,13 @@ mod team_visual;
 mod teams;
 mod verification;
 mod watchers;
+#[cfg(windows)]
+mod windows_project_roots;
+#[cfg(windows)]
+mod windows_rename;
 mod workspace_backup;
 mod workspace_change;
 mod workspace_sync;
-#[cfg(windows)]
-mod windows_rename;
 
 use axum::{
     Json, Router,
