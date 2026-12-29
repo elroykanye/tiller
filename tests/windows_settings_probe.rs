@@ -66,7 +66,22 @@ fn settings_directory_does_not_follow_a_link() {
             assert!(platform::open_folder(&project, true).is_err());
             assert!(!outside.path().join("settings.json").exists());
         }
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => (),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let shell = std::env::var_os("COMSPEC").expect("Windows command interpreter");
+            let output = std::process::Command::new(shell)
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(project.join(".pi"))
+                .arg(outside.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "Could not create junction fixture: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(platform::open_folder(&project, true).is_err());
+            assert!(!outside.path().join("settings.json").exists());
+        }
         Err(error) => panic!("Could not create link fixture: {error}"),
     }
 }
