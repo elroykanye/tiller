@@ -42,6 +42,8 @@ jobs:
         run: |
           cargo fmt --all --check
           npm run check --prefix web
+      - name: Verify draft send and recovery
+        run: npm test --prefix web -- app/ui/chat-drafts-hydration.test.tsx app/ui/chat-pending-draft.test.tsx app/ui/chat.test.tsx app/ui/chat-working.test.tsx app/ui/frame-chat.test.tsx app/ui/frame-sessions.test.tsx app/ui/home.test.tsx
       # Pi's tool sandbox gives each command its own network namespace. Ubuntu 24.04 runners refuse that to
       # unprivileged users, so every shell call in the team tests failed with "Failed RTM_NEWADDR".
       - name: Let the tool sandbox create namespaces
