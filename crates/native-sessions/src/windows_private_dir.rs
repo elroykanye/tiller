@@ -11,30 +11,43 @@ use std::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::Path,
+    path::{Component, Path, PathBuf},
     ptr,
 };
-use windows_sys::Win32::{
-    Foundation::{INVALID_HANDLE_VALUE, LocalFree},
-    Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-        Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            GetSecurityInfo, SE_FILE_OBJECT,
+use windows_sys::{
+    Wdk::{
+        Foundation::OBJECT_ATTRIBUTES,
+        Storage::FileSystem::{
+            FILE_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
+            FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
         },
-        CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-        GetSecurityDescriptorControl, GetSidLengthRequired, GetTokenInformation, INHERITED_ACE,
-        IsValidAcl, IsValidSid, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SID,
-        TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
-    Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ADD_FILE, FILE_ALL_ACCESS,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_TRAVERSE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL,
+    Win32::{
+        Foundation::{
+            LocalFree, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
+            UNICODE_STRING,
+        },
+        Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                GetSecurityInfo, SE_FILE_OBJECT,
+            },
+            CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+            GetSecurityDescriptorControl, GetSidLengthRequired, GetTokenInformation, INHERITED_ACE,
+            IsValidAcl, IsValidSid, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SID, TOKEN_QUERY,
+            TOKEN_USER, TokenUser,
+        },
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            GetFileInformationByHandle, READ_CONTROL, SYNCHRONIZE,
+        },
+        System::IO::IO_STATUS_BLOCK,
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
 struct LocalMemory(*mut c_void);
@@ -133,8 +146,13 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
             "Expected an absolute private directory",
         ));
     }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    if wide[..wide.len() - 1].contains(&0) {
+    let name = path.file_name().unwrap();
+    let mut wide: Vec<u16> = name.encode_wide().collect();
+    if wide.is_empty()
+        || wide.contains(&0)
+        || wide.contains(&(b':' as u16))
+        || wide.len() > u16::MAX as usize / 2
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid private directory",
@@ -143,39 +161,68 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
     let user = token_user()?;
     let sid = token_sid(&user);
     let security = descriptor(sid)?;
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: security.0,
-        bInheritHandle: 0,
+    let parent = open_parent(path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Missing private directory parent",
+        )
+    })?)?;
+    let length = (wide.len() * 2) as u16;
+    let name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: wide.as_mut_ptr(),
     };
-    // SAFETY: path and descriptor remain valid through CreateDirectoryW.
-    if unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) } == 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            return Err(error);
-        }
-    }
-    // Do not share deletion. This retains the object, but does not prevent
-    // every supported Windows rename operation from changing its pathname.
-    let raw = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        SecurityDescriptor: security.0.cast(),
+        SecurityQualityOfService: ptr::null(),
+    };
+    let mut raw = ptr::null_mut();
+    let mut status_block = IO_STATUS_BLOCK::default();
+    // SAFETY: the retained parent handle and every pointed-to buffer remain live
+    // through this synchronous call. The final component is opened without
+    // following reparse points and creation returns the very same handle.
+    let status = unsafe {
+        NtCreateFile(
+            &mut raw,
             READ_CONTROL
                 | FILE_READ_ATTRIBUTES
                 | FILE_LIST_DIRECTORY
                 | FILE_ADD_FILE
-                | FILE_TRAVERSE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+                | FILE_ADD_SUBDIRECTORY
+                | FILE_TRAVERSE
+                | SYNCHRONIZE,
+            &attributes,
+            &mut status_block,
             ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            ptr::null_mut(),
+            FILE_ATTRIBUTE_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN_IF,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            ptr::null(),
+            0,
         )
     };
-    if raw == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
+    }
+    if raw.is_null() {
+        return Err(io::Error::other(
+            "Private directory did not return a handle",
+        ));
     }
     let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if status == 0x103 {
+        return Err(io::Error::other(
+            "Private directory creation did not complete",
+        ));
+    }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
@@ -190,6 +237,40 @@ pub(crate) fn ensure(path: &Path) -> io::Result<OwnedHandle> {
     }
     verify_acl(&handle, sid, false)?;
     Ok(handle)
+}
+
+fn open_parent(path: &Path) -> io::Result<cap_std::fs::Dir> {
+    use cap_fs_ext::DirExt;
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected an absolute directory",
+        ));
+    };
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected an absolute directory",
+        ));
+    }
+    let mut anchor = prefix.as_os_str().to_os_string();
+    anchor.push("\\");
+    let mut dir =
+        cap_std::fs::Dir::open_ambient_dir(PathBuf::from(anchor), cap_std::ambient_authority())?;
+    for component in components {
+        match component {
+            Component::Normal(name) => dir = dir.open_dir_nofollow(name)?,
+            Component::CurDir => (),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Invalid directory component",
+                ));
+            }
+        }
+    }
+    Ok(dir)
 }
 
 fn verify_acl(handle: &OwnedHandle, sid: PSID, child_file: bool) -> io::Result<()> {
@@ -316,6 +397,8 @@ mod tests {
             .unwrap();
         assert!(created.success());
         assert!(ensure(&junction).is_err());
+        assert!(ensure(&junction.join("child")).is_err());
+        assert!(!public.join("child").exists());
         std::fs::remove_dir(&junction).unwrap();
         drop(guard);
     }
