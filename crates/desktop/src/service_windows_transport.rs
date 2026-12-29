@@ -44,7 +44,7 @@ fn new_pipe(address: &Path, first: bool) -> io::Result<NamedPipeServer> {
         unsafe {
             options.create_with_security_attributes_raw(
                 address,
-                (attributes as *const _ as *mut std::ffi::c_void),
+                attributes as *const _ as *mut std::ffi::c_void,
             )
         }
     })
