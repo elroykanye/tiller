@@ -44,6 +44,18 @@ fn process_is_live(pid: i32) -> bool {
         // SAFETY: a full-sized successful result initializes the structure.
         return unsafe { info.assume_init() }.pbi_status != libc::SZOMB;
     }
+    // proc_pidinfo can stop reporting an exited child before its zombie PID is
+    // reaped. Ask the system process viewer for the kernel status in that case.
+    let status = std::process::Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("could not query process status");
+    if status.status.success() {
+        let text = std::str::from_utf8(&status.stdout).expect("invalid process status");
+        if let Some(state) = text.trim().chars().next() {
+            return state != 'Z';
+        }
+    }
     // A failed inspection is not proof of exit unless the kernel says the PID
     // no longer exists. Permission or other errors must fail the fixture.
     if unsafe { libc::kill(pid, 0) } == -1 {
