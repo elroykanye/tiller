@@ -105,7 +105,14 @@ pub(super) async fn disk_bytes(path: &Path) -> Option<u64> {
                     }
                     stack.push(child);
                 } else if kind.is_file() {
-                    bytes = bytes.checked_add(entry.metadata().ok()?.len())?;
+                    let file = crate::guarded_dir::open_regular(
+                        &dir,
+                        Path::new(&entry.file_name()),
+                        u64::MAX,
+                        false,
+                    )
+                    .ok()?;
+                    bytes = bytes.checked_add(file.metadata().ok()?.len())?;
                 }
             }
         }
