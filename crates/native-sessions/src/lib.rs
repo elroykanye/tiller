@@ -136,25 +136,56 @@ impl ManagedWriterGuard {
             || name
                 .split_once(".interrupted-")
                 .is_some_and(|(base, id)| base.ends_with(&suffix) && Uuid::parse_str(id).is_ok());
-        if !allowed || Path::new(name).components().count() != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid session file name",
-            ));
-        }
-        let dir = cap_std::fs::Dir::from_std_file(File::from(self._directory.try_clone()?));
+        let components: Vec<_> = Path::new(name).components().collect();
+        let (directory, leaf) = match components.as_slice() {
+            [std::path::Component::Normal(leaf)] if allowed => (
+                self._directory.try_clone()?,
+                leaf.to_str()
+                    .ok_or_else(|| io::Error::other("Invalid session file name"))?,
+            ),
+            [
+                std::path::Component::Normal(parent),
+                std::path::Component::Normal(leaf),
+            ] if *parent == std::ffi::OsStr::new("usage-pending")
+                && !replace
+                && bytes.is_empty() =>
+            {
+                let leaf = leaf
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("Invalid usage marker"))?;
+                let stem = leaf
+                    .strip_suffix(".pending")
+                    .ok_or_else(|| io::Error::other("Invalid usage marker"))?;
+                if stem.is_empty()
+                    || !stem
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(io::Error::other("Invalid usage marker"));
+                }
+                (
+                    windows_private_dir::open_session_child(&self._directory, parent)?,
+                    leaf,
+                )
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Invalid session file name",
+                ));
+            }
+        };
+        let dir = cap_std::fs::Dir::from_std_file(File::from(directory.try_clone()?));
         let stage = format!(".tiller-stage-{}", Uuid::new_v4());
         let result = (|| -> io::Result<()> {
-            let mut file = windows_private_dir::create_session_file(
-                &self._directory,
-                std::ffi::OsStr::new(&stage),
-            )?;
+            let mut file =
+                windows_private_dir::create_session_file(&directory, std::ffi::OsStr::new(&stage))?;
             file.write_all(bytes)?;
             file.sync_all()?;
             if replace {
                 let mut options = cap_std::fs::OpenOptions::new();
                 options.read(true).follow(FollowSymlinks::No);
-                match dir.open_with(name, &options) {
+                match dir.open_with(leaf, &options) {
                     Ok(original) => {
                         let original = original.into_std();
                         let metadata = original.metadata()?;
@@ -172,12 +203,12 @@ impl ManagedWriterGuard {
             }
             drop(file);
             if replace {
-                dir.rename(&stage, &dir, name)?;
+                dir.rename(&stage, &dir, leaf)?;
             } else {
-                dir.hard_link(&stage, &dir, name)?;
+                dir.hard_link(&stage, &dir, leaf)?;
                 dir.remove_file(&stage)?;
             }
-            windows_private_dir::sync_held_directory(&self._directory)
+            windows_private_dir::sync_held_directory(&directory)
         })();
         if result.is_err() {
             let _ = dir.remove_file(&stage);
@@ -313,6 +344,21 @@ mod claim_decision_tests {
         guard
             .save_session_file("owner.json", b"second", true)
             .unwrap();
+        fs::create_dir(dir.join("usage-pending")).unwrap();
+        guard
+            .save_session_file("usage-pending/abc_-123.pending", b"", false)
+            .unwrap();
+        assert!(dir.join("usage-pending/abc_-123.pending").is_file());
+        assert!(
+            guard
+                .save_session_file("usage-pending/abc.pending", b"data", false)
+                .is_err()
+        );
+        assert!(
+            guard
+                .save_session_file("usage-pending/../owner.json", b"bad", true)
+                .is_err()
+        );
         let alias = dir.join("alias");
         fs::hard_link(dir.join("owner.json"), &alias).unwrap();
         assert!(guard.save_session_file("owner.json", b"bad", true).is_err());

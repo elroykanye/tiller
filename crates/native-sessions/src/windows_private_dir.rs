@@ -273,6 +273,96 @@ pub fn open_session_directory(path: &Path) -> io::Result<OwnedHandle> {
     Ok(handle)
 }
 
+/// Open a private child directory through its retained parent without following links.
+pub(crate) fn open_session_child(
+    parent: &OwnedHandle,
+    child: &std::ffi::OsStr,
+) -> io::Result<OwnedHandle> {
+    let user = token_user()?;
+    let sid = token_sid(&user);
+    if verify_acl(parent, sid, AclKind::Root).is_err() {
+        verify_acl(parent, sid, AclKind::ChildDirectory)?;
+    }
+    let mut parts = Path::new(child).components();
+    if !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid session directory",
+        ));
+    }
+    let mut wide: Vec<u16> = child.encode_wide().collect();
+    if wide.is_empty()
+        || wide.contains(&0)
+        || wide.contains(&(b':' as u16))
+        || wide.len() > u16::MAX as usize / 2
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid session directory",
+        ));
+    }
+    let length = (wide.len() * 2) as u16;
+    let name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attrs = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        SecurityDescriptor: ptr::null(),
+        SecurityQualityOfService: ptr::null(),
+    };
+    let mut raw = ptr::null_mut();
+    let mut status_block = IO_STATUS_BLOCK::default();
+    let status = unsafe {
+        NtCreateFile(
+            &mut raw,
+            READ_CONTROL
+                | FILE_READ_ATTRIBUTES
+                | FILE_LIST_DIRECTORY
+                | FILE_ADD_FILE
+                | FILE_ADD_SUBDIRECTORY
+                | FILE_TRAVERSE
+                | SYNCHRONIZE,
+            &attrs,
+            &mut status_block,
+            ptr::null(),
+            FILE_ATTRIBUTE_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            ptr::null(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
+    }
+    if raw.is_null() {
+        return Err(io::Error::other("Session directory did not open"));
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if status == 0x103 {
+        return Err(io::Error::other("Session directory did not open"));
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(io::Error::other("Invalid session directory"));
+    }
+    verify_acl(&handle, sid, AclKind::ChildDirectory)?;
+    Ok(handle)
+}
+
 /// Create a new output file relative to a retained, verified private directory.
 pub fn create_new_file(
     directory: &OwnedHandle,
