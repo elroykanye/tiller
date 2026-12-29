@@ -50,3 +50,21 @@ fn settings_directory_cannot_redirect_outside_the_project() {
     assert!(platform::open_folder(&project, true).is_err());
     assert!(!outside.path().join("settings.json").exists());
 }
+
+#[test]
+fn read_only_settings_are_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap();
+    let dir = platform::open_folder(&project, true).unwrap().unwrap();
+    let path = project.join(".pi/settings.json");
+    fs::write(&path, b"{\"compaction\":{\"enabled\":true}}\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let (_, version, mode) = platform::read_file(Some(&dir)).unwrap();
+    assert!(platform::write_file(&dir, &json!({}), &version, mode).is_err());
+    assert!(fs::read_to_string(&path).unwrap().contains("compaction"));
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+}
