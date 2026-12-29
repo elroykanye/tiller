@@ -99,6 +99,30 @@ mod tests {
     use std::io::Read;
 
     #[test]
+    fn session_lock_excludes_other_openers_and_rejects_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("writer.lock");
+        let first = crate::open_session_lock(&path).unwrap();
+        first.try_lock().unwrap();
+        let second = crate::open_session_lock(&path).unwrap();
+        assert!(second.try_lock().is_err());
+        drop(first);
+        second.try_lock().unwrap();
+        drop(second);
+        let alias = dir.path().join("alias");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            assert!(crate::open_session_lock(&alias).is_err());
+        }
+        #[cfg(windows)]
+        {
+            std::fs::hard_link(&path, &alias).unwrap();
+            assert!(crate::open_session_lock(&alias).is_err());
+        }
+    }
+
+    #[test]
     fn private_append_creates_a_restricted_regular_file() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();

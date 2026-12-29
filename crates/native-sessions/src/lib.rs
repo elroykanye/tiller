@@ -27,6 +27,15 @@ pub fn open_evidence_no_follow(path: &Path) -> io::Result<File> {
     secure_file::open_no_follow(File::options().read(true), path)
 }
 
+/// Open a session lock without following a final link. The caller owns locking.
+pub fn open_session_lock(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(0o600);
+    secure_file::open_no_follow(&mut options, path)
+}
+
 /// Open a regular single-link file without following a final symlink.
 pub fn open_single_link_read(path: &Path) -> io::Result<File> {
     secure_file::open_single_link_read(path)

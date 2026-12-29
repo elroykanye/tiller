@@ -1196,14 +1196,7 @@ pub(super) async fn command(
                     .directory(session)
                     .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
                     .join("writer.lock");
-                use std::os::unix::fs::OpenOptionsExt;
-                let writer = fs::File::options()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(path)
+                let writer = tiller_native_sessions::open_session_lock(&path)
                     .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
                 if !writer
                     .metadata()
@@ -1976,7 +1969,6 @@ fn claim_recovery_guards<'a>(
     fs::File,
     fs::File,
 )> {
-    use std::os::unix::fs::OpenOptionsExt;
     let wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
     if wakes.contains_key(session) {
         return None;
@@ -1984,25 +1976,17 @@ fn claim_recovery_guards<'a>(
     // Recovery may inspect an unresolved marker, but must leave it in place.
     // Holding the raw lock only permits recording an unknown outcome; it is
     // never proof that a detached descendant has stopped.
-    let admission = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(registry.directory(session).ok()?.join("admission.lock"))
-        .ok()?;
+    let admission = tiller_native_sessions::open_session_lock(
+        &registry.directory(session).ok()?.join("admission.lock"),
+    )
+    .ok()?;
     if !admission.metadata().ok()?.is_file() || admission.try_lock().is_err() {
         return None;
     }
-    let writer = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(registry.directory(session).ok()?.join("writer.lock"))
-        .ok()?;
+    let writer = tiller_native_sessions::open_session_lock(
+        &registry.directory(session).ok()?.join("writer.lock"),
+    )
+    .ok()?;
     if !writer.metadata().ok()?.is_file() || writer.try_lock().is_err() {
         return None;
     }
@@ -2191,19 +2175,21 @@ fn has_pending_settlement(dir: &FsPath, key: &str) -> io::Result<bool> {
 }
 
 fn read_claim_evidence(path: &FsPath) -> Option<Vec<u8>> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= 1024 * 1024).then_some(bytes)
+    tiller_native_sessions::read_single_link_limited(path, 1024 * 1024).ok()
+}
+
+#[test]
+fn claim_evidence_rejects_a_hard_linked_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let evidence = dir.path().join("evidence.json");
+    let alias = dir.path().join("alias.json");
+    fs::write(&evidence, b"receipt").unwrap();
+    assert_eq!(
+        read_claim_evidence(&evidence).as_deref(),
+        Some(&b"receipt"[..])
+    );
+    fs::hard_link(&evidence, &alias).unwrap();
+    assert!(read_claim_evidence(&evidence).is_none());
 }
 
 fn verified_claim_cleanup(app: &App, session: &str, claim: &str) -> Option<String> {
@@ -2716,8 +2702,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
 /// Recover only a previously committed team event. Keep original evidence in
 /// place so an interrupted reconciliation can be repeated without replaying it.
 fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
-    use std::io::{Read, Write};
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write;
     let registry = app.engine.native_registry();
     let dir = registry.directory(session).map_err(|e| e.to_string())?;
     let _admission = match registry.lock_admission(session) {
@@ -2725,13 +2710,7 @@ fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
         Err(e) => return Err(e.to_string()),
     };
-    let writer = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join("writer.lock"))
+    let writer = tiller_native_sessions::open_session_lock(&dir.join("writer.lock"))
         .map_err(|e| e.to_string())?;
     if !writer.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Invalid session writer lock".into());
@@ -2746,21 +2725,8 @@ fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     };
     let read = |path: &FsPath| -> Result<Value, String> {
-        let file = fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
+        let bytes = tiller_native_sessions::read_single_link_limited(path, 1024 * 1024)
             .map_err(|e| e.to_string())?;
-        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-            return Err("Invalid saved mail evidence".into());
-        }
-        let mut bytes = Vec::new();
-        file.take(1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > 1024 * 1024 {
-            return Err("Saved mail evidence is too large".into());
-        }
         serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     };
     let history = registry.entries(session).map_err(|e| e.to_string())?;

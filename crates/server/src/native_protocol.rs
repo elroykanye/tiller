@@ -1442,7 +1442,6 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     let source = &call.session;
     if call.operation == "mail_settlement_receipt" {
         use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
         let request = call.args["settlementRequest"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 128)
@@ -1452,11 +1451,8 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             .map_err(|e| e.to_string())?
             .join("mail/recovery");
         let read_saved = |path: &FsPath| -> Result<Value, String> {
-            let file = fs::File::options()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(path)
-                .map_err(|e| e.to_string())?;
+            let file =
+                tiller_native_sessions::open_evidence_no_follow(path).map_err(|e| e.to_string())?;
             if !file.metadata().map_err(|e| e.to_string())?.is_file() {
                 return Err("Invalid saved mail evidence".into());
             }
