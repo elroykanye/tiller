@@ -17,6 +17,11 @@ jobs:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    # The repository's rustc wrapper controls disk use on the Linux workstation.
+    # These ephemeral hosted runners use their own bounded job instead.
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
