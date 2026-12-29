@@ -106,4 +106,56 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn connects_from_another_process() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let profile = root.path().join("profile");
+            let _guards = windows_private_dir::ensure_tree(&profile).unwrap();
+            let address = endpoint(&profile).unwrap();
+            let listener = bind(&address).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "transport::tests::pipe_client_fixture",
+                    "--nocapture",
+                ])
+                .env("TILLER_PIPE_FIXTURE_ADDRESS", &address)
+                .spawn()
+                .unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(15), async {
+                let mut server = accept(&listener).await?;
+                let mut message = [0; 5];
+                server.read_exact(&mut message).await?;
+                Ok::<_, io::Error>(message)
+            })
+            .await;
+            if result.is_err() {
+                let _ = child.kill();
+            }
+            let status = child.wait().unwrap();
+            assert_eq!(result.unwrap().unwrap(), *b"hello");
+            assert!(status.success());
+        });
+    }
+
+    #[test]
+    fn pipe_client_fixture() {
+        let Some(address) = std::env::var_os("TILLER_PIPE_FIXTURE_ADDRESS") else {
+            return;
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut client = connect(Path::new(&address)).await.unwrap();
+            client.write_all(b"hello").await.unwrap();
+        });
+    }
 }
