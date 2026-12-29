@@ -901,7 +901,7 @@ jobs:
           root="$RUNNER_TEMP/tiller-private-dir-proof"
           mkdir -p "$root/src"
           cp crates/native-sessions/src/windows_private_dir.rs "$root/src/lib.rs"
-          printf '[package]\nname = "tiller-private-dir-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nwindows-sys = { version = "=0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }\ncap-std = "=4.0.3"\ncap-fs-ext = "=4.0.3"\ntempfile = "3"\n' > "$root/Cargo.toml"
+          printf '[package]\nname = "tiller-private-dir-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nwindows-sys = { version = "=0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }\ncap-std = "=4.0.3"\ncap-fs-ext = "=4.0.3"\nsha2 = "=0.10.9"\ntempfile = "3"\n' > "$root/Cargo.toml"
           cargo test --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
           cargo test --locked -p tiller-native-sessions --target-dir "$root/target"
   windows-private-fs-proof:

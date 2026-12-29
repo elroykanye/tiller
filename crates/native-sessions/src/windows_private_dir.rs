@@ -286,8 +286,10 @@ fn open_private_file_relative(
 ) -> io::Result<std::fs::File> {
     let user = token_user()?;
     let sid = token_sid(&user);
-    if verify_acl(directory, sid, AclKind::Root).is_err() {
-        verify_acl(directory, sid, AclKind::ChildDirectory)?;
+    match verify_acl(directory, sid, AclKind::Root) {
+        Ok(()) => (),
+        Err(error) if create_only => return Err(error),
+        Err(_) => verify_acl(directory, sid, AclKind::ChildDirectory)?,
     }
     let mut components = Path::new(name).components();
     if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
@@ -327,7 +329,11 @@ fn open_private_file_relative(
     let status = unsafe {
         NtCreateFile(
             &mut raw,
-            FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            FILE_WRITE_DATA
+                | FILE_READ_ATTRIBUTES
+                | READ_CONTROL
+                | SYNCHRONIZE
+                | if create_only { 0 } else { FILE_READ_DATA },
             &attributes,
             &mut status_block,
             ptr::null(),
