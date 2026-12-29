@@ -9,6 +9,22 @@ permissions:
   contents: read
 
 jobs:
+  macos-intel-identity:
+    if: "contains(github.event.head_commit.message, '[mac-identity-proof]')"
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test process identity on Intel macOS
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/tiller-identity/src"
+          cp crates/native-sessions/src/process_identity.rs "$RUNNER_TEMP/tiller-identity/src/lib.rs"
+          printf '[package]\nname = "tiller-identity-probe"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nlibc = "=0.2.191"\n' > "$RUNNER_TEMP/tiller-identity/Cargo.toml"
+          cargo test --manifest-path "$RUNNER_TEMP/tiller-identity/Cargo.toml"
   windows-webview-origin:
     if: "contains(github.event.head_commit.message, '[webview-proof]')"
     runs-on: windows-latest
