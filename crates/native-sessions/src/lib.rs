@@ -257,6 +257,14 @@ impl ManagedWriterGuard {
                 ));
             }
         };
+        // A colon selects an alternate data stream on Windows; trailing dots
+        // and spaces are aliases of other names on common Windows filesystems.
+        if leaf.contains(':') || leaf.contains('\0') || leaf.ends_with('.') || leaf.ends_with(' ') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid session file name",
+            ));
+        }
         let dir = cap_std::fs::Dir::from_std_file(File::from(directory.try_clone()?));
         let stage = format!(".tiller-stage-{}", Uuid::new_v4());
         let result = (|| -> io::Result<()> {
@@ -442,6 +450,11 @@ mod claim_decision_tests {
         assert!(
             guard
                 .save_session_file("usage-pending/../owner.json", b"bad", true)
+                .is_err()
+        );
+        assert!(
+            guard
+                .save_session_file(&format!("bad:stream_{}.jsonl", session.id), b"bad", true)
                 .is_err()
         );
         let alias = dir.join("alias");
