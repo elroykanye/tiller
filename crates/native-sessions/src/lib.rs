@@ -1,4 +1,5 @@
 //! Profile-local indexing for Pi sessions. Pi is the only transcript writer.
+pub mod process_identity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -743,11 +744,8 @@ impl Registry {
         let directory = self.directory(id)?;
         let path = directory.join(format!("release-{epoch}"));
         let pid = std::process::id();
-        let start = fs::read_to_string("/proc/self/stat")?
-            .rsplit_once(") ")
-            .and_then(|(_, fields)| fields.split_whitespace().nth(19))
-            .ok_or_else(|| io::Error::other("Cannot identify the requesting client"))?
-            .to_owned();
+        let start = process_identity::start(pid)
+            .map_err(|_| io::Error::other("Cannot identify the requesting client"))?;
         let record =
             serde_json::json!({"version":1,"epoch":epoch,"target":target,"pid":pid,"start":start});
         let mut tmp = tempfile::NamedTempFile::new_in(&directory)?;

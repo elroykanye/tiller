@@ -9,6 +9,34 @@ permissions:
   contents: read
 
 jobs:
+  process-identity:
+    if: "contains(github.event.head_commit.message, '[identity-proof]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test process identity on the host
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/tiller-identity/src"
+          cp crates/native-sessions/src/process_identity.rs "$RUNNER_TEMP/tiller-identity/src/lib.rs"
+          printf '[package]\nname = "tiller-identity-probe"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nlibc = "=0.2.191"\n' > "$RUNNER_TEMP/tiller-identity/Cargo.toml"
+          cargo test --manifest-path "$RUNNER_TEMP/tiller-identity/Cargo.toml"
+  identity-integration:
+    if: "contains(github.event.head_commit.message, '[identity-proof]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Linux session ownership
+        run: cargo test --locked -p tiller-native-sessions
   origin-proof:
     if: "contains(github.event.head_commit.message, '[origin-proof]')"
     runs-on: ubuntu-24.04
