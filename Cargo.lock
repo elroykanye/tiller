@@ -3522,6 +3522,7 @@ name = "tiller-connectors"
 version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
+ "getrandom 0.2.17",
  "libc",
  "serde",
  "serde_json",

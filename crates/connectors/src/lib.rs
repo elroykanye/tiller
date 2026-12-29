@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -684,7 +684,7 @@ impl Store {
             return Ok(());
         }
         let mut random = [0u8; 32];
-        fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
         // NamedTempFile is created readable by this user only.
         let mut file = NamedTempFile::new_in(&self.root)?;
         for byte in random {
