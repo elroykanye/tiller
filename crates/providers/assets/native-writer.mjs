@@ -103,9 +103,18 @@ export function installNativeWriter(Manager, dir, surface) {
     ? windowsAddon.saveSession(windowsLease, relative(dir,path), bytes, replace)
     : durableFile(path, bytes, replace);
   const {id, cwd, version} = JSON.parse(readMetadata('session.json'));
-  const project = process.platform === 'win32' ? realpathSync(cwd) : cwd;
-  if (version !== 1 || basename(dir) !== id || realpathSync(process.cwd()) !== project)
+  if (version !== 1 || basename(dir) !== id)
+    throw Error('The managed session identity is invalid.');
+  if (process.platform === 'win32') {
+    // Rust can store a verbatim Windows path while Node returns a DOS path.
+    // Compare the actual directories, not their differently formatted names.
+    const actual=statSync(process.cwd(),{bigint:true}), project=statSync(cwd,{bigint:true});
+    if(!actual.isDirectory() || !project.isDirectory() || actual.ino===0n || project.ino===0n
+       || actual.dev!==project.dev || actual.ino!==project.ino)
+      throw Error('The managed session belongs to another project.');
+  } else if (realpathSync(process.cwd()) !== cwd) {
     throw Error('The managed session belongs to another project.');
+  }
   // The outer reservation is distinct from Pi's writer.lock. A supervised
   // launch inherits the helper's open file description; every other managed
   // writer obtains its own exclusive reservation before opening Pi history.
