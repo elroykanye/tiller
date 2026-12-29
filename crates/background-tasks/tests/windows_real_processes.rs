@@ -7,7 +7,8 @@ use std::{
     time::Duration,
 };
 use tiller_background_tasks::{
-    LaunchRequest, OutputStream, TaskManager, TaskPhase, windows_command::WindowsTaskCommand,
+    LaunchRequest, OutputStream, TaskCommand, TaskManager, TaskPhase,
+    windows_command::WindowsTaskCommand,
 };
 use tokio::{sync::mpsc, time::timeout};
 
@@ -23,6 +24,46 @@ fn request(chat: &str, directory: &std::path::Path, script: &str) -> LaunchReque
         project_dir: directory.into(),
         script: script.into(),
     }
+}
+
+#[tokio::test]
+async fn explicit_command_preserves_windows_interpreter_arguments_and_environment() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let manager = TaskManager::open(
+        output.path().join("private"),
+        Arc::new(|_: &LaunchRequest| Ok(())),
+        tx,
+    )
+    .unwrap();
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let mut command = TaskCommand::new(system.join("System32").join("cmd.exe"));
+    command
+        .env("TILLER_DISCARDED", "unwanted")
+        .env_clear()
+        .env("SystemRoot", &system)
+        .env("TILLER_INCLUDED", "expected")
+        .args(["/D", "/S", "/C"])
+        .raw_arg("\"echo %TILLER_INCLUDED%\"");
+    let mut task = manager
+        .launch_command(
+            request("chat-command", project.path(), "approved test"),
+            command,
+        )
+        .await
+        .unwrap();
+    let chunk = timeout(Duration::from_secs(10), task.output.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&chunk.bytes).contains("expected"));
+    let event = timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.task_id, task.task_id);
+    assert!(event.status.success);
 }
 
 #[test]

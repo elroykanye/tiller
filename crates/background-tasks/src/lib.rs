@@ -3,6 +3,9 @@
 //! The host supplies the same command permission decision it uses for foreground tools. Each
 //! accepted command uses the platform's process containment and output storage.
 
+mod command;
+pub use command::TaskCommand;
+
 #[cfg(unix)]
 #[path = "process_unix.rs"]
 mod platform;
@@ -229,6 +232,15 @@ impl TaskManager {
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchedTask, TaskError> {
         self.launch_with_result(request, platform::shell_command)
             .await
+    }
+
+    /// Launch an explicitly described command under the task's project permission.
+    pub async fn launch_command(
+        &self,
+        request: LaunchRequest,
+        command: TaskCommand,
+    ) -> Result<LaunchedTask, TaskError> {
+        self.launch_with(request, |_| command.into_command()).await
     }
 
     /// Construct the host sandbox after canonicalizing and authorizing the request.
