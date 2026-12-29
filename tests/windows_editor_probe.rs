@@ -103,6 +103,10 @@ fn tree_creation_stays_inside_the_selected_project() {
     assert!(path.join("folder/new.txt").is_file());
     project::tree_rename(&path, "folder/new.txt", "folder/renamed.txt").unwrap();
     assert!(path.join("folder/renamed.txt").is_file());
+    project::tree_create(&path, "other", true).unwrap();
+    project::tree_rename(&path, "folder/renamed.txt", "other/moved.txt").unwrap();
+    assert!(!path.join("folder/renamed.txt").exists());
+    assert!(path.join("other/moved.txt").is_file());
 }
 
 #[test]

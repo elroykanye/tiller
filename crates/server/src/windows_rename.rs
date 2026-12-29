@@ -68,17 +68,18 @@ unsafe extern "system" {
         ea_length: u32,
     ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
+    fn NtSetInformationFile(
+        handle: *mut c_void,
+        status: *mut usize,
+        info: *const c_void,
+        size: u32,
+        class: u32,
+    ) -> i32;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetFileInformationByHandle(handle: *mut c_void, info: *mut FileInformation) -> i32;
     fn GetFileType(handle: *mut c_void) -> u32;
-    fn SetFileInformationByHandle(
-        handle: *mut c_void,
-        class: i32,
-        info: *const c_void,
-        size: u32,
-    ) -> i32;
 }
 
 fn component(name: &OsStr) -> io::Result<Vec<u16>> {
@@ -218,13 +219,22 @@ pub(crate) fn rename_noreplace(
         (*rename).root = to.as_raw_handle();
         (*rename).name_bytes = byte_count as u32;
         ptr::copy_nonoverlapping(target.as_ptr(), (*rename).name.as_mut_ptr(), target.len());
-        if SetFileInformationByHandle(handle.as_raw_handle(), 3, rename.cast(), buffer_size as u32)
-            == 0
-        {
+        let mut completion = [0usize; 2];
+        let result = NtSetInformationFile(
+            handle.as_raw_handle(),
+            completion.as_mut_ptr(),
+            rename.cast(),
+            buffer_size as u32,
+            10, // FileRenameInformation
+        );
+        if result < 0 {
             return Err(io::Error::other(format!(
                 "renaming the source failed: {}",
-                io::Error::last_os_error()
+                io::Error::from_raw_os_error(RtlNtStatusToDosError(result) as i32)
             )));
+        }
+        if result == 0x103 {
+            return Err(io::Error::other("Rename did not complete synchronously"));
         }
     }
     Ok(())
