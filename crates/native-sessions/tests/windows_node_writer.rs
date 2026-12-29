@@ -13,13 +13,16 @@ fn node_holds_the_real_session_reservation_until_exit() {
     let registry = Registry::at(&root.path().join("profile"));
     let session = registry.create(root.path()).unwrap();
     let dir = registry.directory(&session.id).unwrap();
+    let history = format!("fixture_{}.jsonl", session.id);
+    std::fs::write(dir.join(&history), b"header\n").unwrap();
     std::fs::create_dir(dir.join("usage-pending")).unwrap();
     let node = std::env::var_os("NODE_EXE").expect("hosted Node executable");
     let addon = std::env::var_os("TILLER_TEST_WRITER_ADDON").expect("hosted writer addon");
     let mut child = Command::new(&node)
-        .args(["--expose-gc", "-e", "const addon=require(process.env.ADDON); globalThis.lease=addon.lock(process.env.SESSION); addon.syncDirectory(process.env.SESSION); addon.syncDirectory(require('node:path').join(process.env.SESSION,'usage-pending')); try { addon.syncDirectory(require('node:path').join(process.env.SESSION,'missing')); process.exit(3); } catch {} global.gc(); console.log('ready'); process.stdin.once('data',()=>process.exit(0));"])
+        .args(["--expose-gc", "-e", "const addon=require(process.env.ADDON); globalThis.lease=addon.lock(process.env.SESSION); addon.appendHistory(lease,process.env.HISTORY,'{\"type\":\"message\"}\\n'); try { addon.appendHistory({},process.env.HISTORY,'{}\\n'); process.exit(4); } catch {} try { addon.appendHistory(lease,'other.jsonl','{}\\n'); process.exit(5); } catch {} addon.syncDirectory(process.env.SESSION); addon.syncDirectory(require('node:path').join(process.env.SESSION,'usage-pending')); try { addon.syncDirectory(require('node:path').join(process.env.SESSION,'missing')); process.exit(3); } catch {} global.gc(); console.log('ready'); process.stdin.once('data',()=>process.exit(0));"])
         .env("ADDON", &addon)
         .env("SESSION", &dir)
+        .env("HISTORY", &history)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn().unwrap();
@@ -28,6 +31,10 @@ fn node_holds_the_real_session_reservation_until_exit() {
         .read_line(&mut line)
         .unwrap();
     assert_eq!(line.trim(), "ready");
+    assert_eq!(
+        std::fs::read(dir.join(&history)).unwrap(),
+        b"header\n{\"type\":\"message\"}\n"
+    );
     assert_eq!(
         registry
             .lock_fresh_writer(&session.id)

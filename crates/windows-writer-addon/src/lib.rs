@@ -1,11 +1,13 @@
 //! Node bridge for the same managed-writer reservation used by Rust clients.
 #![cfg(windows)]
 use std::{
+    collections::HashSet,
     ffi::{OsString, c_char, c_void},
     mem,
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     ptr,
+    sync::{Mutex, OnceLock},
 };
 
 use tiller_native_sessions::{ManagedWriterGuard, Registry};
@@ -13,6 +15,11 @@ use tiller_native_sessions::{ManagedWriterGuard, Registry};
 struct Lease {
     _writer: ManagedWriterGuard,
     _registry: Registry,
+}
+
+fn leases() -> &'static Mutex<HashSet<usize>> {
+    static LEASES: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    LEASES.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
 type Env = *mut c_void;
@@ -32,8 +39,124 @@ unsafe fn symbol(name: &'static [u8]) -> *mut c_void {
 }
 
 unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) {
-    if !data.is_null() {
+    if !data.is_null()
+        && leases()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(data as usize))
+    {
         unsafe { drop(Box::from_raw(data.cast::<Lease>())) };
+    }
+}
+
+unsafe extern "C" fn append_history(env: Env, info: Info) -> Value {
+    type GetArgs = unsafe extern "C" fn(
+        Env,
+        Info,
+        *mut usize,
+        *mut Value,
+        *mut Value,
+        *mut *mut c_void,
+    ) -> i32;
+    type GetString = unsafe extern "C" fn(Env, Value, *mut c_char, usize, *mut usize) -> i32;
+    type GetExternal = unsafe extern "C" fn(Env, Value, *mut *mut c_void) -> i32;
+    type GetUndefined = unsafe extern "C" fn(Env, *mut Value) -> i32;
+    type Throw = unsafe extern "C" fn(Env, *const c_char, *const c_char) -> i32;
+    let (args, string, external, undefined, throw) = unsafe {
+        (
+            symbol(b"napi_get_cb_info\0"),
+            symbol(b"napi_get_value_string_utf8\0"),
+            symbol(b"napi_get_value_external\0"),
+            symbol(b"napi_get_undefined\0"),
+            symbol(b"napi_throw_error\0"),
+        )
+    };
+    if [args, string, external, undefined, throw]
+        .iter()
+        .any(|p| p.is_null())
+    {
+        return ptr::null_mut();
+    }
+    let args: GetArgs = unsafe { mem::transmute(args) };
+    let string: GetString = unsafe { mem::transmute(string) };
+    let external: GetExternal = unsafe { mem::transmute(external) };
+    let undefined: GetUndefined = unsafe { mem::transmute(undefined) };
+    let throw: Throw = unsafe { mem::transmute(throw) };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, ()> {
+        let mut count = 3;
+        let mut values = [ptr::null_mut(); 3];
+        if unsafe {
+            args(
+                env,
+                info,
+                &mut count,
+                values.as_mut_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        } != 0
+            || count != 3
+        {
+            return Err(());
+        }
+        let mut pointer = ptr::null_mut();
+        if unsafe { external(env, values[0], &mut pointer) } != 0 || pointer.is_null() {
+            return Err(());
+        }
+        let read_string = |value| -> Result<Vec<u8>, ()> {
+            let mut len = 0;
+            if unsafe { string(env, value, ptr::null_mut(), 0, &mut len) } != 0 {
+                return Err(());
+            }
+            let mut bytes = vec![0u8; len.checked_add(1).ok_or(())?];
+            let mut written = 0;
+            if unsafe {
+                string(
+                    env,
+                    value,
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                    &mut written,
+                )
+            } != 0
+                || written != len
+            {
+                return Err(());
+            }
+            bytes.truncate(len);
+            Ok(bytes)
+        };
+        let name = read_string(values[1])?;
+        let name = std::str::from_utf8(&name).map_err(|_| ())?;
+        let record = read_string(values[2])?;
+        let guard = leases().lock().map_err(|_| ())?;
+        if !guard.contains(&(pointer as usize)) {
+            return Err(());
+        }
+        // The address is registered until finalization, which uses the same mutex.
+        let lease = unsafe { &*pointer.cast::<Lease>() };
+        lease
+            ._writer
+            .append_history_entry(name, &record)
+            .map_err(|_| ())?;
+        let mut output = ptr::null_mut();
+        if unsafe { undefined(env, &mut output) } != 0 {
+            return Err(());
+        }
+        Ok(output)
+    }));
+    match result {
+        Ok(Ok(value)) => value,
+        _ => {
+            unsafe {
+                throw(
+                    env,
+                    ptr::null(),
+                    c"Could not safely save the session history.".as_ptr(),
+                )
+            };
+            ptr::null_mut()
+        }
     }
 }
 
@@ -201,8 +324,16 @@ unsafe extern "C" fn lock(env: Env, info: Info) -> Value {
             _registry: registry,
         }))
         .cast::<c_void>();
+        leases()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(data as usize);
         let mut result = ptr::null_mut();
         if unsafe { external(env, data, Some(finalize), ptr::null_mut(), &mut result) } != 0 {
+            leases()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&(data as usize));
             unsafe { drop(Box::from_raw(data.cast::<Lease>())) };
             return Err(());
         }
@@ -257,6 +388,21 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
         )
     } != 0
         || unsafe { set(env, exports, c"lock".as_ptr(), function) } != 0
+    {
+        return ptr::null_mut();
+    }
+    let mut append = ptr::null_mut();
+    if unsafe {
+        create(
+            env,
+            c"appendHistory".as_ptr(),
+            13,
+            Some(append_history),
+            ptr::null_mut(),
+            &mut append,
+        )
+    } != 0
+        || unsafe { set(env, exports, c"appendHistory".as_ptr(), append) } != 0
     {
         return ptr::null_mut();
     }
