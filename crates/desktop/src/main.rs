@@ -1,3 +1,4 @@
+mod runtime_paths;
 use gtk::prelude::*;
 use std::{
     env,
@@ -23,12 +24,7 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
     {
         return Ok(checkout.join("runtime"));
     }
-    let base = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .ok_or("Set HOME or XDG_DATA_HOME to store the Tiller workspace.")?;
-    Ok(base.join("tiller"))
+    runtime_paths::default_profile()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

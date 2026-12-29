@@ -9,6 +9,27 @@ permissions:
   contents: read
 
 jobs:
+  profile-path-proof:
+    if: "contains(github.event.head_commit.message, '[profile-path-proof]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check native profile locations
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/tiller-profile-paths"
+          mkdir -p "$root/src"
+          cp crates/desktop/src/runtime_paths.rs "$root/src/lib.rs"
+          printf '[package]\nname = "tiller-profile-paths"\nversion = "0.0.0"\nedition = "2024"\n' > "$root/Cargo.toml"
+          cargo test --manifest-path "$root/Cargo.toml"
   mail-filename-proof:
     if: "contains(github.event.head_commit.message, '[mail-filename-proof]')"
     strategy:
