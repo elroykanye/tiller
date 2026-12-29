@@ -578,7 +578,10 @@ impl Channel {
     }
     pub fn send(&self, msg: &Letter) -> io::Result<()> {
         msg.validate()?;
+        #[cfg(unix)]
         let lock = self.file(".chat.lock", FileMode::Append)?;
+        #[cfg(windows)]
+        let lock = self.file(".chat.lock", FileMode::ReadWriteCreate)?;
         lock.try_lock()
             .map_err(|_| io::Error::other("The channel is busy. Retry the message."))?;
         let now: DateTime<Utc> = SystemTime::now().into();
@@ -773,6 +776,7 @@ mod human_recipient {
             .collect();
         assert_eq!(to, ["HUMAN", "HUMAN"]);
         assert!(text.lines().all(|l| l.contains("MGR -> HUMAN |")), "{text}");
+        drop(channel);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
