@@ -31,15 +31,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = windows_pipe::bind(&address)?;
     let node = std::env::var_os("TILLER_HANDOFF_NODE").ok_or("Missing Node fixture")?;
     let script = r#"
-      const net=require('node:net'); const {spawnSync}=require('node:child_process');
+      const net=require('node:net'); const {spawn}=require('node:child_process');
       const socket=net.createConnection(process.argv[1]);
       socket.on('error', e=>{ console.error(e.message); process.exitCode=1; });
       socket.on('connect',()=>{
         try {
-          const result=spawnSync(process.argv[2],['--verify-stdin'],{stdio:[socket,'ignore','pipe'],timeout:5000});
-          if(result.error || result.status!==0) { console.error(result.error?.message || String(result.stderr)); process.exitCode=2; }
-        } catch(e) { console.error(e.message); process.exitCode=3; }
-        socket.end();
+          const verifier=spawn(process.argv[2],['--verify-stdin'],{stdio:[socket,'ignore','pipe']});
+          let problem=''; verifier.stderr.on('data', data=>{problem+=data;});
+          const timer=setTimeout(()=>verifier.kill(),5000); timer.unref();
+          verifier.on('error',e=>{console.error(e.message);process.exitCode=2;socket.end();});
+          verifier.on('exit',code=>{
+            clearTimeout(timer);
+            if(code!==0) { console.error(problem || `verifier exited ${code}`); process.exitCode=2; }
+            socket.end();
+          });
+        } catch(e) { console.error(e.message); process.exitCode=3; socket.end(); }
       });
     "#;
     let mut command = tokio::process::Command::new(node);
