@@ -1,4 +1,5 @@
 //! Profile-local indexing for Pi sessions. Pi is the only transcript writer.
+mod file_revision;
 pub mod mail_filename;
 pub mod process_identity;
 mod secure_file;
@@ -593,18 +594,10 @@ impl Registry {
     }
 
     pub fn revision(&self, id: &str) -> io::Result<String> {
-        use std::os::unix::fs::MetadataExt;
         let Some(path) = self.transcript(id)? else {
             return Ok("empty".into());
         };
-        let m = fs::metadata(path)?;
-        Ok(format!(
-            "{}-{}-{}-{}",
-            m.ino(),
-            m.size(),
-            m.mtime(),
-            m.mtime_nsec()
-        ))
+        file_revision::revision(&path)
     }
 
     pub fn entries(&self, id: &str) -> io::Result<Vec<Value>> {
