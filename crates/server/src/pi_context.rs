@@ -15,7 +15,7 @@ use tiller_providers::{PiRequest, Response};
 use uuid::Uuid;
 
 #[path = "pi_context_storage.rs"]
-mod storage;
+pub(super) mod storage;
 
 const RETAINED: usize = 64;
 const MAX_FILE: u64 = 4 * 1024 * 1024;

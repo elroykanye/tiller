@@ -1,8 +1,16 @@
 //! Open a captured context without following links in its path.
 use std::{fs::File, io, path::Path};
 
-#[cfg(target_os = "linux")]
 pub(super) fn open(path: &Path) -> io::Result<File> {
+    open_impl(path, true)
+}
+
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
+    open_impl(path, false)
+}
+
+#[cfg(target_os = "linux")]
+fn open_impl(path: &Path, require_single_link: bool) -> io::Result<File> {
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
     let fd = openat2(
         CWD,
@@ -11,11 +19,11 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
     )?;
-    check(File::from(fd))
+    check(File::from(fd), require_single_link)
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn open(path: &Path) -> io::Result<File> {
+fn open_impl(path: &Path, require_single_link: bool) -> io::Result<File> {
     use rustix::fs::{CWD, Mode, OFlags, openat};
     use std::path::Component;
     if !path.is_absolute() {
@@ -45,7 +53,7 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
             };
         let fd = openat(&parent, name, flags, Mode::empty())?;
         if parts.peek().is_none() {
-            return check(File::from(fd));
+            return check(File::from(fd), require_single_link);
         }
         parent = fd;
     }
@@ -53,7 +61,7 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(windows)]
-pub(super) fn open(path: &Path) -> io::Result<File> {
+fn open_impl(path: &Path, require_single_link: bool) -> io::Result<File> {
     use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
     use std::path::{Component, PathBuf};
     let mut parts = path.components().peekable();
@@ -74,28 +82,31 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
         if parts.peek().is_none() {
             let mut options = cap_std::fs::OpenOptions::new();
             options.read(true).follow(FollowSymlinks::No);
-            return check(dir.open_with(name, &options)?.into_std());
+            return check(
+                dir.open_with(name, &options)?.into_std(),
+                require_single_link,
+            );
         }
         dir = dir.open_dir_nofollow(name)?;
     }
     Err(io::Error::other("Missing capture file"))
 }
 
-fn check(file: File) -> io::Result<File> {
+fn check(file: File, require_single_link: bool) -> io::Result<File> {
     let metadata = file.metadata()?;
     #[cfg(unix)]
-    let single = {
+    let regular = {
         use std::os::unix::fs::MetadataExt;
-        metadata.nlink() == 1
+        !require_single_link || metadata.nlink() == 1
     };
     #[cfg(windows)]
-    let single = {
+    let regular = {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-            && tiller_native_sessions::has_one_link(&file)?
+            && (!require_single_link || tiller_native_sessions::has_one_link(&file)?)
     };
-    if !metadata.is_file() || !single {
+    if !metadata.is_file() || !regular {
         return Err(io::Error::other("Invalid Pi context capture"));
     }
     Ok(file)
@@ -114,6 +125,7 @@ mod tests {
         assert!(open(&capture).is_ok());
         fs::hard_link(&capture, capture.parent().unwrap().join("alias.json")).unwrap();
         assert!(open(&capture).is_err());
+        assert!(open_regular(&capture).is_ok());
     }
 
     #[cfg(unix)]
@@ -125,6 +137,7 @@ mod tests {
         let root = root.path().canonicalize().unwrap();
         std::os::unix::fs::symlink(outside.path(), root.join("redirect")).unwrap();
         assert!(open(&root.join("redirect/capture.json")).is_err());
+        assert!(open_regular(&root.join("redirect/capture.json")).is_err());
     }
 
     #[cfg(windows)]
@@ -142,5 +155,6 @@ mod tests {
             .unwrap();
         assert!(output.status.success(), "Could not create junction fixture");
         assert!(open(&root.path().join("redirect/capture.json")).is_err());
+        assert!(open_regular(&root.path().join("redirect/capture.json")).is_err());
     }
 }

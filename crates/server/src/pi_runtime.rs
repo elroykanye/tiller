@@ -419,7 +419,6 @@ pub(super) async fn preview_resource(
     headers: HeaderMap,
     Json(input): Json<ResourcePreview>,
 ) -> ResultJson {
-    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
     use std::io::Read;
     origin(&app, &headers)?;
     let root = project_root(&app, &id).await?;
@@ -461,18 +460,7 @@ pub(super) async fn preview_resource(
     {
         return Err(missing());
     }
-    let file: std::fs::File = openat2(
-        CWD,
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS,
-    )
-    .map_err(|_| missing())?
-    .into();
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Err(missing());
-    }
+    let file = super::pi_context::storage::open_regular(path).map_err(|_| missing())?;
     let mut content = Vec::new();
     file.take(64 * 1024 + 1)
         .read_to_end(&mut content)
