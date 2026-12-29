@@ -15,6 +15,7 @@ mod platform;
 mod platform;
 
 pub const ATLASSIAN_NAME: &str = "atlassian";
+#[cfg(unix)]
 const ATLASSIAN_INTERPRETER: &str = "/usr/bin/python3";
 const ATLASSIAN_SOURCE: &[u8] = include_bytes!("../assets/atlassian.py");
 const ATLASSIAN_KEYS: &[&str] = &["ATLASSIAN_SITE", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"];
@@ -26,18 +27,46 @@ pub fn reserved_name(name: &str) -> bool {
 /// The bundled Atlassian integration is listed alongside user scripts but is never stored in the
 /// user script catalog. Its code bytes are compiled into this crate and executed from stdin.
 pub fn builtin_atlassian() -> Script {
-    builtin_with(ATLASSIAN_INTERPRETER)
+    #[cfg(unix)]
+    {
+        builtin_with(ATLASSIAN_INTERPRETER)
+    }
+    #[cfg(windows)]
+    {
+        let interpreter = std::env::var_os("PATH").and_then(|value| {
+            std::env::split_paths(&value)
+                .filter(|directory| directory.is_absolute())
+                .flat_map(|directory| [directory.join("python3.exe"), directory.join("python.exe")])
+                .find(|path| tiller_native_sessions::open_single_link_read(path).is_ok())
+        });
+        match interpreter.and_then(|path| path.to_str().map(str::to_owned)) {
+            Some(path) => builtin_with(&path),
+            None => Script {
+                name: ATLASSIAN_NAME.into(),
+                command: String::new(),
+                keys: ATLASSIAN_KEYS.iter().map(|key| (*key).to_owned()).collect(),
+                builtin: true,
+                unavailable: Some("Needs Python 3 on PATH, which was not found.".into()),
+            },
+        }
+    }
 }
 
 /// Without Python the connector is still listed, with the reason it cannot run, and nothing else is affected.
 fn builtin_with(interpreter: &str) -> Script {
     let found = fs::canonicalize(interpreter).ok();
+    let display = found
+        .as_deref()
+        .unwrap_or(Path::new(interpreter))
+        .display()
+        .to_string();
+    #[cfg(unix)]
+    let executable = shell_words::quote(&display).to_string();
+    #[cfg(windows)]
+    let executable = format!("\"{display}\"");
     Script {
         name: ATLASSIAN_NAME.into(),
-        command: format!(
-            "{} -I -B -",
-            found.as_deref().unwrap_or(Path::new(interpreter)).display()
-        ),
+        command: format!("{executable} -I -B -"),
         keys: ATLASSIAN_KEYS.iter().map(|key| (*key).to_owned()).collect(),
         builtin: true,
         unavailable: found
