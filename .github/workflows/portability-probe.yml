@@ -29,23 +29,42 @@ jobs:
           Copy-Item crates/server/src/windows_project_roots.rs (Join-Path $root 'src/windows_project_roots.rs')
           Copy-Item crates/server/src/checkouts_windows.rs (Join-Path $root 'src/checkouts_windows.rs')
           Copy-Item crates/server/src/file_watch.rs (Join-Path $root 'src/file_watch.rs')
+          New-Item -ItemType Directory -Force (Join-Path $root 'tests') | Out-Null
+          Copy-Item tests/portable_watch_process.rs (Join-Path $root 'tests/watch_process.rs')
+          @'
+          mod guarded_dir;
+          mod project_path;
+          mod file_watch;
+          fn main() {
+              let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+              match file_watch::run(&args) {
+                  Ok(code) => std::process::exit(code),
+                  Err(error) => { eprintln!("{error}"); std::process::exit(1); }
+              }
+          }
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'src/main.rs')
           Copy-Item crates/server/src/project_editor_windows.rs (Join-Path $root 'src/project/editor.rs')
           Copy-Item crates/server/src/project_tree_windows.rs (Join-Path $root 'src/project/tree.rs')
           $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
+          $background = (Join-Path $env:GITHUB_WORKSPACE 'crates/background-tasks').Replace('\','/')
           @"
           [package]
           name = "tiller-windows-editor-proof"
           version = "0.0.0"
           edition = "2024"
+          [[bin]]
+          name = "watch-worker"
+          path = "src/main.rs"
           [dependencies]
           tiller-native-sessions = { path = "$native" }
+          tiller-background-tasks = { path = "$background" }
           cap-std = "=4.0.3"
           cap-fs-ext = "=4.0.3"
           sha2 = "=0.10.9"
           chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
           tempfile = "3"
           uuid = { version = "1", features = ["v4"] }
-          tokio = { version = "1", features = ["rt", "macros"] }
+          tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
           "@ | Set-Content -Encoding utf8 (Join-Path $root 'Cargo.toml')
           cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -334,7 +353,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   macos-context-proof:
     if: "contains(github.event.head_commit.message, '[macos-context-proof]')"
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -347,8 +366,11 @@ jobs:
           cp crates/server/src/macos_checkouts.rs "$root/src/checkouts.rs"
           cp crates/server/src/project_path.rs "$root/src/project_path.rs"
           cp crates/server/src/file_watch.rs "$root/src/file_watch.rs"
+          mkdir -p "$root/tests"
+          cp tests/portable_watch_process.rs "$root/tests/watch_process.rs"
           printf 'mod storage;\nmod macos_project_paths;\nmod project_path;\nmod file_watch;\nmod checkouts;\n' > "$root/src/lib.rs"
-          printf '[package]\nname = "tiller-macos-context-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nrustix = { version = "1", features = ["fs"] }\nlibc = "0.2"\ntempfile = "3"\nchrono = { version = "0.4", default-features = false, features = ["std", "clock"] }\ntokio = { version = "1", features = ["rt", "macros", "process", "time"] }\n' > "$root/Cargo.toml"
+          printf 'mod macos_project_paths;\nmod project_path;\nmod file_watch;\nfn main() { let args = std::env::args_os().skip(1).collect::<Vec<_>>(); match file_watch::run(&args) { Ok(code) => std::process::exit(code), Err(error) => { eprintln!("{error}"); std::process::exit(1); } } }\n' > "$root/src/main.rs"
+          printf '[package]\nname = "tiller-macos-context-proof"\nversion = "0.0.0"\nedition = "2024"\n[[bin]]\nname = "watch-worker"\npath = "src/main.rs"\n[dependencies]\nrustix = { version = "1", features = ["fs"] }\nlibc = "0.2"\ntempfile = "3"\nchrono = { version = "0.4", default-features = false, features = ["std", "clock"] }\ntokio = { version = "1", features = ["rt", "macros", "process", "time", "sync"] }\ntiller-background-tasks = { path = "%s/crates/background-tasks" }\n' "$GITHUB_WORKSPACE" > "$root/Cargo.toml"
           cargo test --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
   windows-context-proof:
     if: "contains(github.event.head_commit.message, '[windows-context-proof]')"
