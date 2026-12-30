@@ -133,28 +133,32 @@ impl ProcessJob {
         mut child: tokio::process::Child,
         timeout: Duration,
     ) -> io::Result<(std::process::ExitStatus, CompletedJob)> {
-        let raw = child
-            .raw_handle()
-            .ok_or_else(|| io::Error::other("The tracked child handle is unavailable"))?;
-        let mut created = FILETIME::default();
-        let mut exited = FILETIME::default();
-        let mut kernel = FILETIME::default();
-        let mut user = FILETIME::default();
-        // SAFETY: the child handle and output structures remain live for this call.
-        let identified =
-            unsafe { GetProcessTimes(raw, &mut created, &mut exited, &mut kernel, &mut user) } != 0;
-        let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-        let matching_job = self
-            .1
-            .as_ref()
-            .is_some_and(|owner| std::sync::Arc::ptr_eq(owner, &notifications.owner));
-        if !identified
-            || !matching_job
-            || unsafe { GetProcessId(raw) } != notifications.child_pid
-            || ticks == 0
-            || format!("windows:{ticks}") != notifications.child_start
         {
-            return Err(io::Error::other("The tracked child changed"));
+            let raw = child
+                .raw_handle()
+                .ok_or_else(|| io::Error::other("The tracked child handle is unavailable"))?;
+            let mut created = FILETIME::default();
+            let mut exited = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut user = FILETIME::default();
+            // SAFETY: the child handle and output structures remain live for this call.
+            let identified =
+                unsafe { GetProcessTimes(raw, &mut created, &mut exited, &mut kernel, &mut user) }
+                    != 0;
+            let ticks =
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+            let matching_job = self
+                .1
+                .as_ref()
+                .is_some_and(|owner| std::sync::Arc::ptr_eq(owner, &notifications.owner));
+            if !identified
+                || !matching_job
+                || unsafe { GetProcessId(raw) } != notifications.child_pid
+                || ticks == 0
+                || format!("windows:{ticks}") != notifications.child_start
+            {
+                return Err(io::Error::other("The tracked child changed"));
+            }
         }
         let deadline = Instant::now() + timeout;
         let status = tokio::time::timeout(timeout, child.wait())
