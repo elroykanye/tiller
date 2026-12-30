@@ -134,10 +134,15 @@ jobs:
         run: npm ci --prefix web
       - name: Build the macOS desktop and bundled runtime
         run: cargo build --locked --release -p tiller-desktop
+      - name: Package the macOS candidate
+        run: bash scripts/package-macos-candidate.sh target/release/tiller "$RUNNER_TEMP/tiller-candidate"
       - uses: actions/upload-artifact@v4
         with:
           name: tiller-macos-desktop-${{ github.sha }}
-          path: target/release/tiller
+          path: |
+            ${{ runner.temp }}/tiller-candidate/Tiller-macos-candidate.zip
+            ${{ runner.temp }}/tiller-candidate/SHA256SUMS
+            ${{ runner.temp }}/tiller-candidate/SOURCE.txt
           if-no-files-found: error
           retention-days: 7
   windows-desktop-build:
