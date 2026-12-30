@@ -514,6 +514,10 @@ mod claim_decision_tests {
         let root = PathBuf::from(std::env::var_os("TILLER_JOB_FIXTURE_DIR").unwrap());
         let deadline = Instant::now() + Duration::from_secs(20);
         if role == "leader" {
+            let registry = Registry::at(&root.join("profile"));
+            let session = std::env::var("TILLER_JOB_FIXTURE_SESSION").unwrap();
+            let attempt = std::env::var("TILLER_JOB_FIXTURE_ATTEMPT").unwrap();
+            let _writer = registry.lock_supervised_writer(&session, &attempt).unwrap();
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -570,6 +574,8 @@ mod claim_decision_tests {
                 ])
                 .env("TILLER_JOB_FIXTURE_ROLE", "leader")
                 .env("TILLER_JOB_FIXTURE_DIR", root.path())
+                .env("TILLER_JOB_FIXTURE_SESSION", &session.id)
+                .env("TILLER_JOB_FIXTURE_ATTEMPT", &attempt)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
