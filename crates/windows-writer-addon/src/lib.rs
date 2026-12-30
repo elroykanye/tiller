@@ -413,7 +413,12 @@ unsafe extern "C" fn lock(env: Env, info: Info) -> Value {
         }
         let profile = sessions.parent().ok_or(())?;
         let registry = Registry::at(profile);
-        let writer = registry.lock_fresh_writer(id).map_err(|_| ())?;
+        let writer = match std::env::var("TILLER_ADMISSION_ATTEMPT") {
+            Ok(attempt) => registry.lock_supervised_writer(id, &attempt),
+            Err(std::env::VarError::NotPresent) => registry.lock_fresh_writer(id),
+            Err(std::env::VarError::NotUnicode(_)) => return Err(()),
+        }
+        .map_err(|_| ())?;
         let data = Box::into_raw(Box::new(Lease {
             _writer: writer,
             _registry: registry,

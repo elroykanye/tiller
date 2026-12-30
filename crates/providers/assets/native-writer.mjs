@@ -94,8 +94,6 @@ export function installNativeWriter(Manager, dir, surface) {
   dir = realpathSync(dir);
   const inherited = process.env.TILLER_ADMISSION_FD;
   const expectedAttempt = process.env.TILLER_ADMISSION_ATTEMPT;
-  delete process.env.TILLER_ADMISSION_FD;
-  delete process.env.TILLER_ADMISSION_ATTEMPT;
   let windowsAddon, windowsLease;
   if (process.platform === 'win32') {
     if (inherited !== undefined) throw Error('This session reservation cannot be transferred on Windows.');
@@ -107,6 +105,8 @@ export function installNativeWriter(Manager, dir, surface) {
     // alive until this Node process exits, including across garbage collection.
     globalThis[Symbol.for('tiller.native.windows.lease')] = windowsLease;
   }
+  delete process.env.TILLER_ADMISSION_FD;
+  delete process.env.TILLER_ADMISSION_ATTEMPT;
   const readMetadata = name => windowsAddon ? windowsAddon.readSession(windowsLease,name) : readFileSync(join(dir,name),'utf8');
   const pathExists = path => { try { lstatSync(path); return true; } catch (error) { if (error?.code === 'ENOENT') return false; throw error; } };
   const save = (path, bytes, replace) => {

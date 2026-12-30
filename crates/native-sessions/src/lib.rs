@@ -416,11 +416,33 @@ mod claim_decision_tests {
             .directory(&session.id)
             .unwrap()
             .join("admission-unresolved.json");
-        let marker: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let mut marker: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(marker["session"], session.id);
         assert_eq!(marker["attempt"], attempt);
         assert_eq!(marker["child_pid"], pid);
         assert_eq!(marker["child_start"], process_identity::start(pid).unwrap());
+        assert!(
+            registry
+                .lock_supervised_writer(&session.id, &Uuid::new_v4().to_string())
+                .is_err()
+        );
+        let supervised = registry
+            .lock_supervised_writer(&session.id, &attempt)
+            .unwrap();
+        assert!(
+            registry
+                .lock_supervised_writer(&session.id, &attempt)
+                .is_err()
+        );
+        drop(supervised);
+        assert!(registry.lock_fresh_writer(&session.id).is_err());
+        marker["child_start"] = Value::String("not-this-process".into());
+        fs::write(&path, serde_json::to_vec(&marker).unwrap()).unwrap();
+        assert!(
+            registry
+                .lock_supervised_writer(&session.id, &attempt)
+                .is_err()
+        );
     }
 
     #[cfg(windows)]
@@ -1450,7 +1472,7 @@ impl Registry {
     pub fn lock_fresh_writer(&self, id: &str) -> io::Result<ManagedWriterGuard> {
         #[cfg(windows)]
         {
-            return self.lock_fresh_writer_windows(id);
+            return self.lock_writer_windows(id, None);
         }
         #[cfg(not(windows))]
         {
@@ -1483,8 +1505,28 @@ impl Registry {
         }
     }
 
+    /// Admit only the process named by an already persisted attempt marker.
     #[cfg(windows)]
-    fn lock_fresh_writer_windows(&self, id: &str) -> io::Result<ManagedWriterGuard> {
+    pub fn lock_supervised_writer(
+        &self,
+        id: &str,
+        attempt: &str,
+    ) -> io::Result<ManagedWriterGuard> {
+        if Uuid::parse_str(attempt).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid attempt",
+            ));
+        }
+        self.lock_writer_windows(id, Some(attempt))
+    }
+
+    #[cfg(windows)]
+    fn lock_writer_windows(
+        &self,
+        id: &str,
+        expected_attempt: Option<&str>,
+    ) -> io::Result<ManagedWriterGuard> {
         let directory = windows_private_dir::open_session_directory(&self.directory(id)?)?;
         let admission = windows_private_dir::open_lock_file(
             &directory,
@@ -1500,16 +1542,51 @@ impl Registry {
         // Inspect recovery markers relative to the same retained directory.
         // A broken link or any other object at either name blocks a new writer.
         let dir = cap_std::fs::Dir::from_std_file(File::from(directory.try_clone()?));
-        for name in ["admission-unresolved.json", "claim-reservation.json"] {
-            match dir.symlink_metadata(name) {
-                Ok(_) => {
+        match dir.symlink_metadata("claim-reservation.json") {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Transcript has unresolved earlier work",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        match (
+            dir.symlink_metadata("admission-unresolved.json"),
+            expected_attempt,
+        ) {
+            (Err(error), None) if error.kind() == io::ErrorKind::NotFound => (),
+            (Ok(_), Some(attempt)) => {
+                let marker = windows_private_dir::open_session_file_for_read(
+                    &directory,
+                    std::ffi::OsStr::new("admission-unresolved.json"),
+                )?;
+                let mut bytes = Vec::new();
+                marker.take(16 * 1024 + 1).read_to_end(&mut bytes)?;
+                if bytes.len() > 16 * 1024 {
+                    return Err(io::Error::other("Invalid session reservation"));
+                }
+                let value: Value = serde_json::from_slice(&bytes)?;
+                let pid = std::process::id();
+                if value["version"] != 1
+                    || value["session"] != id
+                    || value["attempt"] != attempt
+                    || value["child_pid"] != pid
+                    || value["child_start"] != process_identity::start(pid)?
+                {
                     return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "Transcript has unresolved earlier work",
+                        io::ErrorKind::PermissionDenied,
+                        "Session reservation does not match this process",
                     ));
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error),
+            }
+            (Err(error), _) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Transcript has unresolved earlier work",
+                ));
             }
         }
         let writer =
