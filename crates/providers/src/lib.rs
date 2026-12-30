@@ -2304,7 +2304,9 @@ impl Engine {
         delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
         if supervise {
-            if !cfg!(target_os = "linux") || self.supervisor_executable().is_none() {
+            if !(cfg!(windows)
+                || (cfg!(target_os = "linux") && self.supervisor_executable().is_some()))
+            {
                 return Err(TurnError::NotStarted { message: "This session cannot verify local cleanup on this installation. No reply was started.".into() });
             }
             tokio::time::timeout(
@@ -2532,7 +2534,15 @@ impl Engine {
                     && self.supervisor_executable().is_some()
                     && matches!(self.native_registry().owner(transcript), Ok(None))
             });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        let supervised_attempt = turn_id
+            .filter(|id| supervised_start.is_some() && uuid::Uuid::parse_str(id).is_ok())
+            .filter(|_| {
+                use_rpc
+                    && managed.is_some()
+                    && matches!(self.native_registry().owner(transcript), Ok(None))
+            });
+        #[cfg(not(any(target_os = "linux", windows)))]
         let supervised_attempt: Option<&str> = None;
         if supervised_start.is_some() && supervised_attempt.is_none() {
             return Err(TurnError::CleanupUnknown {
@@ -2552,7 +2562,7 @@ impl Engine {
         let mut command = self.prepare_runtime_for_attempt_framed(
             inventory || keep_worker,
             &runtime_options,
-            supervised_attempt.zip(managed.as_deref()),
+            None,
             key_frame.as_deref(),
         )?;
         #[cfg(unix)]
@@ -2947,6 +2957,8 @@ impl Engine {
             })?
         };
         let reused = parked.is_some();
+        #[cfg(windows)]
+        let mut supervised_job = None;
         let (
             mut child,
             stdout,
@@ -2987,6 +2999,29 @@ impl Engine {
             if let Some(file) = &binding {
                 command.env(WORKFLOW_FILE, file.path());
             }
+            #[cfg(windows)]
+            let mut child = if supervised_attempt.is_some() {
+                // Treat attachment failures as uncertain: the child may have
+                // been resumed before a later containment operation failed.
+                if let Some(started) = supervised_start {
+                    started.store(true, std::sync::atomic::Ordering::Release);
+                }
+                command.creation_flags(0x0000_0004); // CREATE_SUSPENDED
+                // SAFETY: this command starts suspended and has no breakaway flag.
+                let (child, job) = unsafe {
+                    tiller_native_sessions::windows_job::ProcessJob::spawn_suspended(&mut command)
+                }
+                .map_err(|_| TurnError::CleanupUnknown {
+                    metered_tokens: None,
+                })?;
+                supervised_job = Some(job);
+                child
+            } else {
+                command.spawn().map_err(|e| TurnError::NotStarted {
+                    message: format!("Provider process could not start ({:?}).", e.kind()),
+                })?
+            };
+            #[cfg(unix)]
             let mut child = command.spawn().map_err(|e| TurnError::NotStarted {
                 message: format!("Provider process could not start ({:?}).", e.kind()),
             })?;
@@ -3042,6 +3077,31 @@ impl Engine {
                     return Err(std::io::Error::other("attempt supervisor failed"));
                 }
                 receipt.validate().await
+            })
+        });
+        #[cfg(windows)]
+        let mut supervisor_observer = supervised_job.map(|job| {
+            let mut helper = child.take().expect("supervised process exists");
+            tokio::spawn(async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(11);
+                tokio::time::timeout_at(deadline, helper.wait())
+                    .await
+                    .map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "The Windows process did not exit.",
+                        )
+                    })??;
+                while job.active_processes()? != 0 {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "The Windows process job did not finish.",
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Ok::<(), std::io::Error>(())
             })
         });
         let (live_registration, mut live_inputs) = if use_rpc {
@@ -3698,7 +3758,7 @@ impl Engine {
             let (mut turn, success, stdout) = match turn {
                 Ok(turn) => turn,
                 Err(problem) => {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", windows))]
                     if let Some(mut observer) = supervisor_observer.take() {
                         let mut diagnostics = stderr;
                         tokio::spawn(async move {
@@ -3746,7 +3806,7 @@ impl Engine {
             } else {
                 turn.finish(success, context)
             };
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if let Some(mut observer) = supervisor_observer.take() {
                 // Keep draining the provider output while the independently
                 // owned helper waits for all adopted descendants.

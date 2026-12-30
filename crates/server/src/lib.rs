@@ -3821,13 +3821,14 @@ fn launch_chat(
                     // boundary. The provider handoff fences and drains a
                     // parked owner, or defers without starting a new turn.
                     let supervise = app.private_connector_host
-                        && cfg!(target_os = "linux")
+                        && (cfg!(windows)
+                            || (cfg!(target_os = "linux")
+                                && app.engine.supervisor_executable().is_some()))
                         && native
                         && user_turn
                         && !delegated
                         && role == tiller_core::SessionRole::Independent
-                        && session == job_id
-                        && app.engine.supervisor_executable().is_some();
+                        && session == job_id;
                     let turn = app.engine.call_with_chat_tools_tagged_owned(
                         &provider,
                         &folder,
@@ -7005,11 +7006,12 @@ async fn observed_turn(
         )
     };
     let supervise = supervise_candidate
-        && cfg!(target_os = "linux")
-        && std::env::current_exe()
-            .ok()
-            .and_then(|path| path.file_name().map(|name| name == "tiller"))
-            .unwrap_or(false)
+        && (cfg!(windows)
+            || (cfg!(target_os = "linux")
+                && std::env::current_exe()
+                    .ok()
+                    .and_then(|path| path.file_name().map(|name| name == "tiller"))
+                    .unwrap_or(false)))
         && matches!(app.engine.native_registry().owner(transcript), Ok(None));
     run_inputs::record(&app.runtime, id, model, &stage, dir, prompt)
         .map_err(|_| "Could not save the prepared run input.")?;
