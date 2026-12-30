@@ -627,6 +627,32 @@ const SESSION_READ_TOOLS: &[&str] = &[
 ];
 pub const PROJECT_MOUNTS: &str = include_str!("../assets/project_mounts.py");
 
+fn configure_claude_bridge(
+    command: &mut Command,
+    assets: &Path,
+    bridge: &Path,
+    claude: &Path,
+    warm: bool,
+) {
+    // Linux's wrapper ties Claude to its worker and is part of the verified
+    // supervisor lifecycle. Other hosts launch their native executable directly.
+    #[cfg(target_os = "linux")]
+    if warm {
+        command
+            .arg("--extension")
+            .arg(assets.join("claude-warm.mjs"));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (assets, warm);
+    command.arg("--extension").arg(bridge);
+    #[cfg(target_os = "linux")]
+    command
+        .env("CLAUDE_CODE_PI_BIN", assets.join("claude-child.sh"))
+        .env("WORKBENCH_CLAUDE_EXEC", claude);
+    #[cfg(not(target_os = "linux"))]
+    command.env("CLAUDE_CODE_PI_BIN", claude);
+}
+
 const SESSION_PROJECT_TOOLS: &[&str] = &[
     "script_run",
     "bash",
@@ -943,7 +969,7 @@ impl Engine {
                         .extension()
                         .and_then(|extension| extension.to_str())
                         .is_some_and(|extension| {
-                            ["exe", "com", "cmd", "bat"]
+                            ["exe", "com"]
                                 .iter()
                                 .any(|kind| extension.eq_ignore_ascii_case(kind))
                         }))
@@ -1780,13 +1806,13 @@ impl Engine {
         let namespace = match provider {
             "GPT" | "openai-codex" => "openai-codex",
             "Claude" | "claude-code-cli" => {
-                command
-                    .arg("--extension")
-                    .arg(self.assets.join("claude-warm.mjs"))
-                    .arg("--extension")
-                    .arg(&self.claude_bridge)
-                    .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
-                    .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
+                configure_claude_bridge(
+                    &mut command,
+                    &self.assets,
+                    &self.claude_bridge,
+                    &self.claude,
+                    true,
+                );
                 "claude-code-cli"
             }
             other
@@ -2522,13 +2548,13 @@ impl Engine {
             }
         });
         let (namespace, general_model) = if provider == "Claude" || provider == "claude-code-cli" {
-            command
-                .arg("--extension")
-                .arg(self.assets.join("claude-warm.mjs"));
-            command.arg("--extension").arg(&self.claude_bridge);
-            command
-                .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
-                .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
+            configure_claude_bridge(
+                &mut command,
+                &self.assets,
+                &self.claude_bridge,
+                &self.claude,
+                true,
+            );
             ("claude-code-cli", settings.claude_model.as_deref())
         } else if provider == "GPT" || provider == "openai-codex" {
             ("openai-codex", settings.gpt_model.as_deref())
@@ -4305,6 +4331,45 @@ mod tests {
     };
     use std::path::Path;
 
+    #[test]
+    fn claude_bridge_uses_a_host_compatible_executable() {
+        let assets = Path::new("assets");
+        let bridge = Path::new("bridge.mjs");
+        let claude = Path::new("claude-executable");
+        for warm in [false, true] {
+            let mut command = tokio::process::Command::new("pi");
+            super::configure_claude_bridge(&mut command, assets, bridge, claude, warm);
+            let configured = command.as_std();
+            let args: Vec<_> = configured.get_args().collect();
+            let env: std::collections::HashMap<_, _> = configured.get_envs().collect();
+            let configured_bin = env
+                .get(std::ffi::OsStr::new("CLAUDE_CODE_PI_BIN"))
+                .unwrap()
+                .unwrap();
+            assert!(args.contains(&bridge.as_os_str()));
+            #[cfg(target_os = "linux")]
+            {
+                assert_eq!(configured_bin, assets.join("claude-child.sh").as_os_str());
+                assert_eq!(
+                    env.get(std::ffi::OsStr::new("WORKBENCH_CLAUDE_EXEC"))
+                        .unwrap()
+                        .unwrap(),
+                    claude.as_os_str()
+                );
+                assert_eq!(
+                    args.contains(&assets.join("claude-warm.mjs").as_os_str()),
+                    warm
+                );
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                assert_eq!(configured_bin, claude.as_os_str());
+                assert!(!args.contains(&assets.join("claude-warm.mjs").as_os_str()));
+                assert!(!env.contains_key(std::ffi::OsStr::new("WORKBENCH_CLAUDE_EXEC")));
+            }
+        }
+    }
+
     #[cfg(feature = "test-supervisor")]
     #[test]
     fn test_supervisor_is_never_selected_without_explicit_configuration() {
@@ -4326,6 +4391,7 @@ mod tests {
     // section that asked. The catalog is now read once and shared until it is cleared or goes stale.
     // Provider keys reach Pi on fd 3 only (16 Dec): the child reads them there; its environment carries just the fd
     // marker, and a second, unrelated child started meanwhile inherits nothing.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn provider_keys_reach_a_launch_on_fd_3_and_never_its_environment() {
         let state = tempfile::tempdir().unwrap();
@@ -4382,6 +4448,7 @@ mod tests {
     }
 
     // ChatGPT review of dafc9f4: when keys are configured but cannot be passed, Pi must not start without them.
+    #[cfg(unix)]
     #[tokio::test]
     async fn pi_does_not_start_when_its_provider_keys_cannot_be_passed() {
         let failures: [(
@@ -4529,6 +4596,7 @@ printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","su
     }
 
     // A pipe smaller than the keys has no reader yet: fail at once instead of hanging.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_pipe_too_small_for_the_keys_is_an_error_not_a_hang() {
         use std::os::fd::AsRawFd;
@@ -5069,6 +5137,7 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         assert!(saved_tool_activity(&lines[..], Path::new("/tmp/other"), "one").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn private_abort_history_requires_one_regular_matching_transcript() {
         use std::os::unix::fs::symlink;

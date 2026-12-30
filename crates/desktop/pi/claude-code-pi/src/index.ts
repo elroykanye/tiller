@@ -1048,6 +1048,9 @@ function streamClaudeCode(
       });
       // A closed leader does not prove that descendants in its group have gone.
       await waitForTurnGroupExit(child);
+      if (stopping && process.platform !== "linux") {
+        throw new StopTerminationUnconfirmed("Claude stopped, but this platform could not confirm descendant cleanup.");
+      }
       settled = true;
       if (timer) clearTimeout(timer);
       options?.signal?.removeEventListener("abort", abort);

@@ -756,11 +756,13 @@ impl Engine {
             command.arg(flag);
         }
         if namespace == "claude-code-cli" {
-            command
-                .arg("--extension")
-                .arg(&self.claude_bridge)
-                .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
-                .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
+            super::configure_claude_bridge(
+                &mut command,
+                &self.assets,
+                &self.claude_bridge,
+                &self.claude,
+                false,
+            );
         }
         command
             .env("TILLER_SELECTED_MODEL", model)

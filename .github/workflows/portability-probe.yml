@@ -142,6 +142,8 @@ jobs:
           python-version: '3.12'
       - name: Install desktop UI dependencies
         run: npm ci --prefix web
+      - name: Verify Claude launch configuration
+        run: cargo test --locked -p tiller-providers claude_bridge_uses_a_host_compatible_executable
       - name: Build the macOS desktop and bundled runtime
         run: cargo build --locked --release -p tiller-desktop
       - name: Package the macOS candidate
@@ -174,6 +176,8 @@ jobs:
         run: npm ci --prefix web
       - name: Verify workspace state recovery
         run: cargo test --locked -p tiller-core host_sync_runs_after_each_published_state_without_rolling_it_back
+      - name: Verify Claude launch configuration
+        run: cargo test --locked -p tiller-providers claude_bridge_uses_a_host_compatible_executable
       - name: Build the Windows desktop and bundled runtime
         shell: pwsh
         run: ./scripts/build-windows-desktop.ps1

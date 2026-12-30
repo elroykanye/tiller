@@ -10433,7 +10433,7 @@ pub fn claude_executable() -> PathBuf {
     #[cfg(windows)]
     let executable = |path: &FsPath| path.is_file();
     #[cfg(windows)]
-    let names = ["claude.exe", "claude.cmd"];
+    let names = ["claude.exe"];
     #[cfg(not(windows))]
     let names = ["claude"];
     if let Some(path) = env::var_os("PATH").and_then(|path| {
