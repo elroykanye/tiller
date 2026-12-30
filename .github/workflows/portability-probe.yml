@@ -124,6 +124,8 @@ jobs:
           python-version: '3.12'
       - name: Install desktop UI dependencies
         run: npm ci --prefix web
+      - name: Verify workspace state recovery
+        run: cargo test --locked -p tiller-core host_sync_runs_after_each_published_state_without_rolling_it_back
       - name: Build the Windows desktop and bundled runtime
         shell: pwsh
         run: ./scripts/build-windows-desktop.ps1

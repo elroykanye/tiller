@@ -100,8 +100,10 @@ pub use tiller_core::workspace_backup::MAX_BACKUP_BYTES;
 use tiller_core::{
     Chat, ChatBranch, DeliveryMode, IntegrationReference, Message, Project, ProjectReference,
     ProjectRouting, Run, RunEnd, RunEvidence, RunFailure, RunPhase, RunStopIntent, RunStopReceipt,
-    RunToolActivity, VerificationPlan, Workbench, active, add_message, load, store,
+    RunToolActivity, VerificationPlan, Workbench, active, add_message,
 };
+#[cfg(test)]
+use tiller_core::{load, store};
 use tiller_integrations::{Integrations, Tool};
 pub use tiller_providers::PiRuntime;
 use tiller_providers::{Engine, ImageAttachment, ToolAccess, ToolEvent, TurnError};
@@ -296,7 +298,7 @@ fn persist(app: &App, data: &mut Workbench) -> io::Result<()> {
     let pending = notified.as_ref().unwrap_or(data);
     let mut snapshot = serde_json::to_value(pending)?;
     chat_titles::shown_view(&mut snapshot);
-    store(&app.file, pending)?;
+    tiller_core::store_with_directory_sync(&app.file, pending, sync_state_directory)?;
     if let Some(notified) = notified {
         let blocked = notified
             .runs
@@ -10578,7 +10580,7 @@ impl Runner {
             fs::write(fixture.join(name), bytes)?;
         }
         let file = runtime.join("state.json");
-        let mut data = load(&file)?;
+        let mut data = tiller_core::load_with_directory_sync(&file, sync_state_directory)?;
         native_sessions::hydrate(&tiller_native_sessions::Registry::at(&runtime), &mut data)?;
         for project in data
             .projects
@@ -10663,7 +10665,7 @@ impl Runner {
         if let Some(notified) = chat_workflow::coordination_notices(&data) {
             data = notified;
         }
-        store(&file, &data)?;
+        tiller_core::store_with_directory_sync(&file, &data, sync_state_directory)?;
         let integrations = Integrations::new(&runtime).map_err(io::Error::other)?;
         let connectors = tiller_connectors::Store::open(runtime.join("connectors"))?;
         let shells = tiller_terminal::Sessions::new(runtime.join("shell-history"));
