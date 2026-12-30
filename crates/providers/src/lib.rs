@@ -3040,8 +3040,20 @@ impl Engine {
                         },
                     )
                 }
-                .map_err(|_| TurnError::CleanupUnknown {
-                    metered_tokens: None,
+                .map_err(|error| match error {
+                    tiller_native_sessions::windows_job::TrackedSpawnError::NotStarted(error) => {
+                        TurnError::NotStarted {
+                            message: format!(
+                                "Provider process could not start ({:?}).",
+                                error.kind()
+                            ),
+                        }
+                    }
+                    tiller_native_sessions::windows_job::TrackedSpawnError::Uncertain(_) => {
+                        TurnError::CleanupUnknown {
+                            metered_tokens: None,
+                        }
+                    }
                 })?;
                 supervised_job = Some((job, notifications, pin));
                 child

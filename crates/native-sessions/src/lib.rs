@@ -543,6 +543,28 @@ mod claim_decision_tests {
 
     #[cfg(windows)]
     #[test]
+    fn missing_executable_is_known_not_to_have_started() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let mut command = tokio::process::Command::new(root.path().join("missing.exe"));
+            command.creation_flags(0x0000_0004);
+            // SAFETY: this command requests suspended startup and cannot break away.
+            let result = unsafe {
+                windows_job::ProcessJob::spawn_tracked_suspended(&mut command, |_| Ok(()))
+            };
+            assert!(matches!(
+                result,
+                Err(windows_job::TrackedSpawnError::NotStarted(_))
+            ));
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_job_descendant_fixture() {
         use std::time::{Duration, Instant};
         let Ok(role) = std::env::var("TILLER_JOB_FIXTURE_ROLE") else {

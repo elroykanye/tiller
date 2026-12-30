@@ -43,6 +43,14 @@ pub struct CompletedJob {
     pub(crate) child_start: String,
 }
 
+#[derive(Debug)]
+pub enum TrackedSpawnError {
+    /// No child code ran and no reservation handoff was attempted.
+    NotStarted(io::Error),
+    /// A reservation may exist or the child may have been resumed.
+    Uncertain(io::Error),
+}
+
 impl JobExitNotifications {
     fn wait(self, deadline: Instant) -> io::Result<CompletedJob> {
         const NEW_PROCESS: u32 = 6;
@@ -99,8 +107,8 @@ impl ProcessJob {
     pub unsafe fn spawn_tracked_suspended<G: Send + 'static>(
         command: &mut tokio::process::Command,
         before_resume: impl FnOnce(&tokio::process::Child) -> io::Result<G>,
-    ) -> io::Result<(tokio::process::Child, Self, JobExitNotifications, G)> {
-        let mut child = command.spawn()?;
+    ) -> Result<(tokio::process::Child, Self, JobExitNotifications, G), TrackedSpawnError> {
+        let mut child = command.spawn().map_err(TrackedSpawnError::NotStarted)?;
         let attached = (|| {
             let raw = child
                 .raw_handle()
@@ -116,7 +124,7 @@ impl ProcessJob {
                 tokio::spawn(async move {
                     let _ = child.wait().await;
                 });
-                return Err(error);
+                return Err(TrackedSpawnError::NotStarted(error));
             }
         };
         let retention = match before_resume(&child) {
@@ -128,7 +136,7 @@ impl ProcessJob {
                 tokio::spawn(async move {
                     let _ = child.wait().await;
                 });
-                return Err(error);
+                return Err(TrackedSpawnError::Uncertain(error));
             }
         };
         let resume = child
@@ -152,7 +160,7 @@ impl ProcessJob {
                     std::future::pending::<()>().await;
                 }
             });
-            return Err(error);
+            return Err(TrackedSpawnError::Uncertain(error));
         }
         Ok((child, job, notifications, retention))
     }
