@@ -14,6 +14,8 @@ on:
           - windows-editor
           - windows-desktop
           - macos-context
+          - macos-desktop
+          - linux-records
 
 permissions:
   contents: read
@@ -114,7 +116,7 @@ jobs:
           cargo test --manifest-path (Join-Path $root 'Cargo.toml') --target-dir (Join-Path $root 'target')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   macos-desktop-build:
-    if: "contains(github.event.head_commit.message, '[macos-desktop-build]')"
+    if: "contains(github.event.head_commit.message, '[macos-desktop-build]') || (github.event_name == 'workflow_dispatch' && inputs.probe == 'macos-desktop')"
     runs-on: macos-15-intel
     timeout-minutes: 45
     env:
@@ -604,7 +606,7 @@ jobs:
           printf '[package]\nname = "tiller-macos-settings-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nrustix = { version = "1", features = ["fs"] }\nserde_json = "1"\nsha2 = "0.10"\nuuid = { version = "1", features = ["v4"] }\ntempfile = "3"\n' > "$root/Cargo.toml"
           cargo test --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
   records-linux-proof:
-    if: "contains(github.event.head_commit.message, '[records-linux-proof]')"
+    if: "contains(github.event.head_commit.message, '[records-linux-proof]') || (github.event_name == 'workflow_dispatch' && inputs.probe == 'linux-records')"
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -617,6 +619,9 @@ jobs:
           node-version: '24'
       - name: Verify protected records and Linux compatibility
         run: |
+          cargo test --locked -p tiller-core host_sync_runs_after_each_published_state_without_rolling_it_back
+          cargo test --locked -p tiller-server --lib project::tests::tree_
+          cargo test --locked -p tiller-server --lib project::tests::editor_preserves_file_mode_and_rejects_stale_or_linked_saves
           cargo test --locked -p tiller-native-sessions secure_file::tests
           cargo test --locked -p tiller-connectors --lib
           cargo test --locked -p tiller-server record_paths::tests
