@@ -27,6 +27,36 @@ use windows_sys::Win32::{
 pub struct ProcessJob(OwnedHandle);
 
 impl ProcessJob {
+    /// Start a suspended child and attach it before allowing it to execute.
+    /// If attachment fails, request termination and arrange to reap the child.
+    ///
+    /// # Safety
+    /// The command must specify CREATE_SUSPENDED and must not permit job
+    /// breakaway. Its caller must run within a Tokio runtime.
+    pub unsafe fn spawn_suspended(
+        command: &mut tokio::process::Command,
+    ) -> io::Result<(tokio::process::Child, Self)> {
+        let mut child = command.spawn()?;
+        let result = match child.raw_handle() {
+            Some(raw) => {
+                // SAFETY: the caller guarantees suspended startup; the child
+                // and its process handle stay alive during attachment.
+                unsafe { Self::attach_and_resume_suspended(BorrowedHandle::borrow_raw(raw)) }
+            }
+            None => Err(io::Error::other("The child process handle is unavailable")),
+        };
+        match result {
+            Ok(job) => Ok((child, job)),
+            Err(error) => {
+                let _ = child.start_kill();
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+                Err(error)
+            }
+        }
+    }
+
     /// The caller must keep the process from running until attachment completes.
     pub fn attach(process: BorrowedHandle<'_>) -> io::Result<Self> {
         // SAFETY: both optional arguments are null; the new handle is checked below.

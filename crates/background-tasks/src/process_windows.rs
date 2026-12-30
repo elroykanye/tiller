@@ -2,7 +2,7 @@
 use super::{LaunchRequest, windows_command::WindowsTaskCommand};
 use std::{
     fs, io,
-    os::windows::io::{BorrowedHandle, OwnedHandle},
+    os::windows::io::OwnedHandle,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
 };
@@ -52,24 +52,8 @@ pub(super) fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = command.spawn()?;
-    let raw = child
-        .raw_handle()
-        .ok_or_else(|| io::Error::other("Task process handle is unavailable"))?;
-    // SAFETY: into_suspended created this child with CREATE_SUSPENDED, and it
-    // remains owned and unresumed until the job helper completes.
-    let result =
-        unsafe { ProcessJob::attach_and_resume_suspended(BorrowedHandle::borrow_raw(raw)) };
-    match result {
-        Ok(job) => Ok((child, job)),
-        Err(error) => {
-            let _ = child.start_kill();
-            tokio::spawn(async move {
-                let _ = child.wait().await;
-            });
-            Err(error)
-        }
-    }
+    // SAFETY: into_suspended adds CREATE_SUSPENDED and rejects breakaway.
+    unsafe { ProcessJob::spawn_suspended(&mut command) }
 }
 
 pub(super) fn stop(job: &ProcessJob) -> io::Result<()> {
