@@ -4,7 +4,7 @@
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
-    "build:desktop": "TILLER_DESKTOP_EXPORT=1 next build",
+    "build:desktop": "next build",
     "start": "next start --hostname 127.0.0.1",
     "check": "tsc --noEmit",
     "test": "vitest run"

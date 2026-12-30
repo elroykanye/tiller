@@ -92,6 +92,7 @@ pub(super) async fn watch(app: &Arc<App>, id: &str, w: FileWatch) -> Result<Valu
     start_process(app, id, Some(label), Some(w)).await
 }
 
+#[cfg(target_os = "linux")]
 async fn start_process(
     app: &Arc<App>,
     id: &str,
@@ -191,6 +192,16 @@ async fn start_process(
     Ok(
         json!({"task_id":task.task_id,"chat_id":id,"status":"accepted","phase":"awaiting_first_output"}),
     )
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn start_process(
+    _app: &Arc<App>,
+    _id: &str,
+    _command: Option<String>,
+    _watch: Option<FileWatch>,
+) -> Result<Value, String> {
+    Err("Background commands need a project-isolation backend for this platform; they cannot run yet.".into())
 }
 
 pub(super) async fn list(State(app): State<Arc<App>>, Path(id): Path<String>) -> ResultJson {
@@ -369,6 +380,7 @@ pub(super) async fn stop_owned(app: &App, chat: &str) -> Vec<Value> {
 pub(super) struct VerifyChange {
     revision: String,
 }
+#[cfg(target_os = "linux")]
 pub(super) async fn verify_change(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -470,6 +482,20 @@ pub(super) async fn verify_change(
         return Err(problem(e.to_string()));
     }
     Ok(Json(receipt))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) async fn verify_change(
+    State(app): State<Arc<App>>,
+    Path(_id): Path<String>,
+    headers: HeaderMap,
+    Json(_input): Json<VerifyChange>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    Err(error(
+        StatusCode::CONFLICT,
+        "Verification needs a project-isolation backend for this platform; it cannot run yet.",
+    ))
 }
 pub(super) async fn verification_tasks(
     State(app): State<Arc<App>>,

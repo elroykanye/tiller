@@ -129,6 +129,7 @@ fn team_dependency_approval_binds_call_input_epoch_and_lockfile() {
 #[cfg(unix)]
 pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
     let dir = app.runtime.join("native-v1");
+    #[cfg(unix)]
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -2384,6 +2385,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         .mode(0o700)
         .create(&directory)
         .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let _ledger_guards = tiller_native_sessions::windows_private_dir::ensure_tree(&directory)
+        .map_err(|e| e.to_string())?;
     let digest = format!("{:x}", Sha256::digest(call.request.as_bytes()));
     let journal = directory.join(format!("{digest}.json"));
     let fingerprint = format!(
@@ -2398,9 +2402,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     marker.as_file().sync_all().map_err(|e| e.to_string())?;
     match marker.persist_noclobber(&journal) {
-        Ok(_) => fs::File::open(&directory)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|e| e.to_string())?,
+        Ok(_) => super::sync_state_directory(&directory).map_err(|e| e.to_string())?,
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
             let prior: Value =
                 serde_json::from_reader(fs::File::open(&journal).map_err(|e| e.to_string())?)
