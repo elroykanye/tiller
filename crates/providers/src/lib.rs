@@ -13,6 +13,8 @@ pub use pi_runtime_controls::{
 mod pi_settings;
 mod pi_worker;
 mod project_config_paths;
+#[cfg(windows)]
+mod solo_windows;
 pub use pi_settings::{PiModelProfile, PiModelProfiles, PiSettings, Thinking};
 
 /// Metadata revision for change detection on Windows, including the filesystem change time.
@@ -3001,61 +3003,14 @@ impl Engine {
             }
             #[cfg(windows)]
             let mut child = if let Some(attempt) = supervised_attempt {
-                let registry = self.native_registry();
-                let guard =
-                    registry
-                        .lock_fresh_writer(transcript)
-                        .map_err(|_| {
-                            TurnError::NotStarted {
-                        message:
-                            "This session is still owned or needs recovery. No reply was started."
-                                .into(),
-                    }
-                        })?;
-                let pin = guard.pin_supervised_session().map_err(|_| {
-                    TurnError::NotStarted {
-                        message: "The session directory could not be safely retained. No reply was started."
-                            .into(),
-                    }
-                })?;
-                command.env("TILLER_ADMISSION_ATTEMPT", attempt);
-                command.env("TILLER_CLAUDE_JOB_OWNED", "1");
-                command.creation_flags(0x0000_0004); // CREATE_SUSPENDED
-                if let Some(started) = supervised_start {
-                    // A failure after resume cannot be described as not started.
-                    started.store(true, std::sync::atomic::Ordering::Release);
-                }
-                // SAFETY: the command starts suspended, breakaway is disabled,
-                // and the handoff records its identity before it is resumed.
-                let (child, job, notifications, pin) = unsafe {
-                    tiller_native_sessions::windows_job::ProcessJob::spawn_tracked_suspended(
-                        &mut command,
-                        |child| {
-                            let pid = child
-                                .id()
-                                .ok_or_else(|| std::io::Error::other("Missing child ID"))?;
-                            guard.mark_supervised_attempt(attempt, pid)?;
-                            drop(guard);
-                            Ok(pin)
-                        },
-                    )
-                }
-                .map_err(|error| match error {
-                    tiller_native_sessions::windows_job::TrackedSpawnError::NotStarted(error) => {
-                        TurnError::NotStarted {
-                            message: format!(
-                                "Provider process could not start ({:?}).",
-                                error.kind()
-                            ),
-                        }
-                    }
-                    tiller_native_sessions::windows_job::TrackedSpawnError::Uncertain(_) => {
-                        TurnError::CleanupUnknown {
-                            metered_tokens: None,
-                        }
-                    }
-                })?;
-                supervised_job = Some((job, notifications, pin));
+                let (child, tracked) = solo_windows::spawn(
+                    &mut command,
+                    &self.native_registry(),
+                    transcript,
+                    attempt,
+                    supervised_start,
+                )?;
+                supervised_job = Some(tracked);
                 child
             } else {
                 command.spawn().map_err(|e| TurnError::NotStarted {
@@ -3121,28 +3076,21 @@ impl Engine {
             })
         });
         #[cfg(windows)]
-        let (mut cleanup_start, mut supervisor_observer) =
-            if let Some((job, notifications, pin)) = supervised_job {
-                let helper = child.take().expect("supervised process exists");
-                let registry = self.native_registry();
-                let transcript = transcript.to_owned();
-                let attempt = supervised_attempt
+        let (mut cleanup_start, mut supervisor_observer) = if let Some(tracked) = supervised_job {
+            let helper = child.take().expect("supervised process exists");
+            let (start, observer) = solo_windows::observe(
+                tracked,
+                helper,
+                self.native_registry(),
+                transcript.to_owned(),
+                supervised_attempt
                     .expect("supervised attempt exists")
-                    .to_owned();
-                let (start, wait) = tokio::sync::oneshot::channel::<()>();
-                let observer = tokio::spawn(async move {
-                    wait.await.map_err(|_| {
-                        std::io::Error::other("The turn ended without a cleanup handoff")
-                    })?;
-                    let (_, proof) = job
-                        .wait_tracked(notifications, helper, Duration::from_secs(10))
-                        .await?;
-                    registry.finish_supervised_attempt(&transcript, &attempt, &proof, &pin)
-                });
-                (Some(start), Some(observer))
-            } else {
-                (None, None)
-            };
+                    .to_owned(),
+            );
+            (Some(start), Some(observer))
+        } else {
+            (None, None)
+        };
         let (live_registration, mut live_inputs) = if use_rpc {
             let (registration, inputs) = self.register_live_pi(session, turn_id);
             (Some(registration), Some(inputs))
