@@ -811,6 +811,10 @@ impl Engine {
                 "native-shell.mjs",
                 include_str!("../assets/native-shell.mjs"),
             ),
+            (
+                "native-shell-linux.mjs",
+                include_str!("../assets/native-shell-linux.mjs"),
+            ),
             ("project_mounts.py", PROJECT_MOUNTS),
             ("docker_lane.py", include_str!("../assets/docker_lane.py")),
             ("local_git.py", include_str!("../assets/local_git.py")),
