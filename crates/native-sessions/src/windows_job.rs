@@ -94,35 +94,67 @@ impl ProcessJob {
     ///
     /// # Safety
     /// The command must specify CREATE_SUSPENDED and must not allow breakaway.
-    /// The callback must not resume the child. Its caller must run within a
-    /// Tokio runtime.
-    pub unsafe fn spawn_tracked_suspended(
+    /// The callback must not resume the child and must return the object that
+    /// keeps its reservation stable. The caller must run within a Tokio runtime.
+    pub unsafe fn spawn_tracked_suspended<G: Send + 'static>(
         command: &mut tokio::process::Command,
-        before_resume: impl FnOnce(&tokio::process::Child) -> io::Result<()>,
-    ) -> io::Result<(tokio::process::Child, Self, JobExitNotifications)> {
+        before_resume: impl FnOnce(&tokio::process::Child) -> io::Result<G>,
+    ) -> io::Result<(tokio::process::Child, Self, JobExitNotifications, G)> {
         let mut child = command.spawn()?;
-        let result = (|| {
+        let attached = (|| {
             let raw = child
                 .raw_handle()
                 .ok_or_else(|| io::Error::other("The child process handle is unavailable"))?;
             // SAFETY: the caller guarantees suspended startup without breakaway.
             let process = unsafe { BorrowedHandle::borrow_raw(raw) };
-            let (job, notifications) = unsafe { Self::attach_tracked(process) }?;
-            before_resume(&child)?;
-            // SAFETY: the handoff has not resumed the process.
-            unsafe { Self::resume_suspended(process) }?;
-            Ok((job, notifications))
+            unsafe { Self::attach_tracked(process) }
         })();
-        match result {
-            Ok((job, notifications)) => Ok((child, job, notifications)),
+        let (job, notifications) = match attached {
+            Ok(attached) => attached,
             Err(error) => {
                 let _ = child.start_kill();
                 tokio::spawn(async move {
                     let _ = child.wait().await;
                 });
-                Err(error)
+                return Err(error);
             }
+        };
+        let retention = match before_resume(&child) {
+            Ok(retention) => retention,
+            Err(error) => {
+                // The child has not run; dropping the job requests termination.
+                drop(job);
+                let _ = child.start_kill();
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+                return Err(error);
+            }
+        };
+        let resume = child
+            .raw_handle()
+            .ok_or_else(|| io::Error::other("The child process handle is unavailable"))
+            .and_then(|raw| {
+                // SAFETY: the handoff has not resumed the process.
+                unsafe { Self::resume_suspended(BorrowedHandle::borrow_raw(raw)) }
+            });
+        if let Err(error) = resume {
+            let _ = job.terminate();
+            tokio::spawn(async move {
+                // Keep the caller's session pin until this exact job settles.
+                let _retention = retention;
+                if job
+                    .wait_tracked(notifications, child, Duration::from_secs(15))
+                    .await
+                    .is_err()
+                {
+                    // Without evidence, keep the pin for the life of the service.
+                    std::future::pending::<()>().await;
+                }
+            });
+            return Err(error);
         }
+        Ok((child, job, notifications, retention))
     }
 
     /// Wait for the original child and the job's all-processes-exited event.

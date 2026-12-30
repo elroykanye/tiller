@@ -502,7 +502,7 @@ mod claim_decision_tests {
                 .stderr(Stdio::null())
                 .creation_flags(0x0000_0004);
             // SAFETY: the child starts suspended and the callback only records its identity.
-            let (mut child, job, notifications) = unsafe {
+            let (mut child, job, notifications, pin) = unsafe {
                 windows_job::ProcessJob::spawn_tracked_suspended(&mut command, |child| {
                     guard.mark_supervised_attempt(
                         &attempt,
@@ -511,7 +511,7 @@ mod claim_decision_tests {
                             .ok_or_else(|| io::Error::other("Missing child ID"))?,
                     )?;
                     drop(guard);
-                    Ok(())
+                    Ok(pin)
                 })
             }
             .unwrap();
@@ -619,7 +619,7 @@ mod claim_decision_tests {
                 .stderr(Stdio::null())
                 .creation_flags(0x0000_0004);
             // SAFETY: the child starts suspended and the callback only records its identity.
-            let (child, job, notifications) = unsafe {
+            let (child, job, notifications, pin) = unsafe {
                 windows_job::ProcessJob::spawn_tracked_suspended(&mut command, |child| {
                     guard.mark_supervised_attempt(
                         &attempt,
@@ -628,7 +628,7 @@ mod claim_decision_tests {
                             .ok_or_else(|| io::Error::other("Missing child ID"))?,
                     )?;
                     drop(guard);
-                    Ok(())
+                    Ok(pin)
                 })
             }
             .unwrap();

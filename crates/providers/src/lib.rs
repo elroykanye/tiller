@@ -3002,13 +3002,16 @@ impl Engine {
             #[cfg(windows)]
             let mut child = if let Some(attempt) = supervised_attempt {
                 let registry = self.native_registry();
-                let guard = registry.lock_fresh_writer(transcript).map_err(|_| {
-                    TurnError::NotStarted {
+                let guard =
+                    registry
+                        .lock_fresh_writer(transcript)
+                        .map_err(|_| {
+                            TurnError::NotStarted {
                         message:
                             "This session is still owned or needs recovery. No reply was started."
                                 .into(),
                     }
-                })?;
+                        })?;
                 let pin = guard.pin_supervised_session().map_err(|_| {
                     TurnError::NotStarted {
                         message: "The session directory could not be safely retained. No reply was started."
@@ -3024,7 +3027,7 @@ impl Engine {
                 }
                 // SAFETY: the command starts suspended, breakaway is disabled,
                 // and the handoff records its identity before it is resumed.
-                let (child, job, notifications) = unsafe {
+                let (child, job, notifications, pin) = unsafe {
                     tiller_native_sessions::windows_job::ProcessJob::spawn_tracked_suspended(
                         &mut command,
                         |child| {
@@ -3033,7 +3036,7 @@ impl Engine {
                                 .ok_or_else(|| std::io::Error::other("Missing child ID"))?;
                             guard.mark_supervised_attempt(attempt, pid)?;
                             drop(guard);
-                            Ok(())
+                            Ok(pin)
                         },
                     )
                 }
