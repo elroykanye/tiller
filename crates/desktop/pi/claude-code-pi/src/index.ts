@@ -598,7 +598,10 @@ function stageSystemPrompt(prompt: string): string {
   const existing = stagedSystemPrompts.get(digest);
   if (existing) return existing;
   if (!systemPromptDirectory) {
-    const directory = mkdtempSync(join(tmpdir(), "tiller-claude-prompt-"));
+    // Tiller supplies a private ACL-protected root on Windows, where mode bits
+    // alone cannot make files in the system temporary directory private.
+    const root = process.platform === "win32" ? process.env.TILLER_CLAUDE_PROMPT_ROOT || tmpdir() : tmpdir();
+    const directory = mkdtempSync(join(root, "tiller-claude-prompt-"));
     systemPromptDirectory = directory;
     process.once("exit", () => {
       try { rmSync(directory, { recursive: true, force: true }); } catch { /* process is already exiting */ }

@@ -688,8 +688,13 @@ fn configure_claude_bridge(
     #[cfg(not(target_os = "linux"))]
     command.env("CLAUDE_CODE_PI_BIN", claude);
     #[cfg(windows)]
-    if let Some(script) = windows_claude_npm_script(claude) {
-        command.env("CLAUDE_CODE_PI_SCRIPT", script);
+    {
+        // Windows ignores Unix mode bits; this directory has an inherited
+        // user-only ACL established by Engine::new.
+        command.env("TILLER_CLAUDE_PROMPT_ROOT", assets);
+        if let Some(script) = windows_claude_npm_script(claude) {
+            command.env("CLAUDE_CODE_PI_SCRIPT", script);
+        }
     }
 }
 
@@ -4408,6 +4413,13 @@ mod tests {
                 assert!(!args.contains(&assets.join("claude-warm.mjs").as_os_str()));
                 assert!(!env.contains_key(std::ffi::OsStr::new("WORKBENCH_CLAUDE_EXEC")));
             }
+            #[cfg(windows)]
+            assert_eq!(
+                env.get(std::ffi::OsStr::new("TILLER_CLAUDE_PROMPT_ROOT"))
+                    .unwrap()
+                    .unwrap(),
+                assets.as_os_str()
+            );
         }
     }
 

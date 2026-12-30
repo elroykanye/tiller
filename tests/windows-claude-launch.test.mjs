@@ -38,7 +38,7 @@ process.stdin.on('end', () => {
     '--no-extensions', '--no-tools', '--extension', bridge, '--provider', 'claude-code-cli', '--model', 'sonnet'], {
     cwd: tmp,
     env: { ...process.env, HOME: tmp, USERPROFILE: tmp, PI_CODING_AGENT_DIR: tmp,
-      CLAUDE_CODE_PI_BIN: shim, CLAUDE_CODE_PI_SCRIPT: fixture },
+      CLAUDE_CODE_PI_BIN: shim, CLAUDE_CODE_PI_SCRIPT: fixture, TILLER_CLAUDE_PROMPT_ROOT: tmp },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -59,6 +59,8 @@ process.stdin.on('end', () => {
     assert.ok(JSON.stringify(result).includes('Windows fixture reply'), JSON.stringify(result));
     const received = JSON.parse(await readFile(log, 'utf8'));
     assert.ok(received.args.includes('--print') || received.args.includes('-p'));
+    const promptIndex = received.args.indexOf('--append-system-prompt-file');
+    assert.ok(promptIndex >= 0 && received.args[promptIndex + 1].startsWith(tmp));
     assert.ok(received.input.includes('A literal & and spaces'));
     await assert.rejects(readFile(marker), error => error.code === 'ENOENT');
   } finally {
