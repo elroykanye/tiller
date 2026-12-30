@@ -120,7 +120,7 @@ impl ManagedWriterGuard {
             ));
         }
         let process_start = process_identity::start(child_pid)?;
-        let mut marker = windows_private_dir::create_new_file(
+        let mut marker = windows_private_dir::create_session_file(
             &self._directory,
             std::ffi::OsStr::new("admission-unresolved.json"),
         )?;
