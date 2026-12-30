@@ -506,6 +506,125 @@ mod claim_decision_tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_job_descendant_fixture() {
+        use std::time::{Duration, Instant};
+        let Ok(role) = std::env::var("TILLER_JOB_FIXTURE_ROLE") else {
+            return;
+        };
+        let root = PathBuf::from(std::env::var_os("TILLER_JOB_FIXTURE_DIR").unwrap());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        if role == "leader" {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "claim_decision_tests::windows_job_descendant_fixture",
+                    "--nocapture",
+                ])
+                .env("TILLER_JOB_FIXTURE_ROLE", "child")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            while !root.join("child-ready").exists() {
+                assert!(Instant::now() < deadline, "child did not start");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        } else if role == "child" {
+            fs::write(root.join("child-ready"), b"ready").unwrap();
+            while !root.join("release").exists() {
+                assert!(Instant::now() < deadline, "child was not released");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        } else {
+            panic!("invalid fixture role");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reservation_survives_the_leader_until_the_child_exits() {
+        use std::{
+            os::windows::io::{AsRawHandle, BorrowedHandle},
+            process::Stdio,
+            time::Duration,
+        };
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let registry = Registry::at(&root.path().join("profile"));
+            let session = registry.create(root.path()).unwrap();
+            let guard = registry.lock_fresh_writer(&session.id).unwrap();
+            let attempt = Uuid::new_v4().to_string();
+            let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "claim_decision_tests::windows_job_descendant_fixture",
+                    "--nocapture",
+                ])
+                .env("TILLER_JOB_FIXTURE_ROLE", "leader")
+                .env("TILLER_JOB_FIXTURE_DIR", root.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0000_0004);
+            // SAFETY: the child starts suspended and the callback only records its identity.
+            let (child, job, notifications) = unsafe {
+                windows_job::ProcessJob::spawn_tracked_suspended(&mut command, |child| {
+                    guard.mark_supervised_attempt(
+                        &attempt,
+                        child
+                            .id()
+                            .ok_or_else(|| io::Error::other("Missing child ID"))?,
+                    )?;
+                    drop(guard);
+                    Ok(())
+                })
+            }
+            .unwrap();
+            // SAFETY: the child owns the live handle while it is duplicated.
+            let leader = unsafe { BorrowedHandle::borrow_raw(child.raw_handle().unwrap()) }
+                .try_clone_to_owned()
+                .unwrap();
+            let wait =
+                tokio::spawn(job.wait_tracked(notifications, child, Duration::from_secs(15)));
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    // SAFETY: the retained handle remains live for this nonblocking wait.
+                    if root.path().join("child-ready").exists()
+                        && unsafe { WaitForSingleObject(leader.as_raw_handle(), 0) }
+                            == WAIT_OBJECT_0
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                !wait.is_finished(),
+                "job completed while its child was still running"
+            );
+            assert!(registry.lock_fresh_writer(&session.id).is_err());
+            fs::write(root.path().join("release"), b"release").unwrap();
+            let (status, proof) = wait.await.unwrap().unwrap();
+            assert!(status.success());
+            registry
+                .finish_supervised_attempt(&session.id, &attempt, &proof)
+                .unwrap();
+            assert!(registry.lock_fresh_writer(&session.id).is_ok());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn fresh_writer_pins_session_and_respects_existing_admission() {
         let root = tempfile::tempdir().unwrap();
         let registry = Registry::at(&root.path().join("profile"));
