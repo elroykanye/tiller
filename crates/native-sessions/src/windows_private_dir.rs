@@ -378,6 +378,14 @@ pub(crate) fn create_session_file(
     open_private_file_relative(directory, name, PrivateFileMode::SessionStage)
 }
 
+/// Create a reservation marker whose retained handle can remove an incomplete write.
+pub(crate) fn create_session_marker(
+    directory: &OwnedHandle,
+    name: &std::ffi::OsStr,
+) -> io::Result<std::fs::File> {
+    open_private_file_relative(directory, name, PrivateFileMode::Marker)
+}
+
 /// Open a session lock through an already retained private directory handle.
 /// The handle is opened without delete sharing and must remain alive while
 /// the caller holds the lock. This does not make unrelated path-based access
@@ -445,6 +453,7 @@ pub(crate) fn remove_held_file(file: &std::fs::File) -> io::Result<()> {
 enum PrivateFileMode {
     Create,
     SessionStage,
+    Marker,
     Lock,
     Append,
     Recovery,
@@ -522,7 +531,7 @@ fn open_private_file_relative(
                 } else {
                     0
                 }
-                | if mode == PrivateFileMode::Remove {
+                | if matches!(mode, PrivateFileMode::Remove | PrivateFileMode::Marker) {
                     DELETE
                 } else {
                     0
@@ -533,14 +542,19 @@ fn open_private_file_relative(
             FILE_ATTRIBUTE_NORMAL,
             if matches!(
                 mode,
-                PrivateFileMode::Create | PrivateFileMode::SessionStage | PrivateFileMode::Remove
+                PrivateFileMode::Create
+                    | PrivateFileMode::SessionStage
+                    | PrivateFileMode::Marker
+                    | PrivateFileMode::Remove
             ) {
                 FILE_SHARE_READ
             } else {
                 FILE_SHARE_READ | FILE_SHARE_WRITE
             },
             match mode {
-                PrivateFileMode::Create | PrivateFileMode::SessionStage => FILE_CREATE,
+                PrivateFileMode::Create
+                | PrivateFileMode::SessionStage
+                | PrivateFileMode::Marker => FILE_CREATE,
                 PrivateFileMode::Lock => FILE_OPEN_IF,
                 PrivateFileMode::Append
                 | PrivateFileMode::Recovery

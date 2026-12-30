@@ -141,24 +141,36 @@ impl ManagedWriterGuard {
         }
         let process_start = process_identity::start(child_pid)?;
         let (volume, file_id) = windows_private_dir::identity(&self._directory)?;
-        let mut marker = windows_private_dir::create_session_file(
+        let mut marker = windows_private_dir::create_session_marker(
             &self._directory,
             std::ffi::OsStr::new("admission-unresolved.json"),
         )?;
-        serde_json::to_writer(
-            &mut marker,
-            &serde_json::json!({
-                "version": 1,
-                "session": self.session_id,
-                "attempt": attempt,
-                "child_pid": child_pid,
-                "child_start": process_start,
-                "directory_volume": volume,
-                "directory_file_id": file_id,
-            }),
-        )?;
-        marker.sync_all()?;
-        windows_private_dir::sync_held_directory(&self._directory)
+        let result = (|| -> io::Result<()> {
+            serde_json::to_writer(
+                &mut marker,
+                &serde_json::json!({
+                    "version": 1,
+                    "session": self.session_id,
+                    "attempt": attempt,
+                    "child_pid": child_pid,
+                    "child_start": process_start,
+                    "directory_volume": volume,
+                    "directory_file_id": file_id,
+                }),
+            )?;
+            marker.sync_all()?;
+            windows_private_dir::sync_held_directory(&self._directory)
+        })();
+        if result.is_err() {
+            // This process is still suspended and the writer guard is held.
+            // Remove only the marker created by this call; failure leaves it
+            // in place so another writer cannot assume the attempt is clear.
+            if windows_private_dir::remove_held_file(&marker).is_ok() {
+                drop(marker);
+                let _ = windows_private_dir::sync_held_directory(&self._directory);
+            }
+        }
+        result
     }
 
     /// Read bounded metadata without following a replaced session file.
@@ -503,16 +515,20 @@ mod claim_decision_tests {
                 .creation_flags(0x0000_0004);
             // SAFETY: the child starts suspended and the callback only records its identity.
             let (mut child, job, notifications, pin) = unsafe {
-                windows_job::ProcessJob::spawn_tracked_suspended(&mut command, |child| {
-                    guard.mark_supervised_attempt(
-                        &attempt,
-                        child
-                            .id()
-                            .ok_or_else(|| io::Error::other("Missing child ID"))?,
-                    )?;
-                    drop(guard);
-                    Ok(pin)
-                })
+                windows_job::ProcessJob::spawn_tracked_suspended(
+                    &mut command,
+                    |child| {
+                        guard.mark_supervised_attempt(
+                            &attempt,
+                            child
+                                .id()
+                                .ok_or_else(|| io::Error::other("Missing child ID"))?,
+                        )?;
+                        drop(guard);
+                        Ok(pin)
+                    },
+                    |_, _| Ok(()),
+                )
             }
             .unwrap();
             let mut input = child.stdin.take().unwrap();
@@ -554,7 +570,11 @@ mod claim_decision_tests {
             command.creation_flags(0x0000_0004);
             // SAFETY: this command requests suspended startup and cannot break away.
             let result = unsafe {
-                windows_job::ProcessJob::spawn_tracked_suspended(&mut command, |_| Ok(()))
+                windows_job::ProcessJob::spawn_tracked_suspended(
+                    &mut command,
+                    |_| Ok(()),
+                    |_, _| Ok(()),
+                )
             };
             assert!(matches!(
                 result,
@@ -642,16 +662,20 @@ mod claim_decision_tests {
                 .creation_flags(0x0000_0004);
             // SAFETY: the child starts suspended and the callback only records its identity.
             let (child, job, notifications, pin) = unsafe {
-                windows_job::ProcessJob::spawn_tracked_suspended(&mut command, |child| {
-                    guard.mark_supervised_attempt(
-                        &attempt,
-                        child
-                            .id()
-                            .ok_or_else(|| io::Error::other("Missing child ID"))?,
-                    )?;
-                    drop(guard);
-                    Ok(pin)
-                })
+                windows_job::ProcessJob::spawn_tracked_suspended(
+                    &mut command,
+                    |child| {
+                        guard.mark_supervised_attempt(
+                            &attempt,
+                            child
+                                .id()
+                                .ok_or_else(|| io::Error::other("Missing child ID"))?,
+                        )?;
+                        drop(guard);
+                        Ok(pin)
+                    },
+                    |_, _| Ok(()),
+                )
             }
             .unwrap();
             // SAFETY: the child owns the live handle while it is duplicated.

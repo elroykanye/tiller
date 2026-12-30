@@ -16,6 +16,7 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
     operations:{
       exec(command,cwd,options){
         if(realpathSync(cwd)!==root)throw Error('The command is outside the open project folder.');
+        if(process.platform!=='linux')throw Error('Project command isolation is not available on this platform yet. The command was not run.');
         if(dockerImage){
           const runner=fileURLToPath(new URL('./docker_lane.py',import.meta.url));
           const argv=['/usr/bin/python3','-I','-S',runner,root,dockerImage,command];

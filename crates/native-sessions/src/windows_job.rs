@@ -104,9 +104,12 @@ impl ProcessJob {
     /// The command must specify CREATE_SUSPENDED and must not allow breakaway.
     /// The callback must not resume the child and must return the object that
     /// keeps its reservation stable. The caller must run within a Tokio runtime.
+    /// If resuming fails, cleanup is called only after the tracked job exits;
+    /// it must remove only the reservation identified by the supplied proof.
     pub unsafe fn spawn_tracked_suspended<G: Send + 'static>(
         command: &mut tokio::process::Command,
         before_resume: impl FnOnce(&tokio::process::Child) -> io::Result<G>,
+        after_failed_resume: impl Fn(&G, &CompletedJob) -> io::Result<()> + Send + 'static,
     ) -> Result<(tokio::process::Child, Self, JobExitNotifications, G), TrackedSpawnError> {
         let mut child = command.spawn().map_err(TrackedSpawnError::NotStarted)?;
         let attached = (|| {
@@ -150,15 +153,31 @@ impl ProcessJob {
             let _ = job.terminate();
             tokio::spawn(async move {
                 // Keep the caller's session pin until this exact job settles.
-                let _retention = retention;
-                if job
+                let completion = job
                     .wait_tracked(notifications, child, Duration::from_secs(15))
-                    .await
-                    .is_err()
-                {
+                    .await;
+                let mut cleared = false;
+                if let Ok((_, proof)) = completion {
+                    // A concurrent reader may briefly hold the admission lock.
+                    // Retry only that transient conflict, with the same proof and pin.
+                    for _ in 0..20 {
+                        match after_failed_resume(&retention, &proof) {
+                            Ok(()) => {
+                                cleared = true;
+                                break;
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+                if !cleared {
                     // Without evidence, keep the pin for the life of the service.
                     std::future::pending::<()>().await;
                 }
+                drop(retention);
             });
             return Err(TrackedSpawnError::Uncertain(error));
         }

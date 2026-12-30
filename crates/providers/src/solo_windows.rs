@@ -49,15 +49,29 @@ pub(super) fn spawn(
     }
     // SAFETY: the command starts suspended without breakaway; the callback
     // records the exact child before releasing its reservation.
+    let cleanup_registry = registry.clone();
+    let cleanup_transcript = transcript.to_owned();
+    let cleanup_attempt = attempt.to_owned();
     let (child, job, notifications, pin) = unsafe {
-        ProcessJob::spawn_tracked_suspended(command, |child| {
-            let pid = child
-                .id()
-                .ok_or_else(|| io::Error::other("Missing child ID"))?;
-            guard.mark_supervised_attempt(attempt, pid)?;
-            drop(guard);
-            Ok(pin)
-        })
+        ProcessJob::spawn_tracked_suspended(
+            command,
+            |child| {
+                let pid = child
+                    .id()
+                    .ok_or_else(|| io::Error::other("Missing child ID"))?;
+                guard.mark_supervised_attempt(attempt, pid)?;
+                drop(guard);
+                Ok(pin)
+            },
+            move |pin, proof| {
+                cleanup_registry.finish_supervised_attempt(
+                    &cleanup_transcript,
+                    &cleanup_attempt,
+                    proof,
+                    pin,
+                )
+            },
+        )
     }
     .map_err(|error| match error {
         TrackedSpawnError::NotStarted(error) => TurnError::NotStarted {
