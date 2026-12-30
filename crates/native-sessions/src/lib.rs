@@ -4,9 +4,9 @@ pub mod mail_filename;
 pub mod process_identity;
 mod secure_file;
 #[cfg(windows)]
-pub mod windows_job;
-#[cfg(windows)]
 pub mod windows_file_revision;
+#[cfg(windows)]
+pub mod windows_job;
 #[cfg(windows)]
 pub mod windows_pipe;
 #[cfg(windows)]
@@ -107,6 +107,37 @@ pub struct ManagedWriterGuard {
 }
 
 impl ManagedWriterGuard {
+    /// Persist a Windows process identity associated with an attempt. The
+    /// caller must retain the suspended child while creating this marker.
+    /// The marker continues to block new writers if the supervising process
+    /// exits before it can prove that the job has finished.
+    #[cfg(windows)]
+    pub fn mark_supervised_attempt(&self, attempt: &str, child_pid: u32) -> io::Result<()> {
+        if Uuid::parse_str(attempt).is_err() || child_pid == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid supervised attempt identity",
+            ));
+        }
+        let process_start = process_identity::start(child_pid)?;
+        let mut marker = windows_private_dir::create_new_file(
+            &self._directory,
+            std::ffi::OsStr::new("admission-unresolved.json"),
+        )?;
+        serde_json::to_writer(
+            &mut marker,
+            &serde_json::json!({
+                "version": 1,
+                "session": self.session_id,
+                "attempt": attempt,
+                "child_pid": child_pid,
+                "child_start": process_start,
+            }),
+        )?;
+        marker.sync_all()?;
+        windows_private_dir::sync_held_directory(&self._directory)
+    }
+
     /// Read bounded metadata without following a replaced session file.
     #[cfg(windows)]
     pub fn read_session_file(&self, name: &str) -> io::Result<Vec<u8>> {
@@ -357,6 +388,39 @@ mod claim_decision_tests {
             io::ErrorKind::WouldBlock
         );
         assert_eq!(fs::read(unresolved).unwrap(), b"pending");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn supervised_attempt_marker_blocks_a_later_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::at(&root.path().join("profile"));
+        let session = registry.create(root.path()).unwrap();
+        let guard = registry.lock_fresh_writer(&session.id).unwrap();
+        let attempt = Uuid::new_v4().to_string();
+        let pid = std::process::id();
+        assert!(guard.mark_supervised_attempt("invalid", pid).is_err());
+        assert!(guard.mark_supervised_attempt(&attempt, 0).is_err());
+        guard.mark_supervised_attempt(&attempt, pid).unwrap();
+        assert!(guard.mark_supervised_attempt(&attempt, pid).is_err());
+        drop(guard);
+        assert_eq!(
+            registry
+                .lock_fresh_writer(&session.id)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let path = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("admission-unresolved.json");
+        let marker: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(marker["session"], session.id);
+        assert_eq!(marker["attempt"], attempt);
+        assert_eq!(marker["child_pid"], pid);
+        assert_eq!(marker["child_start"], process_identity::start(pid).unwrap());
     }
 
     #[cfg(windows)]
