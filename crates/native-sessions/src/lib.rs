@@ -447,6 +447,65 @@ mod claim_decision_tests {
 
     #[cfg(windows)]
     #[test]
+    fn completed_job_releases_only_its_matching_reservation() {
+        use std::{process::Stdio, time::Duration};
+        use tokio::io::AsyncWriteExt;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let registry = Registry::at(&root.path().join("profile"));
+            let session = registry.create(root.path()).unwrap();
+            let guard = registry.lock_fresh_writer(&session.id).unwrap();
+            let attempt = Uuid::new_v4().to_string();
+            let system = std::env::var_os("SystemRoot").unwrap();
+            let mut command =
+                tokio::process::Command::new(Path::new(&system).join("System32/cmd.exe"));
+            command
+                .args(["/D", "/C", "set /p X=&exit /b 0"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0000_0004);
+            // SAFETY: the child starts suspended and the callback only records its identity.
+            let (mut child, job, notifications) = unsafe {
+                windows_job::ProcessJob::spawn_tracked_suspended(&mut command, |child| {
+                    guard.mark_supervised_attempt(
+                        &attempt,
+                        child
+                            .id()
+                            .ok_or_else(|| io::Error::other("Missing child ID"))?,
+                    )?;
+                    drop(guard);
+                    Ok(())
+                })
+            }
+            .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let wait =
+                tokio::spawn(job.wait_tracked(notifications, child, Duration::from_secs(10)));
+            tokio::task::yield_now().await;
+            input.write_all(b"ready\r\n").await.unwrap();
+            drop(input);
+            let (status, proof) = wait.await.unwrap().unwrap();
+            assert!(status.success());
+            assert!(
+                registry
+                    .finish_supervised_attempt(&session.id, &Uuid::new_v4().to_string(), &proof)
+                    .is_err()
+            );
+            assert!(registry.lock_fresh_writer(&session.id).is_err());
+            registry
+                .finish_supervised_attempt(&session.id, &attempt, &proof)
+                .unwrap();
+            assert!(registry.lock_fresh_writer(&session.id).is_ok());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn fresh_writer_pins_session_and_respects_existing_admission() {
         let root = tempfile::tempdir().unwrap();
         let registry = Registry::at(&root.path().join("profile"));
@@ -1519,6 +1578,66 @@ impl Registry {
             ));
         }
         self.lock_writer_windows(id, Some(attempt))
+    }
+
+    /// Clear only the reservation matched by verified job completion.
+    #[cfg(windows)]
+    pub fn finish_supervised_attempt(
+        &self,
+        id: &str,
+        attempt: &str,
+        proof: &windows_job::CompletedJob,
+    ) -> io::Result<()> {
+        if Uuid::parse_str(attempt).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid attempt",
+            ));
+        }
+        let directory = windows_private_dir::open_session_directory(&self.directory(id)?)?;
+        let admission = windows_private_dir::open_lock_file(
+            &directory,
+            std::ffi::OsStr::new("admission.lock"),
+        )?;
+        admission.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Transcript is completing other work",
+            ),
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        let writer =
+            windows_private_dir::open_lock_file(&directory, std::ffi::OsStr::new("writer.lock"))?;
+        writer.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "Transcript has an active writer")
+            }
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        let mut marker = windows_private_dir::open_session_file_for_removal(
+            &directory,
+            std::ffi::OsStr::new("admission-unresolved.json"),
+        )?;
+        let mut bytes = Vec::new();
+        (&mut marker).take(16 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 16 * 1024 {
+            return Err(io::Error::other("Invalid session reservation"));
+        }
+        let value: Value = serde_json::from_slice(&bytes)?;
+        if value["version"] != 1
+            || value["session"] != id
+            || value["attempt"] != attempt
+            || value["child_pid"] != proof.child_pid
+            || value["child_start"] != proof.child_start
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Session reservation does not match the completed job",
+            ));
+        }
+        windows_private_dir::remove_held_file(&marker)?;
+        drop(marker);
+        windows_private_dir::sync_held_directory(&directory)
     }
 
     #[cfg(windows)]

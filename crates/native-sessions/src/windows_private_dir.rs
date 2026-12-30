@@ -41,13 +41,13 @@ use windows_sys::{
             TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser, WinBuiltinAdministratorsSid,
         },
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
-            FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-            FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            FILE_WRITE_DATA, FlushFileBuffers, GetFileInformationByHandle,
-            GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS,
-            VOLUME_NAME_GUID,
+            BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
+            FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, FileDispositionInfo,
+            FlushFileBuffers, GetFileInformationByHandle, GetFinalPathNameByHandleW, READ_CONTROL,
+            SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
         },
         System::IO::IO_STATUS_BLOCK,
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -416,6 +416,31 @@ pub(crate) fn open_session_file_for_read(
     open_private_file_relative(directory, name, PrivateFileMode::Read)
 }
 
+/// Open the exact private session file for reading and handle-based removal.
+pub(crate) fn open_session_file_for_removal(
+    directory: &OwnedHandle,
+    name: &std::ffi::OsStr,
+) -> io::Result<std::fs::File> {
+    open_private_file_relative(directory, name, PrivateFileMode::Remove)
+}
+
+pub(crate) fn remove_held_file(file: &std::fs::File) -> io::Result<()> {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the file handle is live and the disposition has the required layout.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrivateFileMode {
     Create,
@@ -424,6 +449,7 @@ enum PrivateFileMode {
     Append,
     Recovery,
     Read,
+    Remove,
 }
 
 fn open_private_file_relative(
@@ -476,7 +502,7 @@ fn open_private_file_relative(
     let status = unsafe {
         NtCreateFile(
             &mut raw,
-            (if mode == PrivateFileMode::Read {
+            (if matches!(mode, PrivateFileMode::Read | PrivateFileMode::Remove) {
                 0
             } else if mode == PrivateFileMode::Append {
                 FILE_APPEND_DATA
@@ -487,9 +513,17 @@ fn open_private_file_relative(
                 | SYNCHRONIZE
                 | if matches!(
                     mode,
-                    PrivateFileMode::Lock | PrivateFileMode::Recovery | PrivateFileMode::Read
+                    PrivateFileMode::Lock
+                        | PrivateFileMode::Recovery
+                        | PrivateFileMode::Read
+                        | PrivateFileMode::Remove
                 ) {
                     FILE_READ_DATA
+                } else {
+                    0
+                }
+                | if mode == PrivateFileMode::Remove {
+                    DELETE
                 } else {
                     0
                 },
@@ -499,7 +533,7 @@ fn open_private_file_relative(
             FILE_ATTRIBUTE_NORMAL,
             if matches!(
                 mode,
-                PrivateFileMode::Create | PrivateFileMode::SessionStage
+                PrivateFileMode::Create | PrivateFileMode::SessionStage | PrivateFileMode::Remove
             ) {
                 FILE_SHARE_READ
             } else {
@@ -508,9 +542,10 @@ fn open_private_file_relative(
             match mode {
                 PrivateFileMode::Create | PrivateFileMode::SessionStage => FILE_CREATE,
                 PrivateFileMode::Lock => FILE_OPEN_IF,
-                PrivateFileMode::Append | PrivateFileMode::Recovery | PrivateFileMode::Read => {
-                    FILE_OPEN
-                }
+                PrivateFileMode::Append
+                | PrivateFileMode::Recovery
+                | PrivateFileMode::Read
+                | PrivateFileMode::Remove => FILE_OPEN,
             },
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             ptr::null(),
