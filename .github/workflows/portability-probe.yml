@@ -13,12 +13,22 @@ on:
         options:
           - windows-editor
           - windows-desktop
+          - windows-ui
           - macos-context
           - macos-desktop
           - linux-records
+      candidate-run:
+        description: Successful Windows build run ID (for windows-ui)
+        required: false
+        type: string
+      candidate-sha:
+        description: Source SHA of the Windows build (for windows-ui)
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   windows-editor-proof:
@@ -172,6 +182,48 @@ jobs:
           name: tiller-windows-desktop-${{ github.sha }}
           path: target/release/tiller.exe
           if-no-files-found: error
+          retention-days: 7
+  windows-desktop-ui:
+    if: "github.event_name == 'workflow_dispatch' && inputs.probe == 'windows-ui'"
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify candidate provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ inputs.candidate-run }}
+          CANDIDATE_SHA: ${{ inputs.candidate-sha }}
+        run: |
+          if ($env:CANDIDATE_RUN -notmatch '^\d+$' -or $env:CANDIDATE_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid candidate identity.' }
+          $candidate = gh api "repos/${{ github.repository }}/actions/runs/$env:CANDIDATE_RUN" | ConvertFrom-Json
+          if ($candidate.head_sha -ne $env:CANDIDATE_SHA -or $candidate.conclusion -ne 'success') { throw 'The candidate run does not match the successful source revision.' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: tiller-windows-desktop-${{ inputs.candidate-sha }}
+          path: ${{ runner.temp }}/tiller-candidate
+          run-id: ${{ inputs.candidate-run }}
+          github-token: ${{ github.token }}
+      - name: Exercise the candidate desktop
+        shell: pwsh
+        env:
+          CANDIDATE_RUN: ${{ inputs.candidate-run }}
+          CANDIDATE_SHA: ${{ inputs.candidate-sha }}
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'tiller-ui-evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $binary = Join-Path $env:RUNNER_TEMP 'tiller-candidate/tiller.exe'
+          $hash = (Get-FileHash -Algorithm SHA256 $binary).Hash.ToLowerInvariant()
+          "source=$env:CANDIDATE_SHA`nrun=$env:CANDIDATE_RUN`nsha256=$hash" | Set-Content -Encoding utf8 (Join-Path $evidence 'source.txt')
+          ./scripts/check-windows-desktop-ui.ps1 -Executable $binary -Evidence $evidence
+      - name: Preserve desktop evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiller-windows-ui-${{ inputs.candidate-sha }}
+          path: ${{ runner.temp }}/tiller-ui-evidence
+          if-no-files-found: warn
           retention-days: 7
   linux-pi-writer-proof:
     if: "contains(github.event.head_commit.message, '[linux-pi-writer-proof]')"
