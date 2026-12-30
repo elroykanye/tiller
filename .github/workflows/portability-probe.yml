@@ -178,6 +178,8 @@ jobs:
         run: cargo test --locked -p tiller-core host_sync_runs_after_each_published_state_without_rolling_it_back
       - name: Verify Claude launch configuration
         run: cargo test --locked -p tiller-providers claude_bridge_uses_a_host_compatible_executable
+      - name: Verify Windows npm Claude resolution
+        run: cargo test --locked -p tiller-providers windows_claude_npm_shim_resolves_only_the_expected_script
       - name: Build the Windows desktop and bundled runtime
         shell: pwsh
         run: ./scripts/build-windows-desktop.ps1

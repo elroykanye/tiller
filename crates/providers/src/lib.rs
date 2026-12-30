@@ -627,6 +627,39 @@ const SESSION_READ_TOOLS: &[&str] = &[
 ];
 pub const PROJECT_MOUNTS: &str = include_str!("../assets/project_mounts.py");
 
+/// Resolve the standard npm-installed Windows shim without running a batch file.
+#[cfg(windows)]
+pub fn windows_claude_npm_script(shim: &Path) -> Option<PathBuf> {
+    if !shim
+        .file_name()?
+        .to_str()?
+        .eq_ignore_ascii_case("claude.cmd")
+    {
+        return None;
+    }
+    let shim = if shim.is_file() {
+        shim.to_path_buf()
+    } else if shim.components().count() == 1 {
+        env::split_paths(&env::var_os("PATH")?)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(shim))
+            .find(|path| path.is_file())?
+    } else {
+        return None;
+    };
+    let script = shim
+        .parent()?
+        .join("node_modules")
+        .join("@anthropic-ai")
+        .join("claude-code")
+        .join("cli.js");
+    if !script.is_file() {
+        return None;
+    }
+    // Pi starts in the project directory, which may differ from Tiller's cwd.
+    script.canonicalize().ok()
+}
+
 fn configure_claude_bridge(
     command: &mut Command,
     assets: &Path,
@@ -644,13 +677,20 @@ fn configure_claude_bridge(
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (assets, warm);
-    command.arg("--extension").arg(bridge);
+    command
+        .arg("--extension")
+        .arg(bridge)
+        .env_remove("CLAUDE_CODE_PI_SCRIPT");
     #[cfg(target_os = "linux")]
     command
         .env("CLAUDE_CODE_PI_BIN", assets.join("claude-child.sh"))
         .env("WORKBENCH_CLAUDE_EXEC", claude);
     #[cfg(not(target_os = "linux"))]
     command.env("CLAUDE_CODE_PI_BIN", claude);
+    #[cfg(windows)]
+    if let Some(script) = windows_claude_npm_script(claude) {
+        command.env("CLAUDE_CODE_PI_SCRIPT", script);
+    }
 }
 
 const SESSION_PROJECT_TOOLS: &[&str] = &[
@@ -964,15 +1004,16 @@ impl Engine {
         #[cfg(windows)]
         let available = {
             let executable = |path: &Path| {
-                (path.is_file()
-                    && path
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .is_some_and(|extension| {
-                            ["exe", "com"]
-                                .iter()
-                                .any(|kind| extension.eq_ignore_ascii_case(kind))
-                        }))
+                windows_claude_npm_script(path).is_some()
+                    || (path.is_file()
+                        && path
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .is_some_and(|extension| {
+                                ["exe", "com"]
+                                    .iter()
+                                    .any(|kind| extension.eq_ignore_ascii_case(kind))
+                            }))
                     || path.extension().is_none() && path.with_extension("exe").is_file()
             };
             if self.claude.components().count() > 1 || self.claude.is_absolute() {
@@ -4368,6 +4409,43 @@ mod tests {
                 assert!(!env.contains_key(std::ffi::OsStr::new("WORKBENCH_CLAUDE_EXEC")));
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_claude_npm_shim_resolves_only_the_expected_script() {
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("claude.cmd");
+        std::fs::write(&shim, "fixture shim must not be executed").unwrap();
+        assert!(super::windows_claude_npm_script(&shim).is_none());
+        let script = root
+            .path()
+            .join("node_modules/@anthropic-ai/claude-code/cli.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "fixture").unwrap();
+        let script = script.canonicalize().unwrap();
+        assert_eq!(
+            super::windows_claude_npm_script(&shim),
+            Some(script.clone())
+        );
+        let mut command = tokio::process::Command::new("pi");
+        super::configure_claude_bridge(
+            &mut command,
+            root.path(),
+            Path::new("bridge.mjs"),
+            &shim,
+            true,
+        );
+        let env: std::collections::HashMap<_, _> = command.as_std().get_envs().collect();
+        assert_eq!(
+            env.get(std::ffi::OsStr::new("CLAUDE_CODE_PI_SCRIPT"))
+                .unwrap()
+                .unwrap(),
+            script.as_os_str()
+        );
+        let other = root.path().join("other.cmd");
+        std::fs::write(&other, "fixture").unwrap();
+        assert!(super::windows_claude_npm_script(&other).is_none());
     }
 
     #[cfg(feature = "test-supervisor")]

@@ -86,6 +86,13 @@ function claudeBin(): string {
   return process.env.CLAUDE_CODE_PI_BIN?.trim() || "claude";
 }
 
+// Tiller resolves a standard Windows npm shim to its JS entry point. Running
+// it with the bundled Node keeps arguments separate and never invokes cmd.exe.
+function claudeInvocation(args: string[]): [string, string[]] {
+  const script = process.platform === "win32" ? process.env.CLAUDE_CODE_PI_SCRIPT : undefined;
+  return script ? [process.execPath, [script, ...args]] : [claudeBin(), args];
+}
+
 /** Quote a value for the copy-paste commands we print; spawn() itself never goes through a shell. */
 function shellQuote(value: string): string {
   return /^[\w./:+,-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
@@ -690,7 +697,8 @@ function runCapture(
   timeoutMs = STATUS_TIMEOUT_MS,
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(claudeBin(), args, {
+    const [executable, actualArgs] = claudeInvocation(args);
+    const child = spawn(executable, actualArgs, {
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       env: { ...process.env },
     });
@@ -983,7 +991,8 @@ function streamClaudeCode(
       const detached = process.platform !== "win32";
       const args = buildClaudeArgs(model.id, reasoning, useStreamJson);
       args.push("--append-system-prompt-file", stageSystemPrompt(buildSystemPrompt(context)));
-      const child = spawn(claudeBin(), args, {
+      const [executable, actualArgs] = claudeInvocation(args);
+      const child = spawn(executable, actualArgs, {
         stdio: ["pipe", "pipe", "pipe"],
         env: { ...process.env },
         detached,

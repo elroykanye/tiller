@@ -10431,9 +10431,15 @@ pub fn claude_executable() -> PathBuf {
             .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
     };
     #[cfg(windows)]
-    let executable = |path: &FsPath| path.is_file();
+    let executable = |path: &FsPath| {
+        path.is_file()
+            && (!path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
+                || tiller_providers::windows_claude_npm_script(path).is_some())
+    };
     #[cfg(windows)]
-    let names = ["claude.exe"];
+    let names = ["claude.exe", "claude.cmd"];
     #[cfg(not(windows))]
     let names = ["claude"];
     if let Some(path) = env::var_os("PATH").and_then(|path| {
