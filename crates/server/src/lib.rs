@@ -13,6 +13,8 @@ mod connectors;
 mod continuity;
 mod decisions;
 mod external_mail;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod file_watch;
 mod fixture;
 #[cfg(windows)]
 mod gate_process_windows;
@@ -80,6 +82,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub use file_watch::run as run_internal_file_watch;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

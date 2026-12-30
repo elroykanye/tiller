@@ -28,6 +28,7 @@ jobs:
           Copy-Item crates/server/src/windows_rename.rs (Join-Path $root 'src/windows_rename.rs')
           Copy-Item crates/server/src/windows_project_roots.rs (Join-Path $root 'src/windows_project_roots.rs')
           Copy-Item crates/server/src/checkouts_windows.rs (Join-Path $root 'src/checkouts_windows.rs')
+          Copy-Item crates/server/src/file_watch.rs (Join-Path $root 'src/file_watch.rs')
           Copy-Item crates/server/src/project_editor_windows.rs (Join-Path $root 'src/project/editor.rs')
           Copy-Item crates/server/src/project_tree_windows.rs (Join-Path $root 'src/project/tree.rs')
           $native = (Join-Path $env:GITHUB_WORKSPACE 'crates/native-sessions').Replace('\','/')
@@ -41,6 +42,7 @@ jobs:
           cap-std = "=4.0.3"
           cap-fs-ext = "=4.0.3"
           sha2 = "=0.10.9"
+          chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
           tempfile = "3"
           uuid = { version = "1", features = ["v4"] }
           tokio = { version = "1", features = ["rt", "macros"] }
@@ -343,8 +345,10 @@ jobs:
           cp crates/server/src/guarded_file.rs "$root/src/storage.rs"
           cp crates/server/src/macos_project_paths.rs "$root/src/macos_project_paths.rs"
           cp crates/server/src/macos_checkouts.rs "$root/src/checkouts.rs"
-          printf 'mod storage;\nmod macos_project_paths;\nmod checkouts;\n' > "$root/src/lib.rs"
-          printf '[package]\nname = "tiller-macos-context-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nrustix = { version = "1", features = ["fs"] }\nlibc = "0.2"\ntempfile = "3"\ntokio = { version = "1", features = ["rt", "macros", "process", "time"] }\n' > "$root/Cargo.toml"
+          cp crates/server/src/project_path.rs "$root/src/project_path.rs"
+          cp crates/server/src/file_watch.rs "$root/src/file_watch.rs"
+          printf 'mod storage;\nmod macos_project_paths;\nmod project_path;\nmod file_watch;\nmod checkouts;\n' > "$root/src/lib.rs"
+          printf '[package]\nname = "tiller-macos-context-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nrustix = { version = "1", features = ["fs"] }\nlibc = "0.2"\ntempfile = "3"\nchrono = { version = "0.4", default-features = false, features = ["std", "clock"] }\ntokio = { version = "1", features = ["rt", "macros", "process", "time"] }\n' > "$root/Cargo.toml"
           cargo test --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
   windows-context-proof:
     if: "contains(github.event.head_commit.message, '[windows-context-proof]')"

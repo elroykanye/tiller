@@ -196,12 +196,82 @@ async fn start_process(
 
 #[cfg(not(target_os = "linux"))]
 async fn start_process(
-    _app: &Arc<App>,
-    _id: &str,
-    _command: Option<String>,
-    _watch: Option<FileWatch>,
+    app: &Arc<App>,
+    id: &str,
+    command: Option<String>,
+    watch: Option<FileWatch>,
 ) -> Result<Value, String> {
-    Err("Background commands need a project-isolation backend for this platform; they cannot run yet.".into())
+    let Some(watch) = watch else {
+        return Err("Background commands need a project-isolation backend for this platform; they cannot run yet.".into());
+    };
+    if let Some(reason) = super::operations::held(app) {
+        return Err(reason);
+    }
+    if !app.private_connector_host {
+        return Err("File watches require the native desktop.".into());
+    }
+    if !super::file_watch::valid_path(&watch.path) {
+        return Err("Choose a visible project-relative file.".into());
+    }
+    let root = {
+        let data = app.data.lock().await;
+        let project = data
+            .chats
+            .iter()
+            .find(|chat| chat.id == id && !chat.archived)
+            .and_then(|chat| {
+                data.projects.iter().find(|project| {
+                    Some(&project.id) == chat.project_id.as_ref()
+                        && !project.archived
+                        && project.backup_folder.is_none()
+                })
+            })
+            .ok_or("Open a local project in this chat.")?;
+        PathBuf::from(&project.root)
+    };
+    if root.canonicalize().ok().as_ref() != Some(&root) {
+        return Err("Locate the project folder before starting a watch.".into());
+    }
+    let executable = env::current_exe().map_err(|_| "The desktop file observer is unavailable.")?;
+    let expected = if cfg!(windows) {
+        "tiller.exe"
+    } else {
+        "tiller"
+    };
+    if !executable
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    {
+        return Err("The desktop file observer is unavailable.".into());
+    }
+    let mut observer = tiller_background_tasks::TaskCommand::new(executable);
+    observer
+        .arg("--internal-file-watch")
+        .arg(&root)
+        .arg(&watch.path)
+        .arg(watch.interval_seconds.to_string())
+        .arg(watch.timeout_seconds.to_string())
+        .env_clear();
+    #[cfg(windows)]
+    if let Some(system_root) = env::var_os("SystemRoot") {
+        observer.env("SystemRoot", system_root);
+    }
+    let request = LaunchRequest {
+        chat_id: id.into(),
+        project_dir: root,
+        script: command.ok_or("The watch description is missing.")?,
+    };
+    listen(app);
+    let task = app
+        .background
+        .manager
+        .launch_command(request, observer)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(
+        json!({"task_id":task.task_id,"chat_id":id,"status":"accepted","phase":"awaiting_first_output"}),
+    )
 }
 
 pub(super) async fn list(State(app): State<Arc<App>>, Path(id): Path<String>) -> ResultJson {

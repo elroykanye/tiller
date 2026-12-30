@@ -1,4 +1,5 @@
 mod checkouts_windows;
+mod file_watch;
 mod guarded_dir;
 mod project_path;
 mod windows_project_roots;

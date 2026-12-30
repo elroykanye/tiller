@@ -33,6 +33,11 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if argument.as_deref() == Some(OsStr::new("--internal-file-watch")) {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        std::process::exit(tiller_server::run_internal_file_watch(&args)?);
+    }
     #[cfg(windows)]
     if argument.as_deref() == Some(OsStr::new("--internal-verify-native-server")) {
         use std::{ffi::c_void, os::windows::io::BorrowedHandle};
