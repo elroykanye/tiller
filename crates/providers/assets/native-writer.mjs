@@ -192,7 +192,8 @@ export function installNativeWriter(Manager, dir, surface) {
     }
   }
   const epoch = randomUUID();
-  const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:process.pid, surface, attempt:inherited===undefined?undefined:expectedAttempt,
+  const activeAttempt=inherited!==undefined||windowsAddon?expectedAttempt:undefined;
+  const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:process.pid, surface, attempt:activeAttempt,
     boot:process.platform==='linux'?readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim():undefined,
     process_start:processStart(process.pid)};
   const heartbeat=()=>save(ownerPath,JSON.stringify({...owner,heartbeat_ms:Date.now()}),true);
@@ -210,7 +211,7 @@ export function installNativeWriter(Manager, dir, surface) {
   };
   const proto=Manager.prototype;
   const unqueuedUsage=new Set();
-  const writerLease={epoch,dir,attempt:inherited===undefined?undefined:expectedAttempt,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>pathExists(join(dir,'team-binding.json')),saveContext(value){save(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){save(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
+  const writerLease={epoch,dir,attempt:activeAttempt,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>pathExists(join(dir,'team-binding.json')),saveContext(value){save(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){save(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
   const setFile=proto._setSessionFile;
   proto._setSessionFile=function(path,...args){validate(path); return setFile.call(this,path,...args);};
   const create=proto.newSession;
