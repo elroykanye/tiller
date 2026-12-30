@@ -13,26 +13,27 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_NO_MORE_FILES, FILETIME, INVALID_HANDLE_VALUE},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
         },
         IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED},
         Threading::{
-            GetProcessId, GetProcessIdOfThread, OpenThread, ResumeThread,
+            GetProcessId, GetProcessIdOfThread, GetProcessTimes, OpenThread, ResumeThread,
             THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
         },
     },
 };
 
-pub struct ProcessJob(OwnedHandle);
+pub struct ProcessJob(OwnedHandle, Option<std::sync::Arc<()>>);
 
 /// Completion notifications belong to one job and its original child.
 pub struct JobExitNotifications {
     port: OwnedHandle,
     child_pid: u32,
     child_start: String,
+    owner: std::sync::Arc<()>,
 }
 
 /// Evidence created only after observing the original child's exit and the
@@ -132,8 +133,26 @@ impl ProcessJob {
         mut child: tokio::process::Child,
         timeout: Duration,
     ) -> io::Result<(std::process::ExitStatus, CompletedJob)> {
-        if child.id() != Some(notifications.child_pid)
-            || crate::process_identity::start(notifications.child_pid)? != notifications.child_start
+        let raw = child
+            .raw_handle()
+            .ok_or_else(|| io::Error::other("The tracked child handle is unavailable"))?;
+        let mut created = FILETIME::default();
+        let mut exited = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: the child handle and output structures remain live for this call.
+        let identified =
+            unsafe { GetProcessTimes(raw, &mut created, &mut exited, &mut kernel, &mut user) } != 0;
+        let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        let matching_job = self
+            .1
+            .as_ref()
+            .is_some_and(|owner| std::sync::Arc::ptr_eq(owner, &notifications.owner));
+        if !identified
+            || !matching_job
+            || unsafe { GetProcessId(raw) } != notifications.child_pid
+            || ticks == 0
+            || format!("windows:{ticks}") != notifications.child_start
         {
             return Err(io::Error::other("The tracked child changed"));
         }
@@ -203,7 +222,7 @@ impl ProcessJob {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(handle))
+        Ok(Self(handle, None))
     }
 
     fn assign(&self, process: BorrowedHandle<'_>) -> io::Result<()> {
@@ -237,7 +256,7 @@ impl ProcessJob {
             return Err(io::Error::last_os_error());
         }
         let port = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let job = Self::create()?;
+        let mut job = Self::create()?;
         let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
             CompletionKey: 1usize as *mut _,
             CompletionPort: port.as_raw_handle(),
@@ -261,12 +280,15 @@ impl ProcessJob {
         }
         let child_start = crate::process_identity::start(child_pid)?;
         job.assign(process)?;
+        let owner = std::sync::Arc::new(());
+        job.1 = Some(std::sync::Arc::clone(&owner));
         Ok((
             job,
             JobExitNotifications {
                 port,
                 child_pid,
                 child_start,
+                owner,
             },
         ))
     }

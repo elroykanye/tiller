@@ -2304,7 +2304,9 @@ impl Engine {
         delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
         if supervise {
-            if !cfg!(target_os = "linux") || self.supervisor_executable().is_none() {
+            if !(cfg!(windows)
+                || (cfg!(target_os = "linux") && self.supervisor_executable().is_some()))
+            {
                 return Err(TurnError::NotStarted { message: "This session cannot verify local cleanup on this installation. No reply was started.".into() });
             }
             tokio::time::timeout(
@@ -2532,7 +2534,15 @@ impl Engine {
                     && self.supervisor_executable().is_some()
                     && matches!(self.native_registry().owner(transcript), Ok(None))
             });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        let supervised_attempt = turn_id
+            .filter(|id| supervised_start.is_some() && uuid::Uuid::parse_str(id).is_ok())
+            .filter(|_| {
+                use_rpc
+                    && managed.is_some()
+                    && matches!(self.native_registry().owner(transcript), Ok(None))
+            });
+        #[cfg(not(any(target_os = "linux", windows)))]
         let supervised_attempt: Option<&str> = None;
         if supervised_start.is_some() && supervised_attempt.is_none() {
             return Err(TurnError::CleanupUnknown {
@@ -2552,7 +2562,7 @@ impl Engine {
         let mut command = self.prepare_runtime_for_attempt_framed(
             inventory || keep_worker,
             &runtime_options,
-            supervised_attempt.zip(managed.as_deref()),
+            None,
             key_frame.as_deref(),
         )?;
         #[cfg(unix)]
@@ -2947,6 +2957,8 @@ impl Engine {
             })?
         };
         let reused = parked.is_some();
+        #[cfg(windows)]
+        let mut supervised_job = None;
         let (
             mut child,
             stdout,
@@ -2987,6 +2999,50 @@ impl Engine {
             if let Some(file) = &binding {
                 command.env(WORKFLOW_FILE, file.path());
             }
+            #[cfg(windows)]
+            let mut child =
+                if let Some(attempt) = supervised_attempt {
+                    let registry = self.native_registry();
+                    let guard = registry.lock_fresh_writer(transcript).map_err(|_| {
+                        TurnError::NotStarted {
+                        message:
+                            "This session is still owned or needs recovery. No reply was started."
+                                .into(),
+                    }
+                    })?;
+                    command.env("TILLER_ADMISSION_ATTEMPT", attempt);
+                    command.env("TILLER_CLAUDE_JOB_OWNED", "1");
+                    command.creation_flags(0x0000_0004); // CREATE_SUSPENDED
+                    if let Some(started) = supervised_start {
+                        // A failure after resume cannot be described as not started.
+                        started.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    // SAFETY: the command starts suspended, breakaway is disabled,
+                    // and the handoff records its identity before it is resumed.
+                    let (child, job, notifications) = unsafe {
+                        tiller_native_sessions::windows_job::ProcessJob::spawn_tracked_suspended(
+                            &mut command,
+                            |child| {
+                                let pid = child
+                                    .id()
+                                    .ok_or_else(|| std::io::Error::other("Missing child ID"))?;
+                                guard.mark_supervised_attempt(attempt, pid)?;
+                                drop(guard);
+                                Ok(())
+                            },
+                        )
+                    }
+                    .map_err(|_| TurnError::CleanupUnknown {
+                        metered_tokens: None,
+                    })?;
+                    supervised_job = Some((job, notifications));
+                    child
+                } else {
+                    command.spawn().map_err(|e| TurnError::NotStarted {
+                        message: format!("Provider process could not start ({:?}).", e.kind()),
+                    })?
+                };
+            #[cfg(unix)]
             let mut child = command.spawn().map_err(|e| TurnError::NotStarted {
                 message: format!("Provider process could not start ({:?}).", e.kind()),
             })?;
@@ -3044,6 +3100,29 @@ impl Engine {
                 receipt.validate().await
             })
         });
+        #[cfg(windows)]
+        let (mut cleanup_start, mut supervisor_observer) =
+            if let Some((job, notifications)) = supervised_job {
+                let helper = child.take().expect("supervised process exists");
+                let registry = self.native_registry();
+                let transcript = transcript.to_owned();
+                let attempt = supervised_attempt
+                    .expect("supervised attempt exists")
+                    .to_owned();
+                let (start, wait) = tokio::sync::oneshot::channel::<()>();
+                let observer = tokio::spawn(async move {
+                    wait.await.map_err(|_| {
+                        std::io::Error::other("The turn ended without a cleanup handoff")
+                    })?;
+                    let (_, proof) = job
+                        .wait_tracked(notifications, helper, Duration::from_secs(10))
+                        .await?;
+                    registry.finish_supervised_attempt(&transcript, &attempt, &proof)
+                });
+                (Some(start), Some(observer))
+            } else {
+                (None, None)
+            };
         let (live_registration, mut live_inputs) = if use_rpc {
             let (registration, inputs) = self.register_live_pi(session, turn_id);
             (Some(registration), Some(inputs))
@@ -3683,6 +3762,10 @@ impl Engine {
                 ),
                 sent,
             ) = tokio::join!(read_turn, read_context, send_prompt);
+            #[cfg(windows)]
+            if let Some(start) = cleanup_start.take() {
+                let _ = start.send(());
+            }
             if let Some(context) = &mut context {
                 context.worker_reused = reused;
             }
@@ -3698,7 +3781,7 @@ impl Engine {
             let (mut turn, success, stdout) = match turn {
                 Ok(turn) => turn,
                 Err(problem) => {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", windows))]
                     if let Some(mut observer) = supervisor_observer.take() {
                         let mut diagnostics = stderr;
                         tokio::spawn(async move {
@@ -3746,10 +3829,10 @@ impl Engine {
             } else {
                 turn.finish(success, context)
             };
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if let Some(mut observer) = supervisor_observer.take() {
-                // Keep draining the provider output while the independently
-                // owned helper waits for all adopted descendants.
+                // Keep draining output while the owned process boundary
+                // waits for cleanup.
                 if let Some(mut output) = stdout {
                     tokio::spawn(
                         async move { while let Ok(Some(_)) = output.next_line().await {} },

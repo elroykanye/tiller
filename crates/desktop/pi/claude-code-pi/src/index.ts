@@ -1060,7 +1060,8 @@ function streamClaudeCode(
       });
       // A closed leader does not prove that descendants in its group have gone.
       await waitForTurnGroupExit(child);
-      if (stopping && process.platform !== "linux") {
+      const windowsJob = process.platform === "win32" && process.env.TILLER_CLAUDE_JOB_OWNED === "1";
+      if (stopping && process.platform !== "linux" && !windowsJob) {
         throw new StopTerminationUnconfirmed("Claude stopped, but this platform could not confirm descendant cleanup.");
       }
       settled = true;
@@ -1069,7 +1070,9 @@ function streamClaudeCode(
 
       if (options?.signal?.aborted && stopping) {
         abortedSafely = true;
-        throw new Error("Request aborted after provider process group exited.");
+        throw new Error(windowsJob
+          ? "Request aborted; Windows job cleanup is pending."
+          : "Request aborted after provider process group exited.");
       }
       if (timedOut) throw new Error(`claude -p timed out after ${timeout}ms`);
 
