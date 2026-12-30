@@ -617,7 +617,7 @@ pub fn directory_identity(path: &Path) -> io::Result<(u32, u64)> {
     identity(&directory)
 }
 
-fn identity(directory: &OwnedHandle) -> io::Result<(u32, u64)> {
+pub(crate) fn identity(directory: &OwnedHandle) -> io::Result<(u32, u64)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: directory is a live handle and info is writable.
     if unsafe { GetFileInformationByHandle(directory.as_raw_handle(), &mut info) } == 0 {

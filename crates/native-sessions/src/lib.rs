@@ -106,7 +106,27 @@ pub struct ManagedWriterGuard {
     session_id: String,
 }
 
+/// Retains the exact Windows session directory during a supervised attempt.
+#[cfg(windows)]
+pub struct SupervisedSessionPin {
+    directory: std::os::windows::io::OwnedHandle,
+    session_id: String,
+    volume: u32,
+    file_id: u64,
+}
+
 impl ManagedWriterGuard {
+    #[cfg(windows)]
+    pub fn pin_supervised_session(&self) -> io::Result<SupervisedSessionPin> {
+        let (volume, file_id) = windows_private_dir::identity(&self._directory)?;
+        Ok(SupervisedSessionPin {
+            directory: self._directory.try_clone()?,
+            session_id: self.session_id.clone(),
+            volume,
+            file_id,
+        })
+    }
+
     /// Persist a Windows process identity associated with an attempt. The
     /// caller must retain the suspended child while creating this marker.
     /// The marker continues to block new writers if the supervising process
@@ -120,6 +140,7 @@ impl ManagedWriterGuard {
             ));
         }
         let process_start = process_identity::start(child_pid)?;
+        let (volume, file_id) = windows_private_dir::identity(&self._directory)?;
         let mut marker = windows_private_dir::create_session_file(
             &self._directory,
             std::ffi::OsStr::new("admission-unresolved.json"),
@@ -132,6 +153,8 @@ impl ManagedWriterGuard {
                 "attempt": attempt,
                 "child_pid": child_pid,
                 "child_start": process_start,
+                "directory_volume": volume,
+                "directory_file_id": file_id,
             }),
         )?;
         marker.sync_all()?;
@@ -443,6 +466,14 @@ mod claim_decision_tests {
                 .lock_supervised_writer(&session.id, &attempt)
                 .is_err()
         );
+        marker["child_start"] = Value::String(process_identity::start(pid).unwrap());
+        marker["directory_file_id"] = Value::from(0);
+        fs::write(&path, serde_json::to_vec(&marker).unwrap()).unwrap();
+        assert!(
+            registry
+                .lock_supervised_writer(&session.id, &attempt)
+                .is_err()
+        );
     }
 
     #[cfg(windows)]
@@ -459,6 +490,7 @@ mod claim_decision_tests {
             let registry = Registry::at(&root.path().join("profile"));
             let session = registry.create(root.path()).unwrap();
             let guard = registry.lock_fresh_writer(&session.id).unwrap();
+            let pin = guard.pin_supervised_session().unwrap();
             let attempt = Uuid::new_v4().to_string();
             let system = std::env::var_os("SystemRoot").unwrap();
             let mut command =
@@ -493,12 +525,17 @@ mod claim_decision_tests {
             assert!(status.success());
             assert!(
                 registry
-                    .finish_supervised_attempt(&session.id, &Uuid::new_v4().to_string(), &proof)
+                    .finish_supervised_attempt(
+                        &session.id,
+                        &Uuid::new_v4().to_string(),
+                        &proof,
+                        &pin
+                    )
                     .is_err()
             );
             assert!(registry.lock_fresh_writer(&session.id).is_err());
             registry
-                .finish_supervised_attempt(&session.id, &attempt, &proof)
+                .finish_supervised_attempt(&session.id, &attempt, &proof, &pin)
                 .unwrap();
             assert!(registry.lock_fresh_writer(&session.id).is_ok());
         });
@@ -564,6 +601,7 @@ mod claim_decision_tests {
             let registry = Registry::at(&root.path().join("profile"));
             let session = registry.create(root.path()).unwrap();
             let guard = registry.lock_fresh_writer(&session.id).unwrap();
+            let pin = guard.pin_supervised_session().unwrap();
             let attempt = Uuid::new_v4().to_string();
             let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
             command
@@ -623,7 +661,7 @@ mod claim_decision_tests {
             let (status, proof) = wait.await.unwrap().unwrap();
             assert!(status.success());
             registry
-                .finish_supervised_attempt(&session.id, &attempt, &proof)
+                .finish_supervised_attempt(&session.id, &attempt, &proof, &pin)
                 .unwrap();
             assert!(registry.lock_fresh_writer(&session.id).is_ok());
         });
@@ -1712,18 +1750,17 @@ impl Registry {
         id: &str,
         attempt: &str,
         proof: &windows_job::CompletedJob,
+        pin: &SupervisedSessionPin,
     ) -> io::Result<()> {
-        if Uuid::parse_str(attempt).is_err() {
+        if Uuid::parse_str(attempt).is_err() || pin.session_id != id {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Invalid attempt",
             ));
         }
-        let directory = windows_private_dir::open_session_directory(&self.directory(id)?)?;
-        let admission = windows_private_dir::open_lock_file(
-            &directory,
-            std::ffi::OsStr::new("admission.lock"),
-        )?;
+        let directory = &pin.directory;
+        let admission =
+            windows_private_dir::open_lock_file(directory, std::ffi::OsStr::new("admission.lock"))?;
         admission.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -1732,7 +1769,7 @@ impl Registry {
             std::fs::TryLockError::Error(error) => error,
         })?;
         let writer =
-            windows_private_dir::open_lock_file(&directory, std::ffi::OsStr::new("writer.lock"))?;
+            windows_private_dir::open_lock_file(directory, std::ffi::OsStr::new("writer.lock"))?;
         writer.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => {
                 io::Error::new(io::ErrorKind::WouldBlock, "Transcript has an active writer")
@@ -1740,7 +1777,7 @@ impl Registry {
             std::fs::TryLockError::Error(error) => error,
         })?;
         let mut marker = windows_private_dir::open_session_file_for_removal(
-            &directory,
+            directory,
             std::ffi::OsStr::new("admission-unresolved.json"),
         )?;
         let mut bytes = Vec::new();
@@ -1754,6 +1791,8 @@ impl Registry {
             || value["attempt"] != attempt
             || value["child_pid"] != proof.child_pid
             || value["child_start"] != proof.child_start
+            || value["directory_volume"] != pin.volume
+            || value["directory_file_id"] != pin.file_id
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -1762,7 +1801,7 @@ impl Registry {
         }
         windows_private_dir::remove_held_file(&marker)?;
         drop(marker);
-        windows_private_dir::sync_held_directory(&directory)
+        windows_private_dir::sync_held_directory(directory)
     }
 
     #[cfg(windows)]
@@ -1813,11 +1852,14 @@ impl Registry {
                 }
                 let value: Value = serde_json::from_slice(&bytes)?;
                 let pid = std::process::id();
+                let (volume, file_id) = windows_private_dir::identity(&directory)?;
                 if value["version"] != 1
                     || value["session"] != id
                     || value["attempt"] != attempt
                     || value["child_pid"] != pid
                     || value["child_start"] != process_identity::start(pid)?
+                    || value["directory_volume"] != volume
+                    || value["directory_file_id"] != file_id
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
