@@ -67,6 +67,46 @@ pub(crate) fn open_directory(
     open_beneath(root, path, OFlags::RDONLY | OFlags::DIRECTORY, same_volume)
 }
 
+/// Rename relative to held directories without replacing an existing entry.
+pub(crate) fn rename_exclusive(
+    from: impl AsFd,
+    source: &std::ffi::OsStr,
+    to: impl AsFd,
+    destination: &std::ffi::OsStr,
+) -> io::Result<()> {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, io::AsRawFd},
+    };
+    unsafe extern "C" {
+        fn renameatx_np(
+            from_dir: i32,
+            from: *const std::ffi::c_char,
+            to_dir: i32,
+            to: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
+    }
+    let source =
+        CString::new(source.as_bytes()).map_err(|_| io::Error::other("Invalid source name"))?;
+    let destination = CString::new(destination.as_bytes())
+        .map_err(|_| io::Error::other("Invalid destination name"))?;
+    // SAFETY: held descriptors and both NUL-terminated names remain live for the call.
+    if unsafe {
+        renameatx_np(
+            from.as_fd().as_raw_fd(),
+            source.as_ptr(),
+            to.as_fd().as_raw_fd(),
+            destination.as_ptr(),
+            4,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +133,19 @@ mod tests {
         assert!(open_beneath(&dir, Path::new("../secret"), OFlags::RDONLY, true).is_err());
         assert!(open_beneath(&dir, Path::new("link/secret"), OFlags::RDONLY, true).is_err());
         assert!(open_root(&base.join("link")).is_err());
+    }
+
+    #[test]
+    fn rename_does_not_replace_existing_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        fs::write(base.join("source"), b"source").unwrap();
+        fs::write(base.join("target"), b"target").unwrap();
+        let dir = open_root(&base).unwrap();
+        assert!(rename_exclusive(&dir, "source".as_ref(), &dir, "target".as_ref()).is_err());
+        assert_eq!(fs::read(base.join("source")).unwrap(), b"source");
+        assert_eq!(fs::read(base.join("target")).unwrap(), b"target");
+        rename_exclusive(&dir, "source".as_ref(), &dir, "new".as_ref()).unwrap();
+        assert_eq!(fs::read(base.join("new")).unwrap(), b"source");
     }
 }

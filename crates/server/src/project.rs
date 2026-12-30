@@ -583,7 +583,9 @@ pub struct TreeEntry {
 
 #[cfg(not(windows))]
 pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
-    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, openat2, statat};
+    use rustix::fs::{AtFlags, Dir, FileType, statat};
+    #[cfg(target_os = "linux")]
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 
     let unavailable = || "This project folder could not be read.".to_owned();
     if !folder.is_empty() && !safe_name(Path::new(folder)) {
@@ -593,14 +595,22 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
     let directory = if folder.is_empty() {
         root
     } else {
-        openat2(
-            &root,
-            folder,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        )
-        .map_err(|_| unavailable())?
+        #[cfg(target_os = "linux")]
+        {
+            openat2(
+                &root,
+                folder,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+            )
+            .map_err(|_| unavailable())?
+        }
+        #[cfg(target_os = "macos")]
+        {
+            super::macos_project_paths::open_directory(&root, Path::new(folder), false)
+                .map_err(|_| unavailable())?
+        }
     };
     let mut entries = Vec::new();
     let iterator = Dir::read_from(&directory).map_err(|_| unavailable())?;
@@ -857,7 +867,9 @@ pub fn tree_create(dir: &Path, path: &str, directory: bool) -> Result<(), String
 
 #[cfg(not(windows))]
 pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), String> {
-    use rustix::fs::{AtFlags, FileType, RenameFlags, fsync, renameat_with, statat};
+    use rustix::fs::{AtFlags, FileType, fsync, statat};
+    #[cfg(target_os = "linux")]
+    use rustix::fs::{RenameFlags, renameat_with};
     let (from, name) = tree_parent(dir, source)?;
     let (to, target) = tree_parent(dir, destination)?;
     let metadata = statat(&from, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -868,8 +880,12 @@ pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), St
     ) {
         return Err("Choose a regular file or folder.".into());
     }
-    renameat_with(&from, name, &to, target, RenameFlags::NOREPLACE)
-        .map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
+    #[cfg(target_os = "linux")]
+    let rename =
+        renameat_with(&from, name, &to, target, RenameFlags::NOREPLACE).map_err(io::Error::from);
+    #[cfg(target_os = "macos")]
+    let rename = super::macos_project_paths::rename_exclusive(&from, name, &to, target);
+    rename.map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
     fsync(&from)
         .and_then(|_| fsync(&to))
         .map_err(|_| "The item was renamed, but its folders could not be synced.")?;
@@ -879,9 +895,9 @@ pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), St
 /// Delete a project item without following symlinks. Errors may leave a partial deletion.
 #[cfg(not(windows))]
 pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
-    use rustix::fs::{
-        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fsync, openat2, statat, unlinkat,
-    };
+    use rustix::fs::{AtFlags, Dir, FileType, fsync, statat, unlinkat};
+    #[cfg(target_os = "linux")]
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
     fn remove(
         parent: &rustix::fd::OwnedFd,
         name: &std::ffi::OsStr,
@@ -898,6 +914,7 @@ pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
         let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|_| "The item could not be read; some items may already have been removed.")?;
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            #[cfg(target_os = "linux")]
             let folder = openat2(
                 parent,
                 name,
@@ -908,6 +925,11 @@ pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
             .map_err(
                 |_| "The folder could not be opened; some items may already have been removed.",
             )?;
+            #[cfg(target_os = "macos")]
+            let folder = super::macos_project_paths::open_directory(parent, Path::new(name), true)
+                .map_err(
+                    |_| "The folder could not be opened; some items may already have been removed.",
+                )?;
             let iterator = Dir::read_from(&folder).map_err(
                 |_| "The folder could not be read; some items may already have been removed.",
             )?;
@@ -1005,6 +1027,7 @@ fn editor_parent<'a>(
     dir: &Path,
     requested: &'a str,
 ) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), EditorError> {
+    #[cfg(target_os = "linux")]
     use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
     let path = Path::new(requested);
     let outside = EditorError::Unavailable("Choose a file inside the working project.");
@@ -1017,6 +1040,7 @@ fn editor_parent<'a>(
         .parent()
         .filter(|part| !part.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    #[cfg(target_os = "linux")]
     let parent = openat2(
         root,
         folder,
@@ -1025,6 +1049,9 @@ fn editor_parent<'a>(
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
     )
     .map_err(|_| EditorError::Unavailable("The file folder could not be opened."))?;
+    #[cfg(target_os = "macos")]
+    let parent = super::macos_project_paths::open_directory(&root, folder, false)
+        .map_err(|_| EditorError::Unavailable("The file folder could not be opened."))?;
     Ok((parent, path.file_name().ok_or(outside)?))
 }
 
@@ -1034,23 +1061,31 @@ fn editor_contents(
     name: &std::ffi::OsStr,
     writable: bool,
 ) -> Result<(EditorFile, fs::Metadata), EditorError> {
-    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    use rustix::fs::OFlags;
+    #[cfg(target_os = "linux")]
+    use rustix::fs::{Mode, ResolveFlags, openat2};
     use sha2::{Digest, Sha256};
     let unavailable = || EditorError::Unavailable(EDITOR_LIMIT_NOTICE);
+    let flags = (if writable {
+        OFlags::RDWR
+    } else {
+        OFlags::RDONLY
+    }) | OFlags::NONBLOCK
+        | OFlags::CLOEXEC;
+    #[cfg(target_os = "linux")]
     let file = openat2(
         parent,
         name,
-        (if writable {
-            OFlags::RDWR
-        } else {
-            OFlags::RDONLY
-        }) | OFlags::NONBLOCK
-            | OFlags::CLOEXEC,
+        flags,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
     )
     .map(fs::File::from)
     .map_err(|_| EditorError::Unavailable("The file no longer exists or is linked."))?;
+    #[cfg(target_os = "macos")]
+    let file = super::macos_project_paths::open_beneath(parent, Path::new(name), flags, false)
+        .map(fs::File::from)
+        .map_err(|_| EditorError::Unavailable("The file no longer exists or is linked."))?;
     let metadata = file.metadata().map_err(|_| unavailable())?;
     if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > EDITOR_LIMIT {
         return Err(unavailable());
