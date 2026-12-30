@@ -24,6 +24,8 @@ mod image_reference;
 mod integration_reference;
 mod key_broker;
 mod ledger;
+#[cfg(target_os = "macos")]
+mod macos_project_paths;
 mod native_live;
 mod native_peer;
 mod native_protocol;

@@ -783,7 +783,7 @@ pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> 
     Ok(serde_json::json!({"paths": paths, "limited": limited, "incomplete": incomplete}))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn tree_parent<'a>(
     dir: &Path,
     requested: &'a str,
@@ -806,6 +806,28 @@ fn tree_parent<'a>(
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
     )
     .map_err(|_| "The parent folder could not be opened.")?;
+    Ok((
+        parent,
+        path.file_name().ok_or("Choose a file or folder name.")?,
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn tree_parent<'a>(
+    dir: &Path,
+    requested: &'a str,
+) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), String> {
+    let path = Path::new(requested);
+    if !safe_name(path) {
+        return Err("Choose a path inside the working project.".into());
+    }
+    let root = open_project_root(dir).map_err(|_| "The working project could not be opened.")?;
+    let folder = path
+        .parent()
+        .filter(|part| !part.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = super::macos_project_paths::open_directory(&root, folder, true)
+        .map_err(|_| "The parent folder could not be opened.")?;
     Ok((
         parent,
         path.file_name().ok_or("Choose a file or folder name.")?,
@@ -956,7 +978,7 @@ pub(super) type ProjectDirectory = rustix::fd::OwnedFd;
 #[cfg(windows)]
 pub(super) type ProjectDirectory = cap_std::fs::Dir;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<ProjectDirectory> {
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
     openat2(
@@ -966,6 +988,11 @@ pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<ProjectDirecto
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
     )
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn open_project_root(dir: &Path) -> io::Result<ProjectDirectory> {
+    super::macos_project_paths::open_root(dir)
 }
 
 #[cfg(windows)]
@@ -1245,7 +1272,7 @@ pub(super) fn read_file(
     )
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(super) fn read_file_on_mount(
     root: &ProjectDirectory,
     requested: &str,
@@ -1260,6 +1287,20 @@ pub(super) fn read_file_on_mount(
         rustix::fs::ResolveFlags::NO_XDEV,
     )?;
     read_limited(file, limit, description)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn read_file_on_mount(
+    root: &ProjectDirectory,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<Vec<u8>, String> {
+    read_limited(
+        open_readable_macos(root, requested, limit, description, true)?,
+        limit,
+        description,
+    )
 }
 
 #[cfg(windows)]
@@ -1288,7 +1329,7 @@ fn read_limited(file: fs::File, limit: u64, description: &str) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn open_readable_file(
     dir: &Path,
     requested: &str,
@@ -1303,6 +1344,45 @@ fn open_readable_file(
         description,
         rustix::fs::ResolveFlags::empty(),
     )
+}
+
+#[cfg(target_os = "macos")]
+fn open_readable_file(
+    dir: &Path,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<fs::File, String> {
+    let root = open_project_root(dir).map_err(|_| "The project folder could not be opened.")?;
+    open_readable_macos(&root, requested, limit, description, false)
+}
+
+#[cfg(target_os = "macos")]
+fn open_readable_macos(
+    root: &ProjectDirectory,
+    requested: &str,
+    limit: u64,
+    description: &str,
+    same_volume: bool,
+) -> Result<fs::File, String> {
+    use rustix::fs::OFlags;
+    let path = Path::new(requested);
+    if !safe_name(path) {
+        return Err("This file is outside the project browser.".into());
+    }
+    let file = super::macos_project_paths::open_beneath(
+        root,
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK,
+        same_volume,
+    )
+    .map(fs::File::from)
+    .map_err(|_| "File not found or outside the project browser.")?;
+    let metadata = file.metadata().map_err(|_| "File not found.")?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit {
+        return Err(description.into());
+    }
+    Ok(file)
 }
 
 #[cfg(windows)]
@@ -1321,7 +1401,7 @@ fn open_readable_file(
         .map_err(|_| description.to_owned())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn open_readable_at(
     root: impl rustix::fd::AsFd,
     requested: &str,

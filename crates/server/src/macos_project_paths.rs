@@ -1,0 +1,97 @@
+//! macOS directory-relative traversal without following symbolic links.
+use rustix::{
+    fd::{AsFd, OwnedFd},
+    fs::{CWD, Mode, OFlags, fstat, openat},
+};
+use std::{
+    io,
+    path::{Component, Path},
+};
+
+fn directory_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW
+}
+
+/// Open every component of an absolute project root without following links.
+pub(crate) fn open_root(path: &Path) -> io::Result<OwnedFd> {
+    let mut components = path.components();
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return Err(io::Error::other("Project path is not absolute"));
+    }
+    let mut current = openat(CWD, "/", directory_flags(), Mode::empty())?;
+    for part in components {
+        let Component::Normal(name) = part else {
+            return Err(io::Error::other("Invalid project path"));
+        };
+        current = openat(&current, name, directory_flags(), Mode::empty())?;
+    }
+    Ok(current)
+}
+
+/// Open a relative child, rejecting links and optionally crossing a filesystem.
+pub(crate) fn open_beneath(
+    root: impl AsFd,
+    path: &Path,
+    final_flags: OFlags,
+    same_volume: bool,
+) -> io::Result<OwnedFd> {
+    let original_device = fstat(&root)?.st_dev;
+    let mut current = openat(&root, ".", directory_flags(), Mode::empty())?;
+    let mut parts = path.components().peekable();
+    if path == Path::new(".") || path.as_os_str().is_empty() {
+        return Ok(current);
+    }
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(io::Error::other("Invalid project path"));
+        };
+        let flags = if parts.peek().is_some() {
+            directory_flags()
+        } else {
+            final_flags | OFlags::CLOEXEC | OFlags::NOFOLLOW
+        };
+        let next = openat(&current, name, flags, Mode::empty())?;
+        if same_volume && fstat(&next)?.st_dev != original_device {
+            return Err(io::Error::other("Project path crosses a filesystem"));
+        }
+        current = next;
+    }
+    Ok(current)
+}
+
+pub(crate) fn open_directory(
+    root: impl AsFd,
+    path: &Path,
+    same_volume: bool,
+) -> io::Result<OwnedFd> {
+    open_beneath(root, path, OFlags::RDONLY | OFlags::DIRECTORY, same_volume)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io::Read, os::unix::fs::symlink};
+
+    #[test]
+    fn held_project_paths_reject_links_and_parent_traversal() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        fs::create_dir(base.join("src")).unwrap();
+        fs::write(base.join("src/file.txt"), b"inside").unwrap();
+        fs::write(outside.path().join("secret"), b"outside").unwrap();
+        symlink(outside.path(), base.join("link")).unwrap();
+        let dir = open_root(&base).unwrap();
+        let mut text = String::new();
+        fs::File::from(
+            open_beneath(&dir, Path::new("src/file.txt"), OFlags::RDONLY, true).unwrap(),
+        )
+        .read_to_string(&mut text)
+        .unwrap();
+        assert_eq!(text, "inside");
+        assert!(open_directory(&dir, Path::new("src"), true).is_ok());
+        assert!(open_beneath(&dir, Path::new("../secret"), OFlags::RDONLY, true).is_err());
+        assert!(open_beneath(&dir, Path::new("link/secret"), OFlags::RDONLY, true).is_err());
+        assert!(open_root(&base.join("link")).is_err());
+    }
+}

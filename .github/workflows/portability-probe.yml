@@ -339,7 +339,8 @@ jobs:
           root="$RUNNER_TEMP/tiller-macos-context"
           mkdir -p "$root/src"
           cp crates/server/src/guarded_file.rs "$root/src/storage.rs"
-          printf 'mod storage;\n' > "$root/src/lib.rs"
+          cp crates/server/src/macos_project_paths.rs "$root/src/project_paths.rs"
+          printf 'mod storage;\nmod project_paths;\n' > "$root/src/lib.rs"
           printf '[package]\nname = "tiller-macos-context-proof"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\nrustix = { version = "1", features = ["fs"] }\ntempfile = "3"\n' > "$root/Cargo.toml"
           cargo test --manifest-path "$root/Cargo.toml" --target-dir "$root/target"
   windows-context-proof:
