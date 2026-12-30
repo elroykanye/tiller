@@ -129,7 +129,6 @@ fn team_dependency_approval_binds_call_input_epoch_and_lockfile() {
 #[cfg(unix)]
 pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
     let dir = app.runtime.join("native-v1");
-    #[cfg(unix)]
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -2380,6 +2379,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         .directory(source)
         .map_err(|e| e.to_string())?
         .join("ledger");
+    #[cfg(unix)]
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
