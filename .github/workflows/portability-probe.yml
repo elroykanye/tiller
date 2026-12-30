@@ -4,13 +4,23 @@ name: Desktop portability probe
 on:
   push:
     branches: [fix/solo-recovery-status]
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: Hosted check to run on this exact revision
+        required: true
+        type: choice
+        options:
+          - windows-editor
+          - windows-desktop
+          - macos-context
 
 permissions:
   contents: read
 
 jobs:
   windows-editor-proof:
-    if: "contains(github.event.head_commit.message, '[windows-editor-proof]')"
+    if: "contains(github.event.head_commit.message, '[windows-editor-proof]') || (github.event_name == 'workflow_dispatch' && inputs.probe == 'windows-editor')"
     runs-on: windows-latest
     timeout-minutes: 12
     env:
@@ -129,7 +139,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   windows-desktop-build:
-    if: "contains(github.event.head_commit.message, '[windows-desktop-build]')"
+    if: "contains(github.event.head_commit.message, '[windows-desktop-build]') || (github.event_name == 'workflow_dispatch' && inputs.probe == 'windows-desktop')"
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -352,7 +362,7 @@ jobs:
           & (Join-Path $root 'atomic-publish-test.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   macos-context-proof:
-    if: "contains(github.event.head_commit.message, '[macos-context-proof]')"
+    if: "contains(github.event.head_commit.message, '[macos-context-proof]') || (github.event_name == 'workflow_dispatch' && inputs.probe == 'macos-context')"
     runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
