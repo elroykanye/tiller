@@ -28,6 +28,27 @@ pub(crate) fn open_root(path: &Path) -> io::Result<OwnedFd> {
     Ok(current)
 }
 
+/// Keep grants on ordinary working filesystems rather than system pseudo-filesystems.
+pub(crate) fn supported_filesystem(dir: impl AsFd) -> io::Result<bool> {
+    use std::{mem::MaybeUninit, os::fd::AsRawFd};
+    let mut info = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: dir is live and info points to writable statfs storage.
+    if unsafe { libc::fstatfs(dir.as_fd().as_raw_fd(), info.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    let bytes: Vec<u8> = info
+        .f_fstypename
+        .iter()
+        .take_while(|&&byte| byte != 0)
+        .map(|&byte| byte as u8)
+        .collect();
+    Ok(matches!(
+        bytes.as_slice(),
+        b"apfs" | b"hfs" | b"nfs" | b"smbfs" | b"exfat" | b"msdos" | b"fusefs" | b"macfuse"
+    ))
+}
+
 /// Open a relative child, rejecting links and optionally crossing a filesystem.
 pub(crate) fn open_beneath(
     root: impl AsFd,
@@ -122,6 +143,7 @@ mod tests {
         fs::write(outside.path().join("secret"), b"outside").unwrap();
         symlink(outside.path(), base.join("link")).unwrap();
         let dir = open_root(&base).unwrap();
+        assert!(supported_filesystem(&dir).unwrap());
         let mut text = String::new();
         fs::File::from(
             open_beneath(&dir, Path::new("src/file.txt"), OFlags::RDONLY, true).unwrap(),
