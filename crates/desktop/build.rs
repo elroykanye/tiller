@@ -16,6 +16,7 @@ fn main() {
         "next.config.ts",
         "package.json",
         "package-lock.json",
+        "scripts/build-desktop.mjs",
         "tsconfig.json",
     ] {
         println!("cargo:rerun-if-changed={}", web.join(path).display());
@@ -26,7 +27,6 @@ fn main() {
 
     let status = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
         .args(["run", "build:desktop"])
-        .env("TILLER_DESKTOP_EXPORT", "1")
         .current_dir(&web)
         .status()
         .expect("npm is needed to compile the desktop UI");
