@@ -281,6 +281,19 @@ pub(crate) fn open_directory_for_sync(dir: &cap_std::fs::Dir) -> io::Result<Owne
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
+pub(crate) fn sync_directory(dir: &cap_std::fs::Dir) -> io::Result<()> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FlushFileBuffers(handle: *mut c_void) -> i32;
+    }
+    let handle = open_directory_for_sync(dir)?;
+    // SAFETY: the handle owns the retained directory throughout the call.
+    if unsafe { FlushFileBuffers(handle.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub(crate) fn rename_noreplace(
     from: &cap_std::fs::Dir,
     source: &OsStr,

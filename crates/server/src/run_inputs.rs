@@ -191,7 +191,7 @@ pub(super) fn record(
     serde_json::to_writer(output.as_file(), &entries)?;
     output.as_file().sync_all()?;
     output.persist(&path).map_err(|error| error.error)?;
-    let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+    let _ = super::sync_directory(parent);
     Ok(())
 }
 

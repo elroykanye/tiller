@@ -51,7 +51,7 @@ fn write(directory: &FsPath, assembly: &[PiRequest]) -> io::Result<Uuid> {
     file.as_file().sync_all()?;
     file.persist_noclobber(&target)
         .map_err(|error| error.error)?;
-    let _ = fs::File::open(directory).and_then(|directory| directory.sync_all());
+    let _ = super::sync_directory(directory);
     prune(directory, &target);
     Ok(id)
 }

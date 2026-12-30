@@ -161,14 +161,12 @@ pub(super) async fn run(
     };
     let path = record_path(&app, &id, ticket, &head);
     match fs::remove_file(&path) {
-        Ok(()) => fs::File::open(path.parent().unwrap())
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| {
-                error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not invalidate the previous verdict.",
-                )
-            })?,
+        Ok(()) => super::sync_directory(path.parent().unwrap()).map_err(|_| {
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not invalidate the previous verdict.",
+            )
+        })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(_) => {
             return Err(error(

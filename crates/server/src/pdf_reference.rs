@@ -185,7 +185,7 @@ impl Cache {
             file.flush()?;
             file.as_file().sync_all()?;
             file.persist(&self.index)?;
-            fs::File::open(directory)?.sync_all()?;
+            super::sync_directory(directory)?;
             Ok(())
         };
         write().map_err(|_| "Could not save the PDF review. Try again.")?;

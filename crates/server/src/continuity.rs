@@ -51,7 +51,7 @@ pub(super) fn atomic(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
-    fs::File::open(parent)?.sync_all()
+    super::sync_directory(parent)
 }
 fn entries<T: serde::de::DeserializeOwned>(dir: &FsPath) -> io::Result<Vec<T>> {
     let files = match fs::read_dir(dir) {

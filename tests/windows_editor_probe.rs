@@ -131,6 +131,7 @@ fn windows_folder_grants_reject_private_paths_and_links() {
     );
     assert!(!windows_project_roots::disjoint(&project, &upper));
     let dir = windows_project_roots::open_folder(&project).unwrap();
+    windows_rename::sync_directory(&dir).unwrap();
     let id = windows_project_roots::identity(&dir).unwrap();
     assert!(!id.0.is_empty() && !id.1.is_empty());
     assert!(windows_project_roots::beneath(

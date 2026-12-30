@@ -539,6 +539,18 @@ fn sync_state_directory(path: &FsPath) -> io::Result<()> {
     }
 }
 
+fn sync_directory(path: &FsPath) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let directory = guarded_dir::open_absolute(path)?;
+        windows_rename::sync_directory(&directory)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::File::open(path)?.sync_all()
+    }
+}
+
 async fn verify_update_package(package: &FsPath, arch: &str, version: &str) -> Result<(), String> {
     for (field, expected) in [
         ("Package", "tiller"),
