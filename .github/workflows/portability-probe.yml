@@ -183,6 +183,17 @@ jobs:
       - name: Build the Windows desktop and bundled runtime
         shell: pwsh
         run: ./scripts/build-windows-desktop.ps1
+      - name: Exercise bundled Windows Claude launch
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem 'target/release/build/tiller-desktop-*/out/pi-*.tar.gz')
+          if ($archives.Count -ne 1) { throw "Expected one Pi archive, found $($archives.Count)." }
+          $env:TILLER_TEST_PI_DIR = Join-Path $env:RUNNER_TEMP 'tiller-pi-fixture'
+          New-Item -ItemType Directory $env:TILLER_TEST_PI_DIR | Out-Null
+          tar -xzf $archives[0].FullName -C $env:TILLER_TEST_PI_DIR
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the candidate Pi archive.' }
+          node --test tests/windows-claude-launch.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled Windows Claude launch failed.' }
       - uses: actions/upload-artifact@v4
         with:
           name: tiller-windows-desktop-${{ github.sha }}
