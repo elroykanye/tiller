@@ -9,6 +9,7 @@ use std::{
 
 fn main() {
     println!("cargo:rerun-if-env-changed=TILLER_BUILD_ID");
+    stage_managed_vince();
     bundle_pi();
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
     for path in [
@@ -39,6 +40,35 @@ fn main() {
         tauri_build::Attributes::new().config_path("tauri-proof/tauri.conf.json"),
     )
     .expect("Could not prepare the Tauri proof");
+}
+
+fn stage_managed_vince() {
+    if !matches!(env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("linux")) {
+        return;
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = repo.join("scripts/stage-private-python.py");
+    let gate = Path::new(env!("CARGO_MANIFEST_DIR")).join("vince/vince-gate-0.15.2.zip");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
+    println!("cargo:rerun-if-env-changed=TILLER_PYTHON_ARCHIVE");
+    println!("cargo:rerun-if-changed={}", script.display());
+    println!("cargo:rerun-if-changed={}", gate.display());
+    let status = Command::new("python3")
+        .arg(script)
+        .args(["--platform", "linux", "--arch"])
+        .arg(env::var("CARGO_CFG_TARGET_ARCH").expect("target architecture"))
+        .arg("--output")
+        .arg(out.join("tiller-private-python.tar.gz"))
+        .arg("--gate")
+        .arg(gate)
+        .arg("--manifest")
+        .arg(out.join("tiller-vince-manifest.json"))
+        .status()
+        .expect("Python is required to stage the pinned runtime at build time");
+    assert!(
+        status.success(),
+        "Could not verify the pinned Python and Vince Gate runtimes."
+    );
 }
 
 fn bundle_pi() {

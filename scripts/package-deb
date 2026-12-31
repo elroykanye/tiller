@@ -65,6 +65,13 @@ mkdir -p "$stage/DEBIAN" "$docs" "$work/pi"
 "$binary" --print-pi-archive > "$work/pi.tar.gz"
 tar -xzf "$work/pi.tar.gz" -C "$work/pi"
 node "$repo/scripts/dependency-notices.mjs" "$work/pi" > "$docs/copyright"
+printf '\n## Bundled private Python distribution notices\n' >> "$docs/copyright"
+for notice in "$repo"/crates/desktop/python-licenses/LICENSE.*.txt; do
+  printf '\n### %s\n\n' "$(basename "$notice")" >> "$docs/copyright"
+  cat "$notice" >> "$docs/copyright"
+done
+printf '\n## Bundled Vince Gate license\n\n' >> "$docs/copyright"
+python3 -c 'import sys,zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("LICENSE"))' "$repo/crates/desktop/vince/vince-gate-0.15.2.zip" >> "$docs/copyright"
 cat > "$work/debian/control" <<'CONTROL'
 Source: tiller
 Section: devel

@@ -2,6 +2,8 @@ mod bundle;
 #[cfg(any(windows, test))]
 mod bundle_archive;
 mod bundle_layout;
+#[cfg(target_os = "linux")]
+mod managed_vince;
 #[cfg(feature = "legacy-shell")]
 mod legacy_webview;
 #[cfg(feature = "legacy-shell")]

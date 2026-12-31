@@ -56,6 +56,10 @@ pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             None
         },
     )?;
+    #[cfg(target_os = "linux")]
+    if let Err(problem) = super::managed_vince::install(profile) {
+        eprintln!("Managed Vince Gate is unavailable: {problem}");
+    }
     let socket = platform::endpoint(profile)?;
     let listener = platform::bind(&socket)?;
     runner.start_queued().await;
