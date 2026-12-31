@@ -6,6 +6,10 @@ import type { ProviderRow } from './provider-keys';
 import { readSteps } from './steps';
 import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, Receipt, SessionInput, SessionInputResult, Snapshot, SoloConversation } from '../../lib/teams-api';
 
+export class TeamsHttpError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 export interface TeamsClient {
   snapshot(project: string): Promise<Snapshot>;
   /** Whether the project's current Git HEAD can seed an isolated worktree. */
@@ -101,11 +105,11 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
       });
       if (!res.ok) {
         const message = (data as { error?: string }).error;
-        if (message) throw new Error(message);
+        if (message) throw new TeamsHttpError(message, res.status);
         if (res.status === 503) throw new Error(body === undefined
           ? 'Tiller’s local service is unavailable. Try again when it reconnects. (HTTP 503)'
           : `Tiller’s local service is unavailable. The action may have been applied; ${path.endsWith('/teams/commands') ? 'check the team board' : 'check whether it finished'} before trying again. (HTTP 503)`);
-        throw new Error(`The engine returned HTTP ${res.status}.`);
+        throw new TeamsHttpError(`The engine returned HTTP ${res.status}.`, res.status);
       }
       return data as T;
     };
@@ -142,9 +146,9 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     setChatModel: async (chat, provider, modelId) => (await call<{ chat: { model: string; model_id: string } }>(`/api/chats/${e(chat)}`, { action: 'model', provider, model_id: modelId })).chat,
     renameChat: async (chat, title) => (await call<{ chat: { title: string } }>(`/api/chats/${e(chat)}`, { action: 'rename', title })).chat,
     liveReply: async (chat) => {
-      const r = await call<{ text?: string | null; activity?: string | null; stopTurnId?: string | null; stopRun?: LiveReply['stopRun']; streamProblem?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
+      const r = await call<{ text?: string | null; activity?: string | null; stopTurnId?: string | null; stopRequestId?: string | null; settledStopRequests?: string[]; stopRun?: LiveReply['stopRun']; streamProblem?: string | null; steps?: unknown }>(`/api/chats/${e(chat)}/live`);
       const steps = readSteps(r.steps);
-      return { text: r.text || null, activity: r.activity || null, ...(r.stopTurnId ? { stopTurnId: r.stopTurnId } : {}), ...(r.stopRun ? { stopRun: r.stopRun } : {}), ...(r.streamProblem ? { streamProblem: r.streamProblem } : {}), ...(steps ? { steps } : {}) };
+      return { text: r.text || null, activity: r.activity || null, ...(r.stopTurnId ? { stopTurnId: r.stopTurnId } : {}), ...(r.stopRequestId ? { stopRequestId: r.stopRequestId } : {}), ...(r.settledStopRequests ? { settledStopRequests: r.settledStopRequests } : {}), ...(r.stopRun ? { stopRun: r.stopRun } : {}), ...(r.streamProblem ? { streamProblem: r.streamProblem } : {}), ...(steps ? { steps } : {}) };
     },
     replyAction: (chat, action) => call(`/api/chats/${e(chat)}/reply`, action),
     pa: () => call('/api/pa'),

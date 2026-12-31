@@ -146,6 +146,8 @@ function Entry({ e, onAnswer, policy, project }: { e: ChatEntry; onAnswer: (id: 
 export type LiveReply = { text: string | null; activity: string | null; streamProblem?: string | null;
   /** Opaque identity of the currently observed stoppable chat turn. */
   stopTurnId?: string | null;
+  stopRequestId?: string | null;
+  settledStopRequests?: string[];
   stopRun?: { runId: string; generation: string; turnId: string } | null;
   /** The current turn's steps, in order, when the engine reports them; absent from an engine without them. */
   steps?: TurnStep[] };

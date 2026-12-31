@@ -12,7 +12,7 @@ import type { CalmTask, CalmWorkspace } from './sample';
 import { conversationFromRun } from './conversation';
 import type { Chat, Run } from '../../lib/runner';
 import { changesFromSnapshot, conversationsFromSnapshot, sessionFor, sessionRefs, soloChanges, soloConversations, workspaceFromSnapshot, type SessionRef } from './teams-adapter';
-import { newRequestId, type TeamsClient } from './teams-client';
+import { newRequestId, TeamsHttpError, type TeamsClient } from './teams-client';
 import { CHAT_MODES, type ChatMode } from './chats-home';
 
 const ALLOW_ALL = 'Allowed, and this lane edits without asking';
@@ -83,7 +83,9 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
   const observedStopTurns = useRef<Record<string, string>>({});
-  const sentSoloRequests = useRef<Record<string, string>>({});
+  const sentSoloRequests = useRef<Record<string, { id: string; dispatched: boolean; cancelled: boolean }>>({});
+  const preparingSoloRequests = useRef<Record<string, { cancelled: boolean }>>({});
+  const liveReadSequence = useRef<Record<string, number>>({});
   const observedRunStops = useRef<Record<string, { runId: string; generation: string; turnId: string }>>({});
   const retryInFlight = useRef(new Map<string, Promise<void>>());
   const acceptedRetries = useRef(new Map<string, Set<string>>());
@@ -291,16 +293,63 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
 
   // A solo task talks to its run’s chat. Later turns have their own writer after the original run ends.
   const soloOf = (taskId: string): SoloTask | undefined => state.current.snapshot?.soloTasks?.find((s) => s.id === taskId);
+  const newSoloRequest = (taskId: string, id: string) => {
+    const request = { id, dispatched: false, cancelled: false };
+    sentSoloRequests.current[taskId] = request;
+    return request;
+  };
+  const releaseSettledSoloRequest = async (taskId: string, chatId: string) => {
+    const previous = sentSoloRequests.current[taskId];
+    if (!previous) return;
+    if (!previous.dispatched || !client.liveReply) throw new Error('The previous request is still being resolved. Check its outcome before retrying.');
+    if (preparingSoloRequests.current[taskId]) throw new Error('Another request is still being prepared.');
+    const preparing = { cancelled: false };
+    preparingSoloRequests.current[taskId] = preparing;
+    try {
+      const reply = await client.liveReply(chatId);
+      if (preparing.cancelled) throw new Error('Stopped before sending.');
+      if (sentSoloRequests.current[taskId] !== previous || !reply?.settledStopRequests?.includes(previous.id))
+        throw new Error('The previous request is still being resolved. Check its outcome before retrying.');
+      delete sentSoloRequests.current[taskId];
+    } finally {
+      if (preparingSoloRequests.current[taskId] === preparing) delete preparingSoloRequests.current[taskId];
+    }
+  };
+  const dispatchSoloRequest = async <T,>(taskId: string, request: ReturnType<typeof newSoloRequest>, send: () => Promise<T>) => {
+    if (request.cancelled) {
+      if (sentSoloRequests.current[taskId] === request) delete sentSoloRequests.current[taskId];
+      throw new Error('Stopped before sending.');
+    }
+    request.dispatched = true;
+    try {
+      const result = await send();
+      // An initial retry may acknowledge an earlier claim without accepting
+      // this invocation's new Stop nonce.
+      if (result && typeof result === 'object' && 'alreadyRequested' in result && result.alreadyRequested === true) {
+        if (sentSoloRequests.current[taskId] === request) delete sentSoloRequests.current[taskId];
+        return result;
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof TeamsHttpError && error.status === 409 && sentSoloRequests.current[taskId] === request)
+        delete sentSoloRequests.current[taskId];
+      throw error;
+    }
+  };
   const sendSolo = async (solo: SoloTask, text: string) => {
     if (!client.sendChat) throw new Error('This engine cannot send to a solo task.');
     delete observedStopTurns.current[solo.id];
     await intent(`solo|${solo.id}|${text}`, async (request_id) => {
-      sentSoloRequests.current[solo.id] = request_id;
+      if (sentSoloRequests.current[solo.id] && sentSoloRequests.current[solo.id].id !== request_id) await releaseSettledSoloRequest(solo.id, solo.chatId);
+      const request = newSoloRequest(solo.id, request_id);
       await settled(solo.chatId);
       const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
-      if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
-      return client.sendChat!(solo.chatId,
-        { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id, recovery_run_id: solo.id });
+      if (!model) {
+        if (sentSoloRequests.current[solo.id] === request) delete sentSoloRequests.current[solo.id];
+        throw new Error('This task has not been read yet. Try again in a moment.');
+      }
+      return dispatchSoloRequest(solo.id, request, () => client.sendChat!(solo.chatId,
+        { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id, recovery_run_id: solo.id }));
     });
   };
 
@@ -351,9 +400,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       if (loose) return stopChatWriter('no-project', loose.id);
       const solo = soloOf(taskId);
       if (solo) {
+        const preparing = preparingSoloRequests.current[taskId];
+        if (preparing) { preparing.cancelled = true; return; }
         const request = sentSoloRequests.current[taskId];
+        if (request && !request.dispatched) { request.cancelled = true; return; }
         if (request && client.stopChatRequest) {
-          await client.stopChatRequest(solo.chatId, request);
+          await client.stopChatRequest(solo.chatId, request.id);
           return;
         }
         const turn = observedStopTurns.current[taskId];
@@ -382,13 +434,25 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     }),
     onStopSending: (taskId) => post(async () => {
       const solo = soloOf(taskId);
+      const preparing = preparingSoloRequests.current[taskId];
+      if (solo && preparing) { preparing.cancelled = true; return; }
       const request = sentSoloRequests.current[taskId];
-      if (!solo || !request || !client.stopChatRequest) throw new Error('This send cannot be stopped yet.');
-      await client.stopChatRequest(solo.chatId, request);
+      if (!solo || !request) throw new Error('This send cannot be stopped yet.');
+      if (!request.dispatched) { request.cancelled = true; return; }
+      if (!client.stopChatRequest) throw new Error('This send cannot be stopped yet.');
+      await client.stopChatRequest(solo.chatId, request.id);
     }),
     live: async (taskId) => {
       const chat = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
+      const sequence = (liveReadSequence.current[taskId] ?? 0) + 1;
+      liveReadSequence.current[taskId] = sequence;
+      const request = sentSoloRequests.current[taskId];
+      const dispatchedAtStart = request?.dispatched === true;
       const reply = chat && client.liveReply ? await client.liveReply(chat) : null;
+      if (liveReadSequence.current[taskId] !== sequence || sentSoloRequests.current[taskId] !== request) return reply;
+      // A read started before dispatch may still describe the previous writer.
+      // Matching server evidence can also resolve a lost response.
+      if (request && dispatchedAtStart && ((reply?.stopTurnId && reply.stopRequestId === request.id) || reply?.settledStopRequests?.includes(request.id))) delete sentSoloRequests.current[taskId];
       if (reply?.stopTurnId) observedStopTurns.current[taskId] = reply.stopTurnId;
       else delete observedStopTurns.current[taskId];
       if (reply?.stopRun) observedRunStops.current[taskId] = reply.stopRun;
@@ -416,21 +480,25 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         if (shownIdentity && shownIdentity !== currentIdentity)
           throw new Error('The retry target changed. Refresh before trying again.');
         const identity = shownIdentity ?? currentIdentity ?? undefined;
-        delete sentSoloRequests.current[taskId];
+        if (sentSoloRequests.current[taskId]) await releaseSettledSoloRequest(taskId, solo.chatId);
         delete observedStopTurns.current[taskId];
         if (state.current.solos[solo.id]?.replyRetryEligible) {
           const stopNonce = identity ? newRequestId() : undefined;
-          if (stopNonce) sentSoloRequests.current[taskId] = `retry:${identity}:${stopNonce}`;
+          const request = stopNonce ? newSoloRequest(taskId, `retry:${identity}:${stopNonce}`) : undefined;
           await settled(solo.chatId);
           const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
-          if (!model || !client.replyAction) throw new Error('This chat cannot retry the saved reply yet.');
-          await client.replyAction(solo.chatId, { action: 'retry', model, ...(identity ? { expected_retry_identity: identity, stop_nonce: stopNonce } : {}) });
+          if (!model || !client.replyAction) {
+            if (request && sentSoloRequests.current[taskId] === request) delete sentSoloRequests.current[taskId];
+            throw new Error('This chat cannot retry the saved reply yet.');
+          }
+          const action = () => client.replyAction!(solo.chatId, { action: 'retry', model, ...(identity ? { expected_retry_identity: identity, stop_nonce: stopNonce } : {}) });
+          if (request) await dispatchSoloRequest(taskId, request, action); else await action();
         } else {
           if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
             throw new Error('This task does not have a confirmed outcome that can be retried.');
           const stopNonce = identity ? newRequestId() : undefined;
-          if (stopNonce) sentSoloRequests.current[taskId] = `retry:${identity}:${stopNonce}`;
-          if (identity) await client.retryInitialRun(project, solo.id, identity, stopNonce);
+          const request = stopNonce ? newSoloRequest(taskId, `retry:${identity}:${stopNonce}`) : undefined;
+          if (identity && request) await dispatchSoloRequest(taskId, request, () => client.retryInitialRun!(project, solo.id, identity, stopNonce));
           else await client.retryInitialRun(project, solo.id);
         }
         if (identity) {
@@ -469,17 +537,24 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         if (!models.some((model) => model.provider === choice.provider && model.id === choice.id)
           || !['openai-codex', 'claude-code-cli'].includes(choice.provider))
           throw new Error('That model is no longer available.');
-        await settled(solo.chatId);
+        if (sentSoloRequests.current[taskId]) await releaseSettledSoloRequest(taskId, solo.chatId);
         const stopNonce = newRequestId();
-        sentSoloRequests.current[taskId] = `retry:${identity}:${stopNonce}`;
+        const request = newSoloRequest(taskId, `retry:${identity}:${stopNonce}`);
+        await settled(solo.chatId);
         const escalation = { provider: choice.provider, model_id: choice.id, approved: true as const };
         if (read.replyRetryEligible) {
           const model = modelOf(solo.chatId)?.model ?? read.model;
-          if (!model || !client.replyAction) throw new Error('This chat cannot retry the saved reply yet.');
-          await client.replyAction(solo.chatId, { action: 'retry', model, expected_retry_identity: identity, stop_nonce: stopNonce, escalation });
+          if (!model || !client.replyAction) {
+            if (sentSoloRequests.current[taskId] === request) delete sentSoloRequests.current[taskId];
+            throw new Error('This chat cannot retry the saved reply yet.');
+          }
+          await dispatchSoloRequest(taskId, request, () => client.replyAction!(solo.chatId, { action: 'retry', model, expected_retry_identity: identity, stop_nonce: stopNonce, escalation }));
         } else {
-          if (!read.initialRetryEligible || !client.retryInitialRun) throw new Error('This task cannot retry the saved request yet.');
-          await client.retryInitialRun(project, solo.id, identity, stopNonce, escalation);
+          if (!read.initialRetryEligible || !client.retryInitialRun) {
+            if (sentSoloRequests.current[taskId] === request) delete sentSoloRequests.current[taskId];
+            throw new Error('This task cannot retry the saved request yet.');
+          }
+          await dispatchSoloRequest(taskId, request, () => client.retryInitialRun!(project, solo.id, identity, stopNonce, escalation));
         }
         const accepted = acceptedRetries.current.get(taskId) ?? new Set<string>();
         accepted.add(identity);

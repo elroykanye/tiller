@@ -5,7 +5,7 @@ import { act, renderHook, waitFor } from './test-render';
 import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, SessionInput, Snapshot, SoloConversation } from '../../lib/teams-api';
 import { useLiveTeams } from './live-teams';
 import { mockSnapshot } from './teams-mock';
-import type { TeamsClient } from './teams-client';
+import { TeamsHttpError, type TeamsClient } from './teams-client';
 import { MODELS_CHANGED } from './run-model';
 
 const team = mockSnapshot.teams[0];
@@ -629,6 +629,32 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(retryInitialRun).toHaveBeenCalledOnce();
   });
 
+  it('stops an approved model retry locally while its model change is pending', async () => {
+    let finishModel!: (value: { model: string; model_id: string }) => void;
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})),
+      setChatModel: vi.fn(() => new Promise<{ model: string; model_id: string }>((resolve) => { finishModel = resolve; })),
+      replyAction: vi.fn(async () => ({})),
+      models: vi.fn(async () => ({ gpt: ['fixture-premium'], claude: [], default_gpt: 'fixture-premium', default_claude: '',
+        available: [{ provider: 'openai-codex', id: 'fixture-premium' }] })) };
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', replyRetryEligible: true, replyRetryIdentity: 'reply:original' }
+      : reads[run]);
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.replyRetryIdentity).toBe('reply:original'));
+    await waitFor(() => expect(result.current.models).toContainEqual({ provider: 'openai-codex', id: 'fixture-premium' }));
+    let changing!: Promise<unknown>;
+    act(() => { changing = Promise.resolve(result.current.routes.onChatModel!('r2', { provider: 'claude-code-cli', id: 'sonnet' })); });
+    await waitFor(() => expect(c.setChatModel).toHaveBeenCalled());
+    let retrying!: Promise<unknown>;
+    act(() => { retrying = Promise.resolve(result.current.routes.onRetryWithModel!('r2', 'reply:original', { provider: 'openai-codex', id: 'fixture-premium' })).catch((error) => error); });
+    await act(async () => { await result.current.routes.onStop!('r2'); });
+    await act(async () => { finishModel({ model: 'Claude', model_id: 'sonnet' }); await changing; });
+    expect(await retrying).toEqual(expect.objectContaining({ message: 'Stopped before sending.' }));
+    expect(c.replyAction).not.toHaveBeenCalled();
+    expect(c.stopChatRequest).not.toHaveBeenCalled();
+    expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
   it.each(['initial', 'reply'] as const)('ignores a stale %s retry click after acceptance but permits a new identity', async (kind) => {
     const c = soloFake();
     let identity: string | null = `${kind}:first`;
@@ -639,9 +665,12 @@ describe('solo tasks in the live source (audit #6)', () => {
       replyRetryEligible: kind === 'reply' && identity !== null,
       replyRetryIdentity: kind === 'reply' ? identity : null,
     } : reads[run]);
-    const retryInitialRun = vi.fn(async () => { identity = null; return {}; });
-    const replyAction = vi.fn(async () => { identity = null; return {}; });
-    Object.assign(c, { retryInitialRun, replyAction });
+    const retryInitialRun = vi.fn(async (_project: string, _run: string, _identity?: string, _nonce?: string) => { identity = null; return {}; });
+    const replyAction = vi.fn(async (_chat: string, _action: { stop_nonce?: string }) => { identity = null; return {}; });
+    Object.assign(c, { retryInitialRun, replyAction, liveReply: vi.fn(async () => {
+      const nonce = kind === 'initial' ? retryInitialRun.mock.calls[0]?.[3] : (replyAction.mock.calls[0]?.[1] as { stop_nonce?: string } | undefined)?.stop_nonce;
+      return { text: null, activity: null, settledStopRequests: [`retry:${kind}:first:${nonce}`] };
+    }) });
     const { result } = await live(c);
     await waitFor(() => expect(result.current.conversations.r2?.[kind === 'initial' ? 'initialRetryEligible' : 'replyRetryEligible']).toBe(true));
     await act(async () => { await result.current.routes.onRetry!('r2', `${kind}:first`); });
@@ -743,6 +772,21 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(nonce).toMatch(/^[0-9a-f]{32}$/);
   });
 
+  it('does not treat an already-requested initial retry as accepting its new nonce', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopChatTurn: vi.fn(async () => ({})),
+      liveReply: vi.fn(async () => ({ text: null, activity: null, stopTurnId: 'existing-turn', stopRequestId: 'existing-request' })) };
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', initialRetryEligible: true, initialRetryIdentity: 'initial:run:generation:0' }
+      : reads[run]);
+    Object.assign(c, { retryInitialRun: vi.fn(async () => ({ accepted: true, alreadyRequested: true })) });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    await act(async () => { await result.current.routes.onRetry!('r2', 'initial:run:generation:0'); });
+    await act(async () => { await result.current.routes.live!('r2'); await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatRequest).not.toHaveBeenCalled();
+    expect(c.stopChatTurn).toHaveBeenCalledWith('c2', 'existing-turn');
+  });
+
   it('reads each solo run by its own id into its own conversation and changes', async () => {
     const c = soloFake();
     const { result } = await live(c);
@@ -787,6 +831,172 @@ describe('solo tasks in the live source (audit #6)', () => {
     await act(() => result.current.routes.onStop!('r2'));
     expect(c.stopChatRequest).toHaveBeenCalledWith('c2', requestId);
     await act(async () => { finishSend(); await sending; });
+  });
+
+  it('keeps a pending dispatch bound to its request, then stops a later observed turn', async () => {
+    let finishSend!: () => void;
+    let finishOldRead!: (value: { text: null; activity: null; stopTurnId: string }) => void;
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopChatTurn: vi.fn(async () => ({})),
+      liveReply: vi.fn() };
+    c.sendChat.mockImplementation(() => new Promise((resolve) => { finishSend = () => resolve({}); }));
+    c.liveReply.mockImplementationOnce(() => new Promise((resolve) => { finishOldRead = resolve; }));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    let sending!: Promise<unknown>;
+    act(() => { sending = Promise.resolve(result.current.routes.onSend!('r2', 'first')); });
+    await waitFor(() => expect(c.sendChat).toHaveBeenCalled());
+    const requestId = c.sendChat.mock.calls[0][1].request_id;
+    c.liveReply.mockResolvedValue({ text: null, activity: null, stopTurnId: 'matching-turn', stopRequestId: requestId });
+    let oldRead!: Promise<unknown>;
+    act(() => { oldRead = Promise.resolve(result.current.routes.live!('r2')); });
+    await act(async () => { await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', requestId);
+    await act(async () => { finishSend(); await sending; });
+    await act(async () => { await result.current.routes.live!('r2'); });
+    await act(async () => { finishOldRead({ text: null, activity: null, stopTurnId: 'old-turn' }); await oldRead; });
+    await act(async () => { await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatTurn).toHaveBeenCalledWith('c2', 'matching-turn');
+    expect(c.stopChatRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases an unsent request after a definite missing-model failure', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopChatTurn: vi.fn(async () => ({})),
+      liveReply: vi.fn(async () => ({ text: null, activity: null, stopTurnId: 'current-turn' })) };
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2' ? { ...reads[run], model: '' } : reads[run]);
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await expect(result.current.routes.onSend!('r2', 'not dispatched')).rejects.toThrow('not been read'); });
+    expect(c.sendChat).not.toHaveBeenCalled();
+    await act(async () => { await result.current.routes.live!('r2'); await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatTurn).toHaveBeenCalledWith('c2', 'current-turn');
+    expect(c.stopChatRequest).not.toHaveBeenCalled();
+  });
+
+  it('keeps request-bound Stop after an ambiguous send failure', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopChatTurn: vi.fn(async () => ({})),
+      liveReply: vi.fn(async () => ({ text: null, activity: null, stopTurnId: 'other-turn' })) };
+    c.sendChat.mockRejectedValue(new Error('connection lost'));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await expect(result.current.routes.onSend!('r2', 'uncertain')).rejects.toThrow('connection lost'); });
+    const requestId = c.sendChat.mock.calls[0][1].request_id;
+    await act(async () => { await result.current.routes.live!('r2'); await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', requestId);
+    expect(c.stopChatTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(['active', 'settled'] as const)('resolves a lost response with exact %s evidence', async (evidence) => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopChatTurn: vi.fn(async () => ({})), liveReply: vi.fn() };
+    c.sendChat.mockRejectedValue(new Error('connection lost'));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await expect(result.current.routes.onSend!('r2', 'uncertain')).rejects.toThrow('connection lost'); });
+    const requestId = c.sendChat.mock.calls[0][1].request_id;
+    c.liveReply.mockResolvedValue(evidence === 'active'
+      ? { text: null, activity: null, stopTurnId: 'matched-turn', stopRequestId: requestId }
+      : { text: null, activity: null, stopTurnId: 'later-turn', stopRequestId: 'later-request', settledStopRequests: [requestId] });
+    await act(async () => { await result.current.routes.live!('r2'); await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatRequest).not.toHaveBeenCalled();
+    expect(c.stopChatTurn).toHaveBeenCalledWith('c2', evidence === 'active' ? 'matched-turn' : 'later-turn');
+  });
+
+  it('does not replace an unresolved retry nonce with a second retry', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})) };
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', initialRetryEligible: true, initialRetryIdentity: 'initial:run:generation:0' }
+      : reads[run]);
+    const retryInitialRun = vi.fn(async (_project: string, _run: string, _identity?: string, _nonce?: string) => { throw new Error('connection lost'); });
+    Object.assign(c, { retryInitialRun });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    await act(async () => { await expect(result.current.routes.onRetry!('r2', 'initial:run:generation:0')).rejects.toThrow('connection lost'); });
+    const nonce = retryInitialRun.mock.calls[0][3];
+    await act(async () => { await expect(result.current.routes.onRetry!('r2', 'initial:run:generation:0')).rejects.toThrow('still being resolved'); });
+    await act(async () => { await result.current.routes.onStop!('r2'); });
+    expect(retryInitialRun).toHaveBeenCalledTimes(1);
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', `retry:initial:run:generation:0:${nonce}`);
+  });
+
+  it('does not hand off to an uncorrelated observed run turn', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopRunTurn: vi.fn(async () => ({})),
+      liveReply: vi.fn(async () => ({ text: null, activity: null, stopRun: { runId: 'r2', generation: 'next-generation', turnId: 'next-turn' } })) };
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await result.current.routes.onSend!('r2', 'first'); });
+    await act(async () => { await result.current.routes.live!('r2'); await result.current.routes.onStop!('r2'); });
+    expect(c.stopRunTurn).not.toHaveBeenCalled();
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', c.sendChat.mock.calls[0][1].request_id);
+  });
+
+  it('does not hand off to an unrelated chat turn', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopChatTurn: vi.fn(async () => ({})),
+      liveReply: vi.fn(async () => ({ text: null, activity: null, stopTurnId: 'other-turn', stopRequestId: 'other-request' })) };
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await result.current.routes.onSend!('r2', 'first'); });
+    await act(async () => { await result.current.routes.live!('r2'); await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', c.sendChat.mock.calls[0][1].request_id);
+    expect(c.stopChatTurn).not.toHaveBeenCalled();
+  });
+
+  it('uses a later observed turn only after the exact accepted request settled', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopChatTurn: vi.fn(async () => ({})), liveReply: vi.fn() };
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await result.current.routes.onSend!('r2', 'first'); });
+    const requestId = c.sendChat.mock.calls[0][1].request_id;
+    c.liveReply.mockResolvedValue({ text: null, activity: null, stopTurnId: 'later-turn', stopRequestId: 'later-request', settledStopRequests: [requestId] });
+    await act(async () => { await result.current.routes.live!('r2'); await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatTurn).toHaveBeenCalledWith('c2', 'later-turn');
+    expect(c.stopChatRequest).not.toHaveBeenCalled();
+  });
+
+  it('releases a request after an explicit conflict response', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})), stopChatTurn: vi.fn(async () => ({})),
+      liveReply: vi.fn(async () => ({ text: null, activity: null, stopTurnId: 'current-turn' })) };
+    c.sendChat.mockRejectedValue(new TeamsHttpError('Conflict', 409));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await expect(result.current.routes.onSend!('r2', 'refused')).rejects.toThrow('Conflict'); });
+    await act(async () => { await result.current.routes.live!('r2'); await result.current.routes.onStop!('r2'); });
+    expect(c.stopChatTurn).toHaveBeenCalledWith('c2', 'current-turn');
+    expect(c.stopChatRequest).not.toHaveBeenCalled();
+  });
+
+  it('stops locally while waiting for a model change and never dispatches that message', async () => {
+    let finishModel!: (value: { model: string; model_id: string }) => void;
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})),
+      setChatModel: vi.fn(() => new Promise<{ model: string; model_id: string }>((resolve) => { finishModel = resolve; })) };
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    let changing!: Promise<unknown>;
+    act(() => { changing = Promise.resolve(result.current.routes.onChatModel!('r2', { provider: 'claude-code-cli', id: 'sonnet' })); });
+    await waitFor(() => expect(c.setChatModel).toHaveBeenCalled());
+    let sending!: Promise<unknown>;
+    act(() => { sending = Promise.resolve(result.current.routes.onSend!('r2', 'cancel before dispatch')).catch((error) => error); });
+    await act(async () => { await result.current.routes.onStopSending!('r2'); });
+    await act(async () => { finishModel({ model: 'Claude', model_id: 'sonnet' }); await changing; });
+    expect(await sending).toEqual(expect.objectContaining({ message: 'Stopped before sending.' }));
+    expect(c.sendChat).not.toHaveBeenCalled();
+    expect(c.stopChatRequest).not.toHaveBeenCalled();
+  });
+
+  it('stops locally while checking a previous settlement before a new send', async () => {
+    let finishRead!: (value: { text: null; activity: null; settledStopRequests: string[] }) => void;
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})),
+      liveReply: vi.fn(() => new Promise<{ text: null; activity: null; settledStopRequests: string[] }>((resolve) => { finishRead = resolve; })) };
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(async () => { await result.current.routes.onSend!('r2', 'first'); });
+    const requestId = c.sendChat.mock.calls[0][1].request_id;
+    let sending!: Promise<unknown>;
+    act(() => { sending = Promise.resolve(result.current.routes.onSend!('r2', 'second')).catch((error) => error); });
+    await waitFor(() => expect(c.liveReply).toHaveBeenCalled());
+    await act(async () => { await result.current.routes.onStopSending!('r2'); });
+    await act(async () => { finishRead({ text: null, activity: null, settledStopRequests: [requestId] }); });
+    expect(await sending).toEqual(expect.objectContaining({ message: 'Stopped before sending.' }));
+    expect(c.sendChat).toHaveBeenCalledTimes(1);
+    expect(c.stopChatRequest).not.toHaveBeenCalled();
   });
 
   it('stops a solo task by cancelling its own run, not a lane session', async () => {

@@ -182,6 +182,9 @@ struct App {
     background: background::Tasks,
     shells: tiller_terminal::Sessions,
     chat_jobs: Mutex<HashMap<String, ChatJob>>,
+    // The UI's stop tokens are process-local; retain only confirmed settlements
+    // from this process so a completed request cannot mask a later writer.
+    settled_stop_requests: SyncMutex<HashMap<String, Vec<String>>>,
     // Keep exclusive ownership until the workspace's integrations and shells have dropped.
     _lock: fs::File,
     // Retain the validated profile and newly created parents while the runner lives.
@@ -319,6 +322,26 @@ fn persist(app: &App, data: &mut Workbench) -> io::Result<()> {
         }
     }
     app.workspace_sync.record(snapshot);
+    Ok(())
+}
+
+fn persist_stop_settlement(
+    app: &App,
+    data: &mut Workbench,
+    chat_id: &str,
+    dispatch_id: &str,
+    cleared: Option<&tiller_core::ChatPendingAttempt>,
+) -> io::Result<()> {
+    persist(app, data)?;
+    if let Some(request) = cleared
+        .filter(|attempt| attempt.dispatch_id == dispatch_id)
+        .and_then(|attempt| attempt.stop_request_id.as_ref())
+    {
+        let mut settled = app.settled_stop_requests.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = settled.entry(chat_id.to_owned()).or_default();
+        entries.push(request.clone());
+        if entries.len() > 32 { entries.remove(0); }
+    }
     Ok(())
 }
 
@@ -1179,6 +1202,7 @@ async fn state(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json<Value> {
+    let settled_stop_requests = app.settled_stop_requests.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned().unwrap_or_default();
     // A project task's Pi turn runs under its run id (run_turn passes the run as the session), and it has no chat job:
     // its live steps are read through the newest run started in this chat (Elroy, 8 Dec: real-time work in tasks).
     let run_session = app
@@ -1201,6 +1225,15 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
     });
     let session = jobs.get(&id).and_then(|job| job.live_session.clone());
     let job_turn = jobs.get(&id).map(|job| job.turn_id.clone());
+    // Correlate the visible turn with the same persisted dispatch while the
+    // chat-job lock excludes a replacement writer.
+    let job_request = if let Some(turn) = &job_turn {
+        let data = app.data.lock().await;
+        data.chats.iter().find(|chat| chat.id == id)
+            .and_then(|chat| chat.pending_attempt.as_ref())
+            .filter(|attempt| &attempt.dispatch_id == turn)
+            .and_then(|attempt| attempt.stop_request_id.clone())
+    } else { None };
     let stopping = jobs
         .get(&id)
         .is_some_and(|job| job.interrupted_preview.is_some());
@@ -1268,7 +1301,7 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
             None
         };
         return Json(
-            json!({"text":text.or(run_text),"retry":retry,"steering":steering,"activity":if stopping { Some("Stopping; waiting for Pi".to_owned()) } else { activity },"pending":pending,"steps":steps,"stopTurnId":stop_turn,"stopRun":stop_run}),
+            json!({"text":text.or(run_text),"retry":retry,"steering":steering,"activity":if stopping { Some("Stopping; waiting for Pi".to_owned()) } else { activity },"pending":pending,"steps":steps,"settledStopRequests":settled_stop_requests,"stopRequestId":if stop_turn.is_some() { job_request } else { None },"stopTurnId":stop_turn,"stopRun":stop_run}),
         );
     }
     let session = app
@@ -1293,7 +1326,7 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
     });
     Json(
         json!({"text":work.as_ref().and_then(|w| w["text"].as_str()),"retry":null,"steering":false,
-        "activity":null,"pending":null,"streamProblem":work.as_ref().and_then(|w| w["streamProblem"].as_str()),
+        "activity":null,"pending":null,"settledStopRequests":settled_stop_requests,"streamProblem":work.as_ref().and_then(|w| w["streamProblem"].as_str()),
         "steps":work.as_ref().and_then(|w| w["steps"].as_array()).cloned().unwrap_or_default()}),
     )
 }
@@ -4537,7 +4570,7 @@ fn launch_chat(
         if let (Some(completion), Some(outcome)) = (&completion, &outcome) {
             chat_workflow::complete_exchange(&mut data, completion, outcome);
         }
-        let saved = persist(&app, &mut data);
+        let saved = persist_stop_settlement(&app, &mut data, &job_id, &active_turn_id, cleared_pending.as_ref());
         if let Err(e) = &saved {
             eprintln!("Could not save chat result: {}", e.kind());
             if let Some(chat) = data.chats.iter_mut().find(|chat| chat.id == job_id) {
@@ -11412,6 +11445,7 @@ impl Runner {
             checkout_verifications: SyncMutex::new(HashSet::new()),
             shells,
             chat_jobs: Mutex::new(HashMap::new()),
+            settled_stop_requests: SyncMutex::new(HashMap::new()),
         });
         let mut routes = Router::new();
         if private_connector_host {
@@ -12829,6 +12863,38 @@ mod solo_native_mapping_tests {
 #[cfg(test)]
 mod solo_native_event_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn live_stop_settlement_requires_matching_dispatch_and_successful_persistence() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let attempt = tiller_core::ChatPendingAttempt {
+            dispatch_id: "dispatch-a".into(), request_id: "request-a".into(),
+            stop_request_id: Some("stop-a".into()), message_index: 0,
+            transcript_id: "chat".into(), stop_operation_id: None, local_cleanup_verified: false,
+        };
+        let mut data = runner.app.data.lock().await;
+        data.chats.push(new_chat("chat".into(), None));
+        persist_stop_settlement(&runner.app, &mut data, "chat", "other-dispatch", Some(&attempt)).unwrap();
+        drop(data);
+        let Json(unmatched) = live_reply(State(Arc::clone(&runner.app)), Path("chat".into())).await;
+        assert_eq!(unmatched["settledStopRequests"], json!([]));
+        let mut data = runner.app.data.lock().await;
+        persist_stop_settlement(&runner.app, &mut data, "chat", "dispatch-a", Some(&attempt)).unwrap();
+        assert!(load(&runner.app.file).unwrap().chats.iter().any(|chat| chat.id == "chat"));
+        drop(data);
+        let Json(saved) = live_reply(State(Arc::clone(&runner.app)), Path("chat".into())).await;
+        assert_eq!(saved["settledStopRequests"], json!(["stop-a"]));
+
+        fs::remove_file(&runner.app.file).unwrap();
+        fs::create_dir(&runner.app.file).unwrap();
+        let failed = tiller_core::ChatPendingAttempt { dispatch_id: "dispatch-b".into(), stop_request_id: Some("stop-b".into()), ..attempt };
+        let mut data = runner.app.data.lock().await;
+        assert!(persist_stop_settlement(&runner.app, &mut data, "chat", "dispatch-b", Some(&failed)).is_err());
+        drop(data);
+        let Json(after_failure) = live_reply(State(Arc::clone(&runner.app)), Path("chat".into())).await;
+        assert_eq!(after_failure["settledStopRequests"], json!(["stop-a"]));
+    }
 
     #[tokio::test]
     async fn saved_work_is_visible_in_local_state_without_entering_persisted_records() {
