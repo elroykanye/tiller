@@ -50,7 +50,7 @@ export const noModelsText = (problem?: string | null) => problem ? `No models: $
 /** Keep a subscription warning clear when the selected model belongs to a different provider. */
 export function modelProblemForPick(problem: string, pick: RunPick): string {
   if (problem.startsWith('Claude Code is unavailable.') && pick.provider !== 'claude-code-cli' && pick.provider !== 'openai-codex')
-    return `${problem} Your selected provider does not require Claude Code.`;
+    return 'Claude Code is unavailable. Your selected provider does not require Claude Code.';
   return problem;
 }
 
