@@ -172,6 +172,7 @@ fn install_from(
     let profile = profile.canonicalize()?;
     let root = profile.join("managed-vince");
     private_dir(&root)?;
+    private_dir(&root.join("store"))?;
     let releases = root.join("releases");
     private_dir(&releases)?;
     let lock = fs::OpenOptions::new()

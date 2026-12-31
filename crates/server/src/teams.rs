@@ -539,6 +539,23 @@ mod starter_model_tests {
     use super::*;
 
     #[test]
+    fn gateway_review_uses_only_a_configured_available_independent_model() {
+        let author = tiller_teams::Model { provider: "opencode-go".into(), id: "deepseek-v4.1-flash".into() };
+        let mut team = json!({"lanes":[
+            {"model":{"provider":"opencode-go","id":"deepseek-v4.1-flash"}},
+            {"model":{"provider":"opencode-go","id":"glm-5.3"}},
+            {"model":{"provider":"openai-codex","id":"premium"}}
+        ]});
+        let available = vec![json!({"provider":"opencode-go","id":"glm-5.3"}), json!({"provider":"openai-codex","id":"premium"})];
+        let reviewer = configured_gateway_reviewer(&team, &author, &available).unwrap();
+        assert_eq!(reviewer.provider, "opencode-go");
+        assert_eq!(reviewer.id, "glm-5.3");
+        assert!(configured_gateway_reviewer(&team, &author, &[available[1].clone()]).unwrap_err().contains("No premium provider"));
+        team["lanes"][1]["model"]["id"] = json!("unknown");
+        assert!(configured_gateway_reviewer(&team, &author, &available).is_err());
+    }
+
+    #[test]
     fn starter_models_use_pi_defaults_and_leave_unknown_and_saved_models_alone() {
         let mut board = json!({"templates":[
             {"builtin":true,"spec":{"managerModel":{"provider":"openai-codex","id":""},"lanes":[{"model":{"provider":"claude-code-cli","id":""}},{"model":{"strategy":"opposite_vendor"}}]}},
@@ -650,26 +667,20 @@ mod starter_model_tests {
     }
 
     #[tokio::test]
-    async fn the_opposite_vendor_of_another_provider_is_a_connected_subscription() {
+    async fn another_provider_never_silently_switches_to_a_subscription() {
         let runtime = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let team = json!({"managerModel":{"provider":"openrouter","id":"vendor/large"},"tasks":[],"lanes":[]});
         let lane = json!({"id":"review","model":{"strategy":"opposite_vendor"}});
-        for (catalog, expected) in [
-            (
-                json!({"gpt":["g"],"default_gpt":"g","claude":["c"],"default_claude":"c"}),
-                "openai-codex",
-            ),
-            (
-                json!({"gpt":[],"default_gpt":"","claude":["c"],"default_claude":"c"}),
-                "claude-code-cli",
-            ),
+        for catalog in [
+            json!({"gpt":["g"],"default_gpt":"g","claude":["c"],"default_claude":"c"}),
+            json!({"gpt":[],"default_gpt":"","claude":["c"],"default_claude":"c"}),
         ] {
             *runner.app.model_catalog.lock().await = Some((std::time::Instant::now(), catalog));
-            let model = desired_model(&runner.app, &team, Some(&lane))
+            let problem = desired_model(&runner.app, &team, Some(&lane))
                 .await
-                .unwrap();
-            assert_eq!(model.provider, expected);
+                .unwrap_err();
+            assert!(problem.contains("no premium provider was started"));
         }
     }
 
@@ -1567,21 +1578,36 @@ fn platform(model: &tiller_teams::Model) -> Result<&str, String> {
     }
 }
 
-/// The subscription an independent review of this model runs on: the other one, or for any other provider the first
-/// one Pi has a model for.
-fn opposite(author: &tiller_teams::Model, catalog: Option<&Value>) -> Result<&'static str, String> {
+/// A relative subscription review never silently changes a third-party provider to a paid account.
+fn opposite(author: &tiller_teams::Model, _catalog: Option<&Value>) -> Result<&'static str, String> {
     Ok(match platform(author)? {
         "GPT" => "Claude",
         "Claude" => "GPT",
-        _ => {
-            let gpt = catalog.is_none_or(|value| {
-                value["gpt"]
-                    .as_array()
-                    .is_some_and(|models| !models.is_empty())
-            });
-            if gpt { "GPT" } else { "Claude" }
-        }
+        _ => return Err("Choose an exact review model before starting; no premium provider was started.".into()),
     })
+}
+
+fn configured_gateway_reviewer(
+    team: &Value,
+    author: &tiller_teams::Model,
+    available: &[Value],
+) -> Result<tiller_teams::Model, String> {
+    let mut choices = Vec::new();
+    for lane in team["lanes"].as_array().into_iter().flatten() {
+        let Ok(candidate) = serde_json::from_value::<tiller_teams::Model>(lane["model"].clone()) else { continue };
+        if !super::team_pulls::is_opencode_go(&candidate.provider)
+            || !super::team_pulls::opposite_vendor((&author.provider, Some(&author.id)), (&candidate.provider, Some(&candidate.id)))
+            || !available.iter().any(|row| row["provider"] == candidate.provider && row["id"] == candidate.id)
+        {
+            continue;
+        }
+        if !choices.contains(&candidate) { choices.push(candidate); }
+    }
+    if choices.len() == 1 {
+        Ok(choices.remove(0))
+    } else {
+        Err("Choose one available independent OpenCode Go review model in the team settings. No premium provider was started.".into())
+    }
 }
 
 fn record(
@@ -1867,6 +1893,9 @@ async fn bind(
         "team_draft_outbound",
         "team_jira_options",
     ];
+    if environment != "docker" {
+        tools.extend(["vince_project_context", "vince_task_status", "vince_validate_task"]);
+    }
     if lane.is_none() {
         // Fresh reviewer children inherit this profile; review_record itself
         // still checks that the caller is a reviewer with an exact commit.
@@ -5105,9 +5134,17 @@ pub(super) async fn native(
             }
             let author_model: tiller_teams::Model = serde_json::from_value(point["model"].clone())
                 .map_err(|_| "The author model is unavailable")?;
-            let provider = {
+            let (provider, exact_model) = if super::team_pulls::is_opencode_go(&author_model.provider) {
+                let entries = reg.entries(author).map_err(|_| "Could not check the author's saved model. No review was started.")?;
+                if super::team_pulls::checkpoint_model(&entries, point).is_none() {
+                    return Err("Could not confirm the checkpoint's actual model. No review was started.".into());
+                }
+                let models = app.engine.subscription_models().await.map_err(|_| "Could not check available review models. No review was started.")?;
+                let chosen = configured_gateway_reviewer(&latest, &author_model, &models.available)?;
+                (chosen.provider, Some(chosen.id))
+            } else {
                 let cached = app.model_catalog.lock().await;
-                opposite(&author_model, cached.as_ref().map(|(_, value)| value))?
+                (opposite(&author_model, cached.as_ref().map(|(_, value)| value))?.to_owned(), None)
             };
             let reviewer = chat_workflow::spawn_team_reviewer(
                 app,
@@ -5119,7 +5156,8 @@ pub(super) async fn native(
                 checkpoint,
                 head,
                 ticket,
-                provider,
+                &provider,
+                exact_model.as_deref(),
                 entry,
             )
             .await?;

@@ -3139,12 +3139,49 @@ fn initial_retry_identity(run: &Run, chat: &Chat) -> Option<String> {
     ))
 }
 
+#[derive(Deserialize)]
+struct RetryEscalation {
+    provider: String,
+    model_id: String,
+    approved: bool,
+}
+
+fn approved_retry_notice(provider: &str, model: &str) -> String {
+    let name = if provider == "openai-codex" { "ChatGPT" } else { "Claude Code" };
+    format!("You approved one retry with {name} / {model}. Your chat's default model stays the same.")
+}
+
+async fn approved_retry_model(
+    app: &App,
+    choice: &RetryEscalation,
+    identity: Option<&str>,
+    nonce: Option<&str>,
+) -> Result<(String, String), (StatusCode, Json<Value>)> {
+    if !choice.approved
+        || identity.is_none_or(str::is_empty)
+        || nonce.is_none_or(str::is_empty)
+        || !matches!(choice.provider.as_str(), "openai-codex" | "claude-code-cli")
+        || !tiller_providers::valid_model_id(&choice.model_id)
+    {
+        return Err(error(StatusCode::BAD_REQUEST, "Approve the exact available model and retry first."));
+    }
+    let models = app.engine.subscription_models().await.map_err(|_| {
+        error(StatusCode::CONFLICT, "Could not check available models. No reply was started.")
+    })?;
+    if !models.available.iter().any(|model| model["provider"] == choice.provider && model["id"] == choice.model_id) {
+        return Err(error(StatusCode::CONFLICT, "That model is no longer available. No reply was started."));
+    }
+    Ok((choice.provider.clone(), choice.model_id.clone()))
+}
+
 #[derive(Deserialize, Default)]
 struct RetryInitialInput {
     #[serde(default)]
     expected_retry_identity: Option<String>,
     #[serde(default)]
     stop_nonce: Option<String>,
+    #[serde(default)]
+    escalation: Option<RetryEscalation>,
 }
 
 fn retry_stop_identity(identity: Option<&str>, nonce: Option<&str>) -> Result<Option<String>, (StatusCode, Json<Value>)> {
@@ -3167,6 +3204,10 @@ async fn retry_initial_run(
     input: Option<Json<RetryInitialInput>>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let approved_model = if let Some(choice) = input.as_ref().and_then(|Json(input)| input.escalation.as_ref()) {
+        let request = &input.as_ref().expect("input exists").0;
+        Some(approved_retry_model(&app, choice, request.expected_retry_identity.as_deref(), request.stop_nonce.as_deref()).await?)
+    } else { None };
     let (chat_id, input, stop_request_id) = {
         let jobs = app.jobs.lock().await;
         let chat_jobs = app.chat_jobs.lock().await;
@@ -3237,7 +3278,16 @@ async fn retry_initial_run(
                 "Choose this run's model in its chat before retrying.",
             ));
         }
+        let current_chat_model = chat.model.clone();
         let registry = app.engine.native_registry();
+        if approved_model.is_some()
+            && (!app.private_connector_host
+                || chat.role != tiller_core::SessionRole::Independent
+                || chat.reply_session.as_deref().is_some_and(|session| session != chat.id)
+                || (cfg!(target_os = "linux") && app.engine.supervisor_executable().is_none()))
+        {
+            return Err(error(StatusCode::CONFLICT, "This chat cannot safely retry on a different model yet."));
+        }
         let original_transcript = (if reason == "interrupted" {
             run.stop_intent
                 .as_ref()
@@ -3283,6 +3333,23 @@ async fn retry_initial_run(
                 _ => {}
             }
         }
+        if approved_model.is_some() {
+            match registry.get(&run.chat_id) {
+                Ok(_) => {},
+                Err(problem) if problem.kind() == io::ErrorKind::NotFound && reason == "not_started" => {
+                    let folder = data.projects.iter().find(|candidate| candidate.id == project && !candidate.archived && candidate.backup_folder.is_none())
+                        .ok_or_else(|| error(StatusCode::CONFLICT, "The project is unavailable."))?;
+                    let root = FsPath::new(&folder.root);
+                    if !root.canonicalize().is_ok_and(|resolved| resolved == root && resolved.is_dir()) {
+                        return Err(error(StatusCode::CONFLICT, "The project folder changed. Locate it again before retrying."));
+                    }
+                    registry.ensure_session(&run.chat_id, root)
+                        .and_then(|_| registry.bind_project(&run.chat_id, &project))
+                        .map_err(|_| error(StatusCode::CONFLICT, "Could not prepare the saved Pi session."))?;
+                }
+                Err(_) => return Err(error(StatusCode::CONFLICT, "The original Pi session is unavailable.")),
+            }
+        }
         let request_id = run
             .initial_retry_claim
             .clone()
@@ -3318,7 +3385,7 @@ async fn retry_initial_run(
             run.chat_id,
             Input {
                 text: run.goal.clone(),
-                chat_model: run.model.clone(),
+                chat_model: if approved_model.is_some() { current_chat_model } else { run.model.clone() },
                 run_model: run.model,
                 auto: false,
                 manual: false,
@@ -3334,7 +3401,7 @@ async fn retry_initial_run(
             stop_request_id,
         )
     };
-    deliver_message_inner(app, chat_id, input, false, true, stop_request_id).await
+    deliver_message_inner(app, chat_id, input, false, true, stop_request_id, approved_model).await
 }
 
 async fn deliver_message(
@@ -3343,7 +3410,7 @@ async fn deliver_message(
     input: Input,
     internal_event: bool,
 ) -> ResultJson {
-    deliver_message_inner(app, id, input, internal_event, false, None).await
+    deliver_message_inner(app, id, input, internal_event, false, None, None).await
 }
 
 fn prepare_restored_project_session(
@@ -3402,7 +3469,11 @@ async fn deliver_message_inner(
     internal_event: bool,
     force_chat: bool,
     retry_stop_request_id: Option<String>,
+    approved_model: Option<(String, String)>,
 ) -> ResultJson {
+    if approved_model.is_some() && (internal_event || !force_chat) {
+        return Err(error(StatusCode::BAD_REQUEST, "A model approval applies only to the requested retry."));
+    }
     if internal_event
         && let Some(key) = input.request_id.as_ref()
         && app.engine.native_registry().get(&id).is_ok()
@@ -3862,6 +3933,9 @@ async fn deliver_message_inner(
             local_cleanup_verified: false,
         });
     }
+    if let Some((selected_provider, selected_model)) = &approved_model {
+        add_message(&mut data.chats[chat], "Tiller", approved_retry_notice(selected_provider, selected_model), None);
+    }
     if let Err(error) = save(&app, &mut data) {
         data.chats[chat] = previous;
         return Err(error);
@@ -3891,7 +3965,7 @@ async fn deliver_message_inner(
         &mut jobs,
         id,
         session,
-        input.chat_model,
+        approved_model.as_ref().map(|(provider, _)| provider.clone()).unwrap_or(input.chat_model),
         prompt,
         reviewed_context,
         image_inputs,
@@ -3899,6 +3973,7 @@ async fn deliver_message_inner(
         input.auto.then_some(options),
         None,
         Some(dispatch_id),
+        approved_model.map(|(_, model)| model),
     );
     Ok(Json(json!({"accepted":true})))
 }
@@ -3916,6 +3991,7 @@ fn launch_chat(
     workflow_options: Option<chat_workflow::RunOptions>,
     completion: Option<chat_workflow::ChatCompletion>,
     dispatch_id: Option<String>,
+    model_override: Option<String>,
 ) {
     let preview = Arc::new(SyncMutex::new(String::new()));
     let turn_id = dispatch_id.unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -4119,7 +4195,8 @@ fn launch_chat(
                                     && !harness.pause_assignments,
                                 can_ask: harness.cross_chat,
                                 system_prompt: &system_prompt,
-                                model: None,
+                                model: model_override.as_deref(),
+                                require_exact_model: model_override.is_some(),
                             }),
                         &active_turn_id,
                         supervise,
@@ -4987,6 +5064,8 @@ enum ReplyAction {
         expected_retry_identity: Option<String>,
         #[serde(default)]
         stop_nonce: Option<String>,
+        #[serde(default)]
+        escalation: Option<RetryEscalation>,
     },
 }
 
@@ -5066,6 +5145,17 @@ async fn reply_action(
     Json(action): Json<ReplyAction>,
 ) -> ResultJson {
     origin(&app, &headers)?;
+    let approved_model = if let ReplyAction::Retry {
+        escalation: Some(choice),
+        expected_retry_identity,
+        stop_nonce,
+        ..
+    } = &action
+    {
+        Some(approved_retry_model(&app, choice, expected_retry_identity.as_deref(), stop_nonce.as_deref()).await?)
+    } else {
+        None
+    };
     let mut jobs = app.chat_jobs.lock().await;
     let mut data = app.data.lock().await;
     let index = data
@@ -5351,6 +5441,7 @@ async fn reply_action(
             model: provider,
             expected_retry_identity,
             stop_nonce,
+            escalation: _,
         } => {
             operations::gate(&app)?;
             if native_wake_active(&app, &id) {
@@ -5424,6 +5515,14 @@ async fn reply_action(
             let notices = chat_context::recent_activity_notices(chat, message_index);
             let registry = app.engine.native_registry();
             let native = registry.get(&id).is_ok();
+            if approved_model.is_some()
+                && (!app.private_connector_host
+                    || !native
+                    || chat.role != tiller_core::SessionRole::Independent
+                    || (cfg!(target_os = "linux") && app.engine.supervisor_executable().is_none()))
+            {
+                return Err(error(StatusCode::CONFLICT, "This chat cannot safely retry on a different model yet."));
+            }
             let resumed = if native && let Some(request_id) = &original.request_id {
                 let entries = registry.entries(&id).map_err(|_| {
                     error(StatusCode::CONFLICT, "Could not recover Pi's saved input.")
@@ -5470,7 +5569,9 @@ async fn reply_action(
                 Uuid::new_v4().to_string()
             };
             data.chats[index].busy = true;
-            data.chats[index].model.clone_from(&provider);
+            if approved_model.is_none() {
+                data.chats[index].model.clone_from(&provider);
+            }
             data.chats[index].reply_session = Some(session.clone());
             let dispatch_id = Uuid::new_v4().to_string();
             let request_id = data.chats[index].messages[message_index]
@@ -5487,6 +5588,9 @@ async fn reply_action(
                 stop_operation_id: None,
                 local_cleanup_verified: false,
             });
+            if let Some((selected_provider, selected_model)) = &approved_model {
+                add_message(&mut data.chats[index], "Tiller", approved_retry_notice(selected_provider, selected_model), None);
+            }
             if let Err(error) = save(&app, &mut data) {
                 data.chats[index] = before;
                 return Err(error);
@@ -5511,7 +5615,7 @@ async fn reply_action(
                 &mut jobs,
                 id,
                 session,
-                provider,
+                approved_model.as_ref().map(|(provider, _)| provider.clone()).unwrap_or(provider),
                 prompt,
                 None,
                 images,
@@ -5519,6 +5623,7 @@ async fn reply_action(
                 options,
                 None,
                 Some(dispatch_id),
+                approved_model.map(|(_, model)| model),
             );
         }
     }
@@ -7600,6 +7705,7 @@ async fn observed_turn(
             can_ask: true,
             system_prompt: &harness.run_guidance,
             model: None,
+            require_exact_model: false,
         });
     let call = async {
         if supervise {
@@ -14015,6 +14121,100 @@ mod solo_native_event_tests {
     }
 
     #[tokio::test]
+    async fn escalation_refuses_without_exact_user_approval_before_model_lookup() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let response = reply_action(
+            State(Arc::clone(&runner.app)),
+            Path("missing-chat".into()),
+            headers,
+            Json(ReplyAction::Retry {
+                model: "GPT".into(),
+                expected_retry_identity: Some("reply:fixture".into()),
+                stop_nonce: Some("nonce".into()),
+                escalation: Some(RetryEscalation {
+                    provider: "openai-codex".into(),
+                    model_id: "fixture-premium".into(),
+                    approved: false,
+                }),
+            }),
+        ).await;
+        let (status, Json(body)) = response.unwrap_err();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("Approve"));
+        assert!(runner.app.data.lock().await.chats.is_empty());
+        assert!(runner.app.chat_jobs.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn initial_escalation_refuses_without_user_approval() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let response = retry_initial_run(State(Arc::clone(&runner.app)), Path(("p".into(), "run".into())), headers,
+            Some(Json(RetryInitialInput { expected_retry_identity: Some("initial:fixture".into()),
+                stop_nonce: Some("0123456789abcdef0123456789abcdef".into()),
+                escalation: Some(RetryEscalation { provider: "openai-codex".into(), model_id: "fixture-premium".into(), approved: false }) }))).await;
+        assert_eq!(response.unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert!(runner.app.data.lock().await.runs.is_empty());
+        assert!(runner.app.chat_jobs.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn approved_model_cannot_retry_a_stale_attempt() {
+        let runtime = tempfile::tempdir().unwrap();
+        let fake = runtime.path().join("fake-pi.sh");
+        fs::write(&fake, fake_model_and_wake_script("provider-started")).unwrap();
+        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake.clone(), sdk: fake.clone(), claude_bridge: fake };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let mut chat = new_chat("chat".into(), None);
+        chat.model = "openai-codex".into();
+        chat.model_id = Some("fixture-gpt".into());
+        add_message(&mut chat, "You", "original", None);
+        chat.messages[0].request_id = Some("request".into());
+        chat.retry_message = Some(0);
+        chat.attempt_settlements.push(tiller_core::ChatAttemptSettlement {
+            operation_id: "operation".into(), dispatch_id: Some("new-dispatch".into()),
+            transcript_id: "chat".into(), entry_id: "entry".into(), request_id: "request".into(),
+            input_entry_id: "input".into(), kind: tiller_core::ChatAttemptSettlementKind::Aborted,
+            provider_group_exited: true, local_cleanup_verified: true,
+        });
+        runner.app.data.lock().await.chats.push(chat);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let response = reply_action(State(Arc::clone(&runner.app)), Path("chat".into()), headers,
+            Json(ReplyAction::Retry { model: "openai-codex".into(),
+                expected_retry_identity: Some("reply:old-dispatch".into()),
+                stop_nonce: Some("0123456789abcdef0123456789abcdef".into()),
+                escalation: Some(RetryEscalation { provider: "openai-codex".into(), model_id: "fixture-gpt".into(), approved: true }) })).await;
+        let (status, _) = response.unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(!runner.app.data.lock().await.chats[0].busy);
+        assert!(runner.app.chat_jobs.lock().await.is_empty());
+        assert!(!runtime.path().join("provider-started").exists());
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn approved_retry_model_uses_only_the_exact_available_choice() {
+        let runtime = tempfile::tempdir().unwrap();
+        let fake = runtime.path().join("fake-pi.sh");
+        fs::write(&fake, fake_model_and_wake_script("provider-started")).unwrap();
+        let pi = PiRuntime { node: "/bin/sh".into(), cli: fake.clone(), sdk: fake.clone(), claude_bridge: fake };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let mut choice = RetryEscalation { provider: "openai-codex".into(), model_id: "fixture-gpt".into(), approved: true };
+        let selected = approved_retry_model(&runner.app, &choice, Some("reply:fixture"), Some("nonce")).await.unwrap();
+        assert_eq!(selected, ("openai-codex".into(), "fixture-gpt".into()));
+        choice.model_id = "missing-model".into();
+        assert_eq!(approved_retry_model(&runner.app, &choice, Some("reply:fixture"), Some("nonce")).await.unwrap_err().0, StatusCode::CONFLICT);
+        assert!(!runtime.path().join("provider-started").exists());
+    }
+
+    #[tokio::test]
     async fn reply_retry_cannot_bypass_an_unknown_run_stop() {
         let runtime = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
@@ -14046,6 +14246,7 @@ mod solo_native_event_tests {
                 model: "Claude".into(),
                 expected_retry_identity: None,
                 stop_nonce: None,
+                escalation: None,
             }),
         )
         .await;
@@ -14091,6 +14292,7 @@ mod solo_native_event_tests {
                 model: "Claude".into(),
                 expected_retry_identity: Some("reply:old-dispatch".into()),
                 stop_nonce: None,
+                escalation: None,
             }),
         )
         .await;

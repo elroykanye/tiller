@@ -522,6 +522,7 @@ pub(super) async fn route(
             can_ask: false,
             system_prompt: &settings.router_prompt,
             model: settings.routing_model.as_deref(),
+            require_exact_model: false,
         }),
         |_, _| {},
         |_| {},
@@ -666,6 +667,8 @@ pub(super) struct AgentBrief {
     stable_id: Option<uuid::Uuid>,
     #[serde(skip)]
     team_review: Option<TeamReviewScope>,
+    #[serde(skip)]
+    exact_model: Option<String>,
     #[serde(default)]
     isolated: bool,
     profile: Option<String>,
@@ -711,6 +714,7 @@ pub(super) async fn spawn_team_reviewer(
     head: &str,
     ticket: &str,
     provider: &str,
+    exact_model: Option<&str>,
     origin_entry: &str,
 ) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
@@ -762,6 +766,15 @@ pub(super) async fn spawn_team_reviewer(
         {
             return Err("The saved review session no longer matches this task.".into());
         }
+        if let Some(expected) = exact_model {
+            let saved_model: (String, String) = serde_json::from_slice(
+                &std::fs::read(registry.directory(&reviewer).map_err(|e| e.to_string())?.join("agent-model.json"))
+                    .map_err(|_| "The saved review model is unavailable")?,
+            ).map_err(|_| "The saved review model is invalid")?;
+            if existing.model != provider || saved_model != (provider.to_owned(), expected.to_owned()) {
+                return Err("The saved review uses a different model. Inspect it before starting another review.".into());
+            }
+        }
         let saved: TeamReviewScope = serde_json::from_slice(
             &std::fs::read(
                 registry
@@ -801,6 +814,7 @@ pub(super) async fn spawn_team_reviewer(
         AgentBrief {
             stable_id: Some(stable),
             team_review: Some(scope),
+            exact_model: exact_model.map(str::to_owned),
             isolated: false,
             profile: None,
             name: format!("Review {}", &reviewer[..8]),
@@ -841,7 +855,9 @@ async fn spawn_agent(
         || brief.name.len() > 80
         || brief.brief.trim().is_empty()
         || brief.brief.len() > 7000
-        || brief.model.as_deref().is_some_and(|m| !model(m))
+        || brief.model.as_deref().is_some_and(|m| !model(m)
+            && !(brief.team_review.is_some() && brief.exact_model.as_deref().is_some_and(tiller_providers::valid_model_id)
+                && super::team_pulls::is_opencode_go(m)))
         || tiller_channel::private(&brief.brief)
     {
         return Err(
@@ -905,6 +921,9 @@ async fn spawn_agent(
             "read_memory",
             "notebook_list",
             "inspect_project",
+            "vince_project_context",
+            "vince_task_status",
+            "vince_validate_task",
             "project_roots",
             "background_list",
             "background_output",
@@ -1036,7 +1055,7 @@ async fn spawn_agent(
                 .map_err(|e| e.to_string())?
                 .id
         };
-        if let Some(exact) = profile.as_ref().and_then(|p| p.exact_model.as_ref()) {
+        if let Some(exact) = brief.exact_model.as_ref().or_else(|| profile.as_ref().and_then(|p| p.exact_model.as_ref())) {
             let provider = brief
                 .model
                 .as_deref()
@@ -1096,6 +1115,7 @@ async fn spawn_agent(
         .model
         .or_else(|| profile.as_ref().and_then(|p| p.model.clone()))
         .unwrap_or_else(|| parent.model.clone());
+    child.model_id = brief.exact_model.clone();
     if brief.fork && managed.is_none() {
         child.messages = parent.messages.clone();
         for m in &mut child.messages {
@@ -1869,6 +1889,7 @@ fn launch_exchange(
             reply_limit,
         }),
         None,
+        None,
     );
     answer
 }
@@ -2129,6 +2150,39 @@ mod team_review_wake_tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     #[tokio::test]
+    async fn gateway_reviewer_keeps_the_exact_configured_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let work = temp.path().join("project");
+        fs::create_dir(&work).unwrap();
+        let node = temp.path().join("fake-node");
+        fs::write(&node, "#!/bin/sh\nexec /bin/sleep 4\n").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        let pi = tiller_providers::PiRuntime { node, cli: temp.path().join("pi"), sdk: temp.path().join("sdk"), claude_bridge: temp.path().join("bridge") };
+        let runner = crate::Runner::open_with_pi(&temp.path().join("runtime"), "tiller://app".into(), Some(pi)).unwrap();
+        let app = &runner.app;
+        let registry = app.engine.native_registry();
+        let native = registry.create(&work).unwrap();
+        registry.bind_project(&native.id, "project").unwrap();
+        {
+            let mut data = app.data.lock().await;
+            data.projects.push(serde_json::from_value(json!({"id":"project","name":"Project","root":work})).unwrap());
+            let mut manager = crate::new_chat(native.id.clone(), Some("project".into()));
+            manager.role = tiller_core::SessionRole::Manager;
+            data.chats.push(manager);
+        }
+        let review = spawn_team_reviewer(app, &native.id, "project", "team", "project", "task", "checkpoint", "head", "ticket", "opencode-go", Some("glm-5.3"), "origin").await.unwrap();
+        let reviewer = review["chat_id"].as_str().unwrap();
+        let saved: (String, String) = serde_json::from_slice(&fs::read(registry.directory(reviewer).unwrap().join("agent-model.json")).unwrap()).unwrap();
+        assert_eq!(saved, ("opencode-go".into(), "glm-5.3".into()));
+        let data = app.data.lock().await;
+        let child = data.chats.iter().find(|chat| chat.id == reviewer).unwrap();
+        assert_eq!(child.model, "opencode-go");
+        assert_eq!(child.model_id.as_deref(), Some("glm-5.3"));
+        drop(data);
+        assert!(spawn_team_reviewer(app, &native.id, "project", "team", "project", "task", "checkpoint", "head", "ticket", "opencode-go", Some("different"), "origin").await.is_err());
+    }
+
+    #[tokio::test]
     async fn team_review_acknowledges_durable_work_before_loading_models() {
         let temp = tempfile::tempdir().unwrap();
         let work = temp.path().join("project");
@@ -2177,6 +2231,7 @@ mod team_review_wake_tests {
                 "head",
                 "ticket",
                 "GPT",
+                None,
                 "origin",
             )
         };

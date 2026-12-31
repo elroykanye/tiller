@@ -6,9 +6,9 @@ import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import * as sdk from '../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
-import {Agent} from '../crates/desktop/pi/node_modules/@earendil-works/pi-agent-core/dist/index.js';
-import {createAssistantMessageEventStream} from '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/index.js';
+const sdk=await import(process.env.TILLER_TEST_PI_SDK ?? '../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js');
+const {Agent}=await import(process.env.TILLER_TEST_PI_CORE ?? '../crates/desktop/pi/node_modules/@earendil-works/pi-agent-core/dist/index.js');
+const {createAssistantMessageEventStream}=await import(process.env.TILLER_TEST_PI_AI ?? '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/index.js');
 import {registerProjectShell} from '../crates/providers/assets/native-shell.mjs';
 
 test('Git inspection hides tracked secrets and Bash cannot open the object store',async t=>{
@@ -275,7 +275,7 @@ test('offline npm installs into a managed command cache shared by later Bash cal
   await writeFile(join(project,'package/index.cjs'),"module.exports = 'loaded offline';\n");
   await writeFile(join(project,'package.json'),JSON.stringify({name:'fixture',version:'1.0.0',private:true}));
   let tool;
-  const npmRoot=fileURLToPath(new URL('../crates/desktop/pi/node_modules/npm',import.meta.url));
+  const npmRoot=process.env.TILLER_TEST_NPM_ROOT ?? fileURLToPath(new URL('../crates/desktop/pi/node_modules/npm',import.meta.url));
   registerProjectShell({registerTool(value){tool=value;}},sdk,project,state,undefined,{commandCache,npmRoot});
   const run=command=>tool.execute('fixture',{command},undefined,undefined,{});
   const installed=await run('npm install --offline --no-audit --ignore-scripts --install-links --no-save ./package');
@@ -315,7 +315,7 @@ test('npm ci installs a locked registry package from an authorized local downloa
   await mkdir(batchDir);
   await rename(artifact,join(batchDir,'fixture.tgz'));
   let tool;
-  const npmRoot=fileURLToPath(new URL('../crates/desktop/pi/node_modules/npm',import.meta.url));
+  const npmRoot=process.env.TILLER_TEST_NPM_ROOT ?? fileURLToPath(new URL('../crates/desktop/pi/node_modules/npm',import.meta.url));
   registerProjectShell({registerTool(value){tool=value;}},sdk,project,state,undefined,
     {commandCache:join(state,'command-cache'),npmRoot,npmDownloads:seed});
   const run=command=>tool.execute('fixture',{command},undefined,undefined,{});

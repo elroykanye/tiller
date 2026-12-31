@@ -397,6 +397,7 @@ mod tests {
                     model: model.into(),
                     expected_retry_identity: None,
                     stop_nonce: None,
+                    escalation: None,
                 }),
             )
         };

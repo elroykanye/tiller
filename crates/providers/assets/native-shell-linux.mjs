@@ -25,7 +25,7 @@ export function createLinuxCommand(sdk){
       const argv=['/usr/bin/python3','-I','-S',runner,root,dockerImage,command];
       return local.exec('exec '+argv.map(quote).join(' '),root,{...options,env:{PATH:'/usr/bin:/bin',TILLER_PRIVATE_ROOT:privateRoot}});
     }
-    const args=['/usr/bin/python3','-I','-S',mounts,root,
+    const args=[call?.vince?.runtime?join(call.vince.runtime,'python/bin/python3.12'):'/usr/bin/python3','-I','-S',mounts,root,
       '--die-with-parent','--new-session','--unshare-all',
       '--ro-bind','/usr','/usr','--symlink','usr/lib','/lib',
       '--symlink','usr/lib64','/lib64','--symlink','usr/bin','/bin',
@@ -34,6 +34,11 @@ export function createLinuxCommand(sdk){
       '--setenv','GIT_OPTIONAL_LOCKS','0','--setenv','GIT_CONFIG_NOSYSTEM','1',
       '--setenv','CARGO_TARGET_DIR',commandCache?'/tiller-build/cargo':'/tmp/target',
       '--ro-bind',node,'/run/node'];
+    if(call?.vince?.runtime){
+      args.push('--ro-bind',call.vince.runtime,'/run/tiller-vince',
+        '--ro-bind',call.vince.store,'/vince-store',
+        '--setenv','VINCE_ALLOWED_ROOTS','/work:/vince-store');
+    }
     if(npmRoot){
       args.push('--ro-bind',npmRoot,'/run/node-tools/npm',
         '--symlink','/run/node-tools/npm/bin/npm-cli.js','/run/npm',
@@ -48,7 +53,8 @@ export function createLinuxCommand(sdk){
     if(call?.git){
       env.TILLER_LOCAL_GIT=JSON.stringify(call.git);
       if(call.gitSource && !call.git.root)env.TILLER_GIT_SOURCE=call.gitSource;
-      args.push('--tiller-project','/usr/bin/python3','-I','-S','/run/tiller-local-git.py');
+      if(call.vince)args.push('--tiller-project','/usr/bin/bash','--noprofile','--norc','-c',command);
+      else args.push('--tiller-project','/usr/bin/python3','-I','-S','/run/tiller-local-git.py');
     }else{
       args.push('--tiller-project','/usr/bin/bash','--noprofile','--norc','-c',command);
     }

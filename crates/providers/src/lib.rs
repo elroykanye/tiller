@@ -183,6 +183,30 @@ pub struct ChatTools<'a> {
     pub can_ask: bool,
     pub system_prompt: &'a str,
     pub model: Option<&'a str>,
+    pub require_exact_model: bool,
+}
+
+fn enforce_requested_model(
+    requested: Option<&str>,
+    selected: &str,
+    required: bool,
+) -> Result<(), TurnError> {
+    if required && requested != Some(selected) {
+        return Err(TurnError::NotStarted {
+            message: "The approved model is no longer available. No reply was started.".into(),
+        });
+    }
+    Ok(())
+}
+
+#[test]
+fn approved_model_never_silently_falls_back() {
+    assert!(enforce_requested_model(Some("approved"), "approved", true).is_ok());
+    assert!(matches!(
+        enforce_requested_model(Some("approved"), "other", true),
+        Err(TurnError::NotStarted { .. })
+    ));
+    assert!(enforce_requested_model(Some("preferred"), "other", false).is_ok());
 }
 
 pub struct McpSession<'a> {
@@ -1923,6 +1947,8 @@ impl Engine {
         if projectless_pa {
             tools =
                 "pa_status,pa_team_details,pa_message,pa_team_templates,pa_recommend_team".into();
+        } else if cfg!(target_os = "linux") && self.supervisor_executable().is_some() {
+            tools.push_str(",vince_project_context,vince_task_status,vince_validate_task");
         }
         if let Some(mcp) = connectors {
             self.mcp_environment(&mut command, mcp);
@@ -1962,6 +1988,12 @@ impl Engine {
                 "TILLER_PRIVATE_STATE",
                 self.assets.parent().expect("profile"),
             );
+        command.env_remove("TILLER_VINCE_HELPER");
+        if cfg!(target_os = "linux")
+            && let Some(helper) = self.supervisor_executable()
+        {
+            command.env("TILLER_VINCE_HELPER", helper);
+        }
         command
             .arg("--extension")
             .arg(self.assets.join("native-owner.mjs"));
@@ -2636,6 +2668,19 @@ impl Engine {
         let selected_model = self
             .resolve_subscription_model(provider, requested, profile_model.or(general_model))
             .await?;
+        enforce_requested_model(
+            requested,
+            &selected_model,
+            chat_tools
+                .as_ref()
+                .is_some_and(|tools| tools.require_exact_model)
+                || (matches!(
+                    provider.to_ascii_lowercase().as_str(),
+                    "opencode-go" | "opencode_go" | "opencodego"
+                ) && managed
+                    .as_ref()
+                    .is_some_and(|directory| directory.join("team-review.json").is_file())),
+        )?;
         if let Some(requested) = requested.filter(|requested| *requested != selected_model) {
             let note = format!(
                 "Pi could not use {requested}; using {selected_model} from its available models."
@@ -2759,6 +2804,22 @@ impl Engine {
             )
         {
             tools.extend_from_slice(SESSION_READ_TOOLS);
+            if cfg!(target_os = "linux")
+                && self.supervisor_executable().is_some()
+                && matches!(
+                    access,
+                    ToolAccess::Project
+                        | ToolAccess::IndependentReview
+                        | ToolAccess::ReadOnly
+                        | ToolAccess::Proposal
+                )
+            {
+                tools.extend([
+                    "vince_project_context",
+                    "vince_task_status",
+                    "vince_validate_task",
+                ]);
+            }
             if matches!(access, ToolAccess::Project) {
                 tools.extend_from_slice(SESSION_PROJECT_TOOLS);
             }
@@ -2914,6 +2975,12 @@ impl Engine {
             }
         }
         if managed.is_some() {
+            command.env_remove("TILLER_VINCE_HELPER");
+            if cfg!(target_os = "linux")
+                && let Some(helper) = self.supervisor_executable()
+            {
+                command.env("TILLER_VINCE_HELPER", helper);
+            }
             command
                 .arg("--extension")
                 .arg(self.assets.join("native-owner.mjs"));

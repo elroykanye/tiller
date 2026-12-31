@@ -38,6 +38,17 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    #[cfg(target_os = "linux")]
+    if argument.as_deref() == Some(OsStr::new("--internal-vince-path")) {
+        if env::args_os().nth(2).is_some() {
+            return Err("Invalid managed Vince request".into());
+        }
+        println!(
+            "{}",
+            tiller_desktop::managed_vince_path(&runtime_path()?)?.display()
+        );
+        return Ok(());
+    }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     if argument.as_deref() == Some(OsStr::new("--internal-file-watch")) {
         let args = env::args_os().skip(2).collect::<Vec<_>>();

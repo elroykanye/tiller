@@ -591,6 +591,44 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(result.current.error).toBeNull();
   });
 
+  it('sends an approved model only for the captured stopped reply', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', replyRetryEligible: true, replyRetryIdentity: 'reply:original' }
+      : reads[run]);
+    const replyAction = vi.fn(async () => ({}));
+    Object.assign(c, {replyAction, models: vi.fn(async () => ({gpt:['fixture-premium'],claude:[],default_gpt:'fixture-premium',default_claude:'',
+      available:[{provider:'openai-codex',id:'fixture-premium'}]}))});
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.replyRetryIdentity).toBe('reply:original'));
+    await waitFor(() => expect(result.current.models).toContainEqual({provider:'openai-codex',id:'fixture-premium'}));
+    await act(async () => { await expect(result.current.routes.onRetryWithModel!('r2','reply:stale',{provider:'openai-codex',id:'fixture-premium'})).rejects.toThrow('changed'); });
+    expect(replyAction).not.toHaveBeenCalled();
+    await act(async () => { await result.current.routes.onRetryWithModel!('r2','reply:original',{provider:'openai-codex',id:'fixture-premium'}); });
+    expect(replyAction).toHaveBeenCalledOnce();
+    expect(replyAction).toHaveBeenCalledWith('c2',expect.objectContaining({action:'retry',expected_retry_identity:'reply:original',
+      escalation:{provider:'openai-codex',model_id:'fixture-premium',approved:true}}));
+    await act(async () => { await expect(result.current.routes.onRetryWithModel!('r2','reply:original',{provider:'openai-codex',id:'fixture-premium'})).rejects.toThrow('already started'); });
+    expect(replyAction).toHaveBeenCalledOnce();
+  });
+
+  it('binds an approved model to the exact failed initial run', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', initialRetryEligible: true, initialRetryIdentity: 'initial:original' }
+      : reads[run]);
+    const retryInitialRun = vi.fn(async () => ({}));
+    Object.assign(c, {retryInitialRun, models: vi.fn(async () => ({gpt:['fixture-premium'],claude:[],default_gpt:'fixture-premium',default_claude:'',
+      available:[{provider:'openai-codex',id:'fixture-premium'}]}))});
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.initialRetryIdentity).toBe('initial:original'));
+    await waitFor(() => expect(result.current.models).toContainEqual({provider:'openai-codex',id:'fixture-premium'}));
+    await act(async () => { await result.current.routes.onRetryWithModel!('r2','initial:original',{provider:'openai-codex',id:'fixture-premium'}); });
+    expect(retryInitialRun).toHaveBeenCalledWith('pi-workbench','r2','initial:original',expect.any(String),
+      {provider:'openai-codex',model_id:'fixture-premium',approved:true});
+    expect(retryInitialRun).toHaveBeenCalledOnce();
+  });
+
   it.each(['initial', 'reply'] as const)('ignores a stale %s retry click after acceptance but permits a new identity', async (kind) => {
     const c = soloFake();
     let identity: string | null = `${kind}:first`;

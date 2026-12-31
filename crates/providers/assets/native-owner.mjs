@@ -5,7 +5,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {assignmentHeader,installMail,notificationHeader,reviewHeader,service,watchFolder} from './native-mail.mjs';
 import {clean} from './redact-text.mjs';
 import {authorizePath,authorizeGrepFile,currentRootGrant,isProjectDirectory} from './guard.ts';
-import {registerProjectShell} from './native-shell.mjs';
+import {registerManagedVince,registerProjectShell} from './native-shell.mjs';
 import {installNativeLive} from './native-live.mjs';
 const sdk=pathToFileURL(process.env.WORKBENCH_PI_SDK);
 const piSdk=await import(sdk);
@@ -106,6 +106,16 @@ export default function nativeOwner(pi) {
   const teamBinding=existsSync(bindingFile)?JSON.parse(readFileSync(bindingFile,'utf8')):undefined;
   const dockerImage=teamBinding?.docker_image;
   if(teamBinding?.environment==='docker'&&!/^sha256:[a-f0-9]{64}$/.test(dockerImage??''))throw Error('Missing Docker lane image.');
+  if(!dockerImage && ['project','review'].includes(process.env.TILLER_TOOL_ACCESS)
+    && registerManagedVince(pi,piSdk,root,process.env.TILLER_PRIVATE_STATE,{commandCache:join(lease.dir,'command-cache')})){
+    for(const name of ['vince_project_context','vince_task_status','vince_validate_task'])lease.tools.add(name);
+  }else if(dockerImage && process.env.TILLER_VINCE_HELPER && ['project','review'].includes(process.env.TILLER_TOOL_ACCESS)){
+    for(const name of ['vince_project_context','vince_task_status','vince_validate_task']){
+      lease.tools.add(name);
+      pi.registerTool({name,label:name,description:'Vince is not available inside this Docker lane.',parameters:{type:'object',properties:{},additionalProperties:true},
+        async execute(){throw Error('Vince is not available inside this Docker lane.');}});
+    }
+  }
   const commandRoots=new Map();
   if(process.env.TILLER_TOOL_ACCESS==='project'
     && registerProjectShell(pi,piSdk,root,process.env.TILLER_PRIVATE_STATE,call=>{
@@ -214,7 +224,7 @@ export default function nativeOwner(pi) {
     const edit=event.toolName==='write'||event.toolName==='edit';
     const full=edit?resolve(root,event.input.path):undefined;
     let grant;
-    if (!['script_list','read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
+    if (!['script_list','read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','vince_project_context','vince_task_status','vince_validate_task','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
       try{
         const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:event.toolName==='bash'?event.input.command:undefined,tool_input:['prepare_npm_dependencies','script_run'].includes(event.toolName)?event.input:undefined},'gate:'+event.toolCallId);
         reviewRequired=authorization.review_required===true;

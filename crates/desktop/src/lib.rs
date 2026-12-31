@@ -4,6 +4,11 @@ mod bundle_archive;
 mod bundle_layout;
 #[cfg(target_os = "linux")]
 mod managed_vince;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn managed_vince_path(profile: &Path) -> io::Result<std::path::PathBuf> {
+    managed_vince::install(profile)
+}
 #[cfg(feature = "legacy-shell")]
 mod legacy_webview;
 #[cfg(feature = "legacy-shell")]

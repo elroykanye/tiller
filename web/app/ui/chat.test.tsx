@@ -32,6 +32,54 @@ const base = (over: Partial<Conversation> = {}): Conversation => ({
 
 const policy = { mode: 'ask_edits' as PermissionMode, lane: 'Platform', laneId: 'ln-platform', teamId: 'team-sprint' };
 
+it('asks before sending a stopped reply to another provider and allows declining', async () => {
+  const user = userEvent.setup();
+  const escalate = vi.fn(async () => {});
+  render(<ChatView conversation={base({replyRetryEligible:true,replyRetryIdentity:'attempt-1'})} onAnswer={() => {}} onRetry={() => {}}
+    onRetryWithModel={escalate} premiumModels={[{provider:'openai-codex',id:'fixture-premium'}]} />);
+  await user.click(screen.getByRole('button',{name:'Try another model'}));
+  expect(screen.getByText(/referenced files and images/)).toBeInTheDocument();
+  expect(escalate).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button',{name:'Continue without changing'}));
+  expect(escalate).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button',{name:'Try another model'}));
+  await user.click(screen.getByRole('combobox',{name:'Provider and model'}));
+  await user.click(screen.getByRole('option',{name:'ChatGPT · fixture-premium'}));
+  await user.click(screen.getByRole('button',{name:'Approve and retry'}));
+  expect(escalate).toHaveBeenCalledOnce();
+  expect(escalate).toHaveBeenCalledWith({provider:'openai-codex',id:'fixture-premium'},'attempt-1');
+});
+
+it('dismisses model approval when the retry target changes', async () => {
+  const user = userEvent.setup();
+  const escalate = vi.fn(async () => {});
+  const props = {onAnswer: () => {}, onRetry: () => {}, onRetryWithModel: escalate,
+    premiumModels: [{provider:'openai-codex',id:'fixture-premium'}]};
+  const {rerender} = render(<ChatView {...props} conversation={base({replyRetryEligible:true,replyRetryIdentity:'first'})} />);
+  await user.click(screen.getByRole('button',{name:'Try another model'}));
+  rerender(<ChatView {...props} conversation={base({replyRetryEligible:true,replyRetryIdentity:'second'})} />);
+  expect(screen.queryByRole('dialog',{name:'Approve a different model'})).not.toBeInTheDocument();
+  expect(escalate).not.toHaveBeenCalled();
+});
+
+it('offers one approved model for a failed initial request', async () => {
+  const user = userEvent.setup();
+  const escalate = vi.fn(async () => {});
+  render(<ChatView conversation={base({initialRetryEligible:true,initialRetryIdentity:'initial-1',initialRetryReason:'failed'})}
+    onAnswer={() => {}} onRetry={() => {}} onRetryWithModel={escalate} premiumModels={[{provider:'claude-code-cli',id:'fixture-premium'}]} />);
+  await user.click(screen.getByRole('button',{name:'Try another model'}));
+  await user.click(screen.getByRole('combobox',{name:'Provider and model'}));
+  await user.click(screen.getByRole('option',{name:'Claude Code · fixture-premium'}));
+  await user.click(screen.getByRole('button',{name:'Approve and retry'}));
+  expect(escalate).toHaveBeenCalledWith({provider:'claude-code-cli',id:'fixture-premium'},'initial-1');
+});
+
+it('does not offer a model retry while the outcome is unknown', () => {
+  render(<ChatView conversation={base({unknownRecovery:{chatId:'chat',dispatchId:'uncertain'},replyRetryEligible:true,replyRetryIdentity:'stale'})} onAnswer={() => {}} onRetry={() => {}}
+    onRetryWithModel={vi.fn(async () => {})} premiumModels={[{provider:'openai-codex',id:'fixture-premium'}]} />);
+  expect(screen.queryByRole('button',{name:'Try another model'})).not.toBeInTheDocument();
+});
+
 it('asks the person to check the original work before continuing an interrupted import', async () => {
   const user = userEvent.setup();
   const recover = vi.fn(async () => {});

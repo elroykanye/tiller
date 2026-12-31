@@ -8,7 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ArrowUp, FileText, ListChecks, Pencil, Search, SquareTerminal } from 'lucide-react';
 import { PERMISSION_MODES, type ChatEntry, type Conversation, type DiffFile, type PermissionMode, type Policy } from './conversation';
 import { CHAT_MODES } from './chats-home';
-import { RingProgress, Button } from '@mantine/core';
+import { RingProgress, Button, Select } from '@mantine/core';
+import type { Model } from '../../lib/teams-api';
 import { Kbd } from './frame-parts';
 import { FoldedSteps, StepList, stepsKey, type TurnStep } from './steps';
 import { isToolPlaceholder, ReplyText } from './channel-text';
@@ -190,17 +191,18 @@ export function Working({ model, live, seconds, project }: { model?: string | nu
 }
 
 /** A reply with no event for STALL_MS: says so, with Stop and Retry where the engine has them. */
-export function Stalled({ model, onStop, onRetry }: { model?: string | null; onStop?: () => void; onRetry?: () => void }) {
+export function Stalled({ model, onStop, onRetry, canChooseModel = false }: { model?: string | null; onStop?: () => void; onRetry?: () => void; canChooseModel?: boolean }) {
   return (
     <div className="c-working c-working-stall" role="alert">
       <p>No reply from {model || 'the agent'} for 2 minutes.</p>
+      {canChooseModel && <p>Stop this attempt first if you want to retry it with another model.</p>}
       {onStop && <Button size="compact-sm" variant="default" onClick={() => onStop()}>Stop</Button>}
       {onRetry && <Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry</Button>}
     </div>
   );
 }
 
-export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onStopSending, onRetry, onContinueUnknown, onOpenHistory, onOpenSeparateChat, onOpenContext, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
+export function ChatView({ conversation, modePending = null, onModeChange, onSend, onQueue, onStop, onStopSending, onRetry, onRetryWithModel, premiumModels = [], onContinueUnknown, onOpenHistory, onOpenSeparateChat, onOpenContext, live, onAnswer, draft, hasChanges = false, sendBlocked, modelControl }: {
   conversation: Conversation;
   /** The model menu of a chat of its own; without it the model is shown as a chip. */
   modelControl?: ReactNode;
@@ -208,6 +210,8 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   live?: LiveReply | null;
   /** Retries a stalled reply: POST /api/chats/{id}/reply action stop, then action retry on the chat's model (live-teams.ts onRetry). */
   onRetry?: () => void;
+  onRetryWithModel?: (model: Model, identity: string) => Promise<void>;
+  premiumModels?: Model[];
   onContinueUnknown?: (recovery: { chatId: string; dispatchId: string; imported?: boolean }) => void | Promise<void>;
   onOpenHistory?: () => void;
   onOpenSeparateChat?: () => void;
@@ -229,6 +233,14 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
   onSend?: (text: string) => void | Promise<void>; onQueue?: (text: string) => void | Promise<void>; onStop?: () => void; onStopSending?: () => void; onAnswer: (id: string, answer: string) => void;
 }) {
   const [localText, setLocalText] = useState('');
+  const [escalationOpen, setEscalationOpen] = useState(false);
+  const [escalationIdentity, setEscalationIdentity] = useState<string | null>(null);
+  const [escalationModel, setEscalationModel] = useState<string | null>(null);
+  const [escalationPending, setEscalationPending] = useState(false);
+  const [escalationProblem, setEscalationProblem] = useState<string | null>(null);
+  const eligibleRetryIdentity = conversation.unknownRecovery ? null : conversation.replyRetryEligible ? conversation.replyRetryIdentity : conversation.initialRetryEligible ? conversation.initialRetryIdentity : null;
+  useEffect(() => { setEscalationOpen(false); setEscalationModel(null); setEscalationProblem(null); }, [eligibleRetryIdentity]);
+  useEffect(() => { if (conversation.running || !eligibleRetryIdentity) setEscalationOpen(false); }, [conversation.running, eligibleRetryIdentity]);
   const [unknownChoice, setUnknownChoice] = useState<{ chatId: string; dispatchId: string; imported?: boolean } | null>(null);
   const [resolvingUnknown, setResolvingUnknown] = useState(false);
   useEffect(() => {
@@ -330,11 +342,23 @@ export function ChatView({ conversation, modePending = null, onModeChange, onSen
         <div className="c-col">
           {visibleEntries.map((e) => <Entry key={e.id} e={e} onAnswer={onAnswer} policy={policy} project={project} />)}
           {sendingTurn ? <Working model={conversation.model} live={{ text: null, activity: 'Sending' }} seconds={null} />
-            : wait.stalled ? <Stalled model={conversation.model} onStop={requestStop} onRetry={onRetry} />
+            : wait.stalled ? <Stalled model={conversation.model} onStop={requestStop} onRetry={onRetry} canChooseModel={!!onRetryWithModel && premiumModels.length > 0} />
             : (wait.waiting || liveSteps || (conversation.running && !!live?.text)) ? <Working model={conversation.model} live={workingLive} seconds={wait.seconds} project={project} />
             : held && <div className="c-working c-message" role="status" aria-label="Agent finishing"><span className="c-message-avatar" aria-hidden="true">✳</span><div className="c-message-content"><div className="c-message-name">{conversation.model || 'Pi'}</div><div className="c-msg-body"><ReplyText text={held} project={project} /></div></div></div>}
-          {!conversation.running && conversation.replyRetryEligible && onRetry && <div className="c-working" role="status"><p>{conversation.replyRetryNotStarted ? 'The reply did not start.' : 'The reply stopped and local child work ended. External effects may already have occurred; inspect the work before retrying.'}</p><Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry reply</Button></div>}
-          {!conversation.running && !conversation.replyRetryEligible && conversation.initialRetryEligible && onRetry && <div className="c-working" role="status"><p>{conversation.initialRetryReason === 'failed' ? 'The provider failed and local child work ended. External effects may already have occurred; inspect the work before retrying.' : conversation.initialRetryReason === 'interrupted' ? 'The reply was interrupted and local child work ended. External effects may already have occurred; inspect the work before retrying.' : 'The original request did not start.'} This sends the saved request as a chat message; the original run and its verification stay unchanged.</p><Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry in this chat</Button></div>}
+          {!conversation.running && conversation.replyRetryEligible && onRetry && <div className="c-working" role="status"><p>{conversation.replyRetryNotStarted ? 'The reply did not start.' : 'The reply stopped and local child work ended. External effects may already have occurred; inspect the work before retrying.'}</p><Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry reply</Button>{onRetryWithModel && premiumModels.length > 0 && eligibleRetryIdentity && <Button size="compact-sm" variant="default" onClick={() => { setEscalationIdentity(eligibleRetryIdentity); setEscalationOpen(true); }}>Try another model</Button>}</div>}
+          {escalationOpen && onRetryWithModel && <div className="c-working" role="dialog" aria-label="Approve a different model">
+            <p>The previous attempt did not complete. This retry sends the saved request, conversation, referenced files and images to the selected provider. It may read project files under this chat’s existing permissions and may use your allowance or incur charges. The change applies only to this retry; existing project changes are not undone.</p>
+            <Select label="Provider and model" placeholder="Choose a model" searchable value={escalationModel} onChange={setEscalationModel} data={premiumModels.map((model) => ({value: JSON.stringify(model), label: `${model.provider === 'openai-codex' ? 'ChatGPT' : model.provider === 'claude-code-cli' ? 'Claude Code' : model.provider} · ${model.id}`}))} />
+            {escalationProblem && <p role="alert">{escalationProblem}</p>}
+            <Button variant="default" disabled={escalationPending} onClick={() => { setEscalationOpen(false); setEscalationModel(null); }}>Continue without changing</Button>
+            <Button disabled={!escalationModel || escalationPending || !escalationIdentity || escalationIdentity !== eligibleRetryIdentity} onClick={() => {
+              const selected = premiumModels.find((model) => JSON.stringify(model) === escalationModel);
+              if (!selected || !escalationIdentity || escalationIdentity !== eligibleRetryIdentity) return;
+              setEscalationPending(true); setEscalationProblem(null);
+              void onRetryWithModel(selected, escalationIdentity).then(() => { setEscalationOpen(false); setEscalationModel(null); }, (error: unknown) => setEscalationProblem(error instanceof Error ? error.message : 'Could not start this retry.')).finally(() => setEscalationPending(false));
+            }}>Approve and retry</Button>
+          </div>}
+          {!conversation.running && !conversation.replyRetryEligible && conversation.initialRetryEligible && onRetry && <div className="c-working" role="status"><p>{conversation.initialRetryReason === 'failed' ? 'The provider failed and local child work ended. External effects may already have occurred; inspect the work before retrying.' : conversation.initialRetryReason === 'interrupted' ? 'The reply was interrupted and local child work ended. External effects may already have occurred; inspect the work before retrying.' : 'The original request did not start.'} This sends the saved request as a chat message; the original run and its verification stay unchanged.</p><Button size="compact-sm" variant="default" onClick={() => onRetry()}>Retry in this chat</Button>{onRetryWithModel && premiumModels.length > 0 && eligibleRetryIdentity && <Button size="compact-sm" variant="default" onClick={() => { setEscalationIdentity(eligibleRetryIdentity); setEscalationOpen(true); }}>Try another model</Button>}</div>}
         </div>
       </div>
       <div className="c-composer">

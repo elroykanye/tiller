@@ -456,6 +456,41 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       void attempt.then(release, release);
       return attempt;
     },
+    onRetryWithModel: (taskId, identity, choice) => {
+      if (acceptedRetries.current.get(taskId)?.has(identity)) return Promise.reject(new Error('This retry has already started.'));
+      const existing = retryInFlight.current.get(taskId);
+      if (existing) return Promise.reject(new Error('Another retry is already starting.'));
+      const attempt = post(async () => {
+        const solo = soloOf(taskId);
+        const read = solo && state.current.solos[solo.id];
+        const currentIdentity = read?.replyRetryEligible ? read.replyRetryIdentity : read?.initialRetryEligible ? read.initialRetryIdentity : null;
+        if (!solo || !read || currentIdentity !== identity)
+          throw new Error('The retry target changed. Refresh before trying again.');
+        if (!models.some((model) => model.provider === choice.provider && model.id === choice.id)
+          || !['openai-codex', 'claude-code-cli'].includes(choice.provider))
+          throw new Error('That model is no longer available.');
+        await settled(solo.chatId);
+        const stopNonce = newRequestId();
+        sentSoloRequests.current[taskId] = `retry:${identity}:${stopNonce}`;
+        const escalation = { provider: choice.provider, model_id: choice.id, approved: true as const };
+        if (read.replyRetryEligible) {
+          const model = modelOf(solo.chatId)?.model ?? read.model;
+          if (!model || !client.replyAction) throw new Error('This chat cannot retry the saved reply yet.');
+          await client.replyAction(solo.chatId, { action: 'retry', model, expected_retry_identity: identity, stop_nonce: stopNonce, escalation });
+        } else {
+          if (!read.initialRetryEligible || !client.retryInitialRun) throw new Error('This task cannot retry the saved request yet.');
+          await client.retryInitialRun(project, solo.id, identity, stopNonce, escalation);
+        }
+        const accepted = acceptedRetries.current.get(taskId) ?? new Set<string>();
+        accepted.add(identity);
+        if (accepted.size > 32) accepted.delete(accepted.values().next().value!);
+        acceptedRetries.current.set(taskId, accepted);
+      });
+      retryInFlight.current.set(taskId, attempt);
+      const release = () => { if (retryInFlight.current.get(taskId) === attempt) retryInFlight.current.delete(taskId); };
+      void attempt.then(release, release);
+      return attempt;
+    },
     onReview: (taskId, accepted, entryId) => post(() => command(find(taskId).team,
       { kind: 'review_task', taskId, accepted, ...(entryId ? { entryId } : {}) })),
     onTeamCommand: (teamId, cmd) => post(() => sendOne(teamId, cmd)),

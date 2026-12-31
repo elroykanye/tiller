@@ -161,6 +161,7 @@ export type ChatRoutes = {
   live?: (taskId: string) => Promise<LiveReply | null>;
   /** Retries a stalled reply: stops it, then sends the last message again on the chat's own model. */
   onRetry?: (taskId: string, shownIdentity?: string | null) => Done;
+  onRetryWithModel?: (taskId: string, shownIdentity: string, model: Model) => Promise<void>;
   onContinueUnknown?: (taskId: string, recovery: { chatId: string; dispatchId: string; imported?: boolean }) => Done;
   /** review_task: accept or return a task ready for review, with the checkpoint entry the review was shown for. */
   onReview?: (taskId: string, accepted: boolean, entryId: string | null) => Done;
@@ -1120,6 +1121,9 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 <div className={classes.body} role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                   {view === 'chat' && chats[current.id] ? (
                     <ChatView key={current.id} conversation={chats[current.id]} hasChanges={changesRead && changed > 0}
+                      premiumModels={piModels.filter((model) => model.provider === 'openai-codex' || model.provider === 'claude-code-cli')}
+                      onRetryWithModel={routes.onRetryWithModel && !current.team && !current.id.startsWith('chat:')
+                        ? (model, identity) => routes.onRetryWithModel!(current.id, identity, model) : undefined}
                       onOpenHistory={chats[current.id].nativeSession ? () => showPanel('history') : undefined}
                       onOpenContext={chats[current.id].nativeSession ? () => showPanel('context') : undefined}
                       onOpenSeparateChat={openNewChat}

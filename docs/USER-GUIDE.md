@@ -64,6 +64,7 @@ The next action depends on what Tiller could establish about that attempt.
 | No reply for two minutes | Check the last tool step. A quiet task can still be running. Use **Stop** to interrupt it, or **Retry** if offered and safe. |
 | **Retry in this chat** | The initial task did not start or finish successfully. This sends its saved request as a chat message. The original run and its verification record stay unchanged. |
 | **Retry reply** | Retry the interrupted follow-up. Tiller keeps the earlier attempt and any partial reply. |
+| **Try another model** | Choose an available GPT or Claude model for this one retry. Review what will be sent and any possible charges, then approve or continue without changing. Your chat's selected model stays the same. |
 | **Continue without replay** | Local work ended, but the outcome is unknown. Check the project first, then choose **Continue** to proceed without sending that request again. Queued messages may still run. |
 | Delivery unconfirmed | Use **Open session history** and check the sender's results. Tiller has not automatically resent the message. |
 
@@ -103,6 +104,10 @@ Pi can read files outside the project. Tiller blocks known credential locations,
 For access beyond the project, inspect **Settings → Project overrides**. Grant **Edit** or **Run** only for the directories that need it. Removing a grant does not prevent ordinary file reads.
 
 ## Teams
+
+With OpenCode Go connected, **Recommended** offers a manager, a Build lane and a separate Review lane using available Go models. Check the displayed models and edit them before creating the team. If a preferred model is missing, Tiller shows the available choice instead. An independent review needs two recognised model vendors and real review evidence; when the configured review model is unavailable, Tiller asks you to change it rather than silently starting a GPT or Claude review.
+
+On Linux, Tiller includes a private Vince helper and Python runtime. Agents can inspect the open project or Tiller's private Vince store without setting up an MCP server. A ledger status is recorded evidence, not proof that a test ran or a review passed.
 
 Use a team when you want separate sessions to build and review a change. The manager coordinates the work. Each lane has a model, permissions and a working copy.
 
