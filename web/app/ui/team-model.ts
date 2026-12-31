@@ -223,6 +223,7 @@ export const inboxWho = (team: Team, item: InboxItem): string => laneName(team, 
 export function ruleTag(team: Team, item: InboxItem): string {
   if (item.kind === 'plan') return 'plan first';
   if (item.kind === 'budget') return 'budget';
+  if (item.kind === 'premium_review') return 'one review';
   return `rule: ${WHO[team.rules[item.kind]]}`;
 }
 

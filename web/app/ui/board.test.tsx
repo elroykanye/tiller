@@ -22,6 +22,19 @@ function setup(over: Partial<TeamBoardProps> = {}) {
 const col = (name: string) => screen.getByRole('region', { name: `Lane ${name}` });
 
 describe('TeamBoard header', () => {
+  it('shows the scope and separate choices for a premium review', async () => {
+    const t = team();
+    t.inbox = [{ id:'premium-1', laneId:null, taskId:'task-1', kind:'premium_review',
+      title:'Use a premium model to review this task?', proposed:'Project context may be sent and charges may apply.',
+      tried:'No independent Go reviewer is available.', recommendation:'Choose or continue without it.',
+      choices:[{id:'model-0',label:'Approve claude-code-cli / fixture'},{id:'decline',label:'Continue without premium review'}],
+      status:'pending', answer:null }];
+    const { props } = setup({ team:t });
+    const card = screen.getByRole('article', {name:'Use a premium model to review this task?'});
+    expect(within(card).getByText(/charges may apply/)).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole('button', {name:'Continue without premium review'}));
+    expect(props.dispatch).toHaveBeenLastCalledWith({kind:'answer',itemId:'premium-1',choiceId:'decline'});
+  });
   it('explains when the ChatGPT limit holds a lane and links to team settings', async () => {
     const t=team();
     t.limits.dailyGptTokens=100;

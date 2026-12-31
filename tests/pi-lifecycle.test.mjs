@@ -31,6 +31,16 @@ test('registered Pi lifecycle callbacks execute commands, gate calls, redact res
   for(const event of ['session_compact','agent_end','session_shutdown'])await invoke(event);
   const records=(await readFile(registry+'.jsonl','utf8')).trim().split('\n').map(line=>JSON.parse(line));
   assert.deepEqual(new Set(records.filter(r=>r.outcome==='completed').map(r=>r.event)),new Set(events));
+  await writeFile(registry,JSON.stringify({hooks:[
+    {event:'SessionStart',name:'start-agent',enabled:true,kind:'agent',body:'fixture'},
+    {event:'Notification',name:'shutdown-command',enabled:true,kind:'command',body:'printf unsafe'}
+  ]}));
+  const before=await readFile(registry+'.jsonl','utf8');
+  const oldRecovery=process.env.TILLER_NATIVE_RECOVERY_ONLY;
+  process.env.TILLER_NATIVE_RECOVERY_ONLY='peer:fixture';
+  try { await invoke('session_start'); await invoke('session_shutdown'); }
+  finally { if(oldRecovery===undefined)delete process.env.TILLER_NATIVE_RECOVERY_ONLY;else process.env.TILLER_NATIVE_RECOVERY_ONLY=oldRecovery; }
+  assert.equal(await readFile(registry+'.jsonl','utf8'),before,'recovery executes neither agent nor command hooks');
   for(const malformed of ['invalid','{"hooks":null}']){
     await writeFile(registry,malformed);
     assert.equal((await invoke('tool_call',{toolName:'write',input:{}})).block,true);

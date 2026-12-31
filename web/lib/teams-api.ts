@@ -75,7 +75,7 @@ export interface Task {
   interruptedClaim?: Id | null; lastReceivedEntryId?: Id | null;
 }
 export interface InboxItem {
-  id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget'; title: string;
+  id: Id; laneId: Id | null; taskId: Id | null; kind: Rule | 'plan' | 'budget' | 'premium_review'; title: string;
   pullActionId?: Id; pullInput?: TeamPullRequest;
   approvedCommand?: { command: string; cwd: string; image: string | null } | null;
   sessionId?: Id; consumedEntryId?: Id | null; expiredAt?: string; expiredReason?: string;

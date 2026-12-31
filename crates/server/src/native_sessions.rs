@@ -1363,6 +1363,14 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
         let mut next = Some(prepared);
         let mut drained = false;
         while let Some((mut command, addressed, mail, _connectors, supervisor, key_frame)) = next {
+            match super::teams::premium_review_dispatch_ready(&app, &id).await {
+                Ok(Some(key)) => {
+                    if _connectors.is_some() { request_wake(&app, &id); break; }
+                    command.env("TILLER_NATIVE_RECOVERY_ONLY", key);
+                }
+                Ok(None) => {}
+                Err(problem) => { let _ = super::teams::launch_failed(&app, &id, &problem, false); break; }
+            }
             app.native_wake_processes.lock().await.insert(id.clone());
             let spawned = command.spawn();
             // Release the parent's duplicate after the helper has inherited
@@ -1654,6 +1662,7 @@ async fn addressed_command(
     if addressed.is_empty() {
         return None;
     }
+    let premium_recovery = super::teams::premium_review_dispatch_ready(app, id).await.ok()?.is_some();
     let (provider, mode, projectless_pa, project) = {
         let data = app.data.lock().await;
         let chat = data
@@ -1701,14 +1710,15 @@ async fn addressed_command(
             return None;
         }
     };
-    let connectors =
+    let connectors = if premium_recovery { None } else {
         match super::connectors::operation(app, policy_project.as_deref(), id, "chat").await {
             Ok(operation) => operation,
             Err(problem) => {
                 let _ = super::teams::launch_failed(app, id, &problem, false);
                 return None;
             }
-        };
+        }
+    };
     #[cfg(target_os = "linux")]
     let lane_claim = if recovery_claim.is_none() {
         super::teams::active_lane_claim(app, id).ok()?

@@ -878,6 +878,19 @@ pub(crate) fn apply(
         "answer" => {
             let key = field(c, "itemId", 128)?;
             let choice = field(c, "choiceId", 128)?;
+            if let Some(item) = team["inbox"].as_array().into_iter().flatten()
+                .find(|item| item["id"] == key && item["kind"] == "premium_review")
+            {
+                let current = team["tasks"].as_array().into_iter().flatten().any(|task| {
+                    task["id"] == item["taskId"] && task["state"] == "ready_for_review"
+                        && task["checkpoint"]["entryId"] == item["checkpointEntryId"]
+                        && task["checkpoint"]["commit"] == item["reviewHead"]
+                        && task["checkpoint"] == item["checkpointSnapshot"]
+                        && task["sourceRef"].as_str().filter(|value| !value.is_empty())
+                            .unwrap_or_else(|| task["id"].as_str().unwrap_or("")) == item["reviewTicket"].as_str().unwrap_or("")
+                });
+                if !current { return Err(conflict("The review checkpoint changed. Request a new decision.")); }
+            }
             let budget_change = {
                 let item = team["inbox"]
                     .as_array()
@@ -943,6 +956,9 @@ pub(crate) fn apply(
                 return Err(invalid("Invalid decision note"));
             }
             item["answerNote"] = c["note"].clone();
+            if item["kind"] == "premium_review" {
+                return Ok(("inbox", key.into()));
+            }
             let is_budget = item["kind"] == "budget";
             if let Some((lane_id, limit)) = budget_change {
                 if let Some(lane_id) = lane_id {

@@ -140,6 +140,8 @@ export function installMail(pi,lease){
     try{return await handler(...args);}
     finally{
       settlementHandlers--;checkRetirement();
+      if(!closing && !settlementHandlers && !settlementRunning && readdirSync(recovery).some(name=>name.startsWith('settlement-')&&name.endsWith('.json')))
+        setImmediate(()=>{void retrySavedSettlements();});
       if(process.env.TILLER_NATIVE_SURFACE==='headless')setImmediate(()=>{void drain().then(()=>closeHeadless(ctx)).catch(reportError);});
     }
   });
@@ -177,6 +179,7 @@ export function installMail(pi,lease){
     clearInterval(retirementTimer);
     clearTimeout(settlementTimer);
     process.off('tiller:mail-settled',onMailSettled);
+    process.off('tiller:mail-started',onMailStarted);
     if(stopListening){process.off('tiller:operation-stop-finished',onStopFinished);stopListening=false;}
   }
   function pendingStopMail(){
@@ -462,6 +465,14 @@ export function installMail(pi,lease){
     }
   };
   const startDrain=()=>{void drain().catch(reportError);};
+  // A premium decision is released only after the service verifies the saved
+  // delivery and its observed provider operation. Keep those files on failure.
+  function premiumReviewDelivery(key){
+    const path=join(lease.dir,'team-review.json');
+    if(!existsSync(path))return false;
+    const scope=JSON.parse(readFileSync(path,'utf8'));
+    return typeof scope.premiumDecision==='string' && scope.premiumDecision.length>0 && scope.delivery===key;
+  }
   async function sendSavedSettlement(record){
     if(record.version!==1 || record.session!==ctx.sessionManager.getSessionId() || typeof record.request!=='string'
         || typeof record.entry!=='string' || typeof record.key!=='string' || typeof record.nonce!=='string'
@@ -522,10 +533,15 @@ export function installMail(pi,lease){
         }
         unsettledMail.add(record.nonce);
         await sendSavedSettlement(record);
+        if(premiumReviewDelivery(record.key)){
+          const result=await service(lease,record.session,record.entry,'mail_settlement_receipt',
+            {settlementRequest:record.request},'reconcile-'+createHash('sha256').update(record.request).digest('hex'));
+          if(result?.confirmed!==true)throw Error('The premium review settlement could not be confirmed. Its evidence was retained.');
+        }
         if(pendingMailTurns.get(record.key)===record.nonce){
           saveRecovery('ready',record.key,{version:1,session:record.session,key:record.key,nonce:record.nonce});
           removeSettlementsFor(record.key,record.nonce);
-          removeRecovery('admission',record.key);removeRecovery('observed',record.key);removeRecovery('ready',record.key);removeRecovery('uncertain',record.key);pendingMailTurns.delete(record.key);
+          removeRecovery('admission',record.key);removeRecovery('observed',record.key);removeRecovery('started',record.key);removeRecovery('ready',record.key);removeRecovery('uncertain',record.key);pendingMailTurns.delete(record.key);
         }
       }
       settlementDelay=waiting?Math.min(settlementDelay*2,30000):1000;
@@ -544,6 +560,7 @@ export function installMail(pi,lease){
     if(!closing)return;
     closing=false;
     process.on('tiller:mail-settled',onMailSettled);
+    process.on('tiller:mail-started',onMailStarted);
     if(!stopListening){process.on('tiller:operation-stop-finished',onStopFinished);stopListening=true;}
     retirementTimer=setInterval(checkRetirement,250);
     retirementTimer.unref();
@@ -552,12 +569,22 @@ export function installMail(pi,lease){
     scheduleHeadlessIdle();
     setImmediate(startDrain);
   };
+  const onMailStarted=event=>{
+    if(typeof event?.operationId!=='string' || !event.operationId || !Array.isArray(event.deliveries))throw Error('Invalid mail operation start.');
+    for(const item of event.deliveries)if(item && premiumReviewDelivery(item.key) && pendingMailTurns.get(item.key)===item.nonce){
+      saveRecovery('started',item.key,{version:1,session:ctx.sessionManager.getSessionId(),key:item.key,nonce:item.nonce,operationId:event.operationId});
+    }
+  };
   const onMailSettled=event=>{
     if(typeof event?.operationId!=='string' || !event.operationId || !Array.isArray(event.deliveries))return;
     try{
       for(const item of event.deliveries)if(item && pendingMailTurns.get(item.key)===item.nonce){
         saveRecovery('observed',item.key,{version:1,session:ctx.sessionManager.getSessionId(),key:item.key,nonce:item.nonce,operationId:event.operationId,ready:!unsettledMail.has(item.nonce)});
         if(supervisedClaim && item.key===supervisedClaim)continue;
+        if(premiumReviewDelivery(item.key)){
+          if(!settlementTimer){settlementTimer=setTimeout(()=>{settlementTimer=undefined;void retrySavedSettlements();},1000);settlementTimer.unref();}
+          continue;
+        }
         if(!unsettledMail.has(item.nonce)){
           removeSettlementsFor(item.key,item.nonce);
           removeRecovery('admission',item.key);removeRecovery('observed',item.key);removeRecovery('uncertain',item.key);pendingMailTurns.delete(item.key);
@@ -593,6 +620,7 @@ export function installMail(pi,lease){
     }
     if(unresolvedAdmission)reportError(Error('A saved mail delivery needs recovery; it has not been sent again.'));
     process.on('tiller:mail-settled',onMailSettled);
+    process.on('tiller:mail-started',onMailStarted);
     process.on('tiller:headless-shutdown-cancelled',resumeAfterShutdownCancelled);
     void retrySavedSettlements();
     if(recoveryOnly){

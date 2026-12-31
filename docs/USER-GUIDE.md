@@ -105,7 +105,7 @@ For access beyond the project, inspect **Settings → Project overrides**. Grant
 
 ## Teams
 
-With OpenCode Go connected, **Recommended** offers a manager, a Build lane and a separate Review lane using available Go models. Check the displayed models and edit them before creating the team. If a preferred model is missing, Tiller shows the available choice instead. An independent review needs two recognised model vendors and real review evidence; when the configured review model is unavailable, Tiller asks you to change it rather than silently starting a GPT or Claude review.
+With OpenCode Go connected, **Recommended** offers a manager, a Build lane and a separate Review lane using available Go models. Check the displayed models and edit them before creating the team. If a preferred model is missing, Tiller shows the available choice instead. An independent review needs two recognised model vendors and real review evidence. If no configured Go reviewer is available, the team can ask you to approve one available GPT or Claude model for that task's current checkpoint. The decision shows that project context will be sent and charges or plan usage may apply. You can continue without the premium review. Tiller will not switch to a premium model without your choice, and an approval for an older checkpoint cannot authorize a new one.
 
 On Linux, Tiller includes a private Vince helper and Python runtime. Agents can inspect the open project or Tiller's private Vince store without setting up an MCP server. A ledger status is recorded evidence, not proof that a test ran or a review passed.
 

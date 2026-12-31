@@ -21,6 +21,67 @@ struct Call {
     args: Value,
 }
 
+// All of these records are saved by the native mail owner. The caller must
+// also establish that `terminal` is on the branch after `delivery`.
+fn premium_settlement_evidence(
+    source: &str, entry: &str, saved: &Value, admission: &Value, observed: &Value,
+    completed: &Value, delivery: &Value, terminal: &Value,
+) -> Result<(), String> {
+    let key = saved["key"].as_str().filter(|key| key.starts_with("peer:")).ok_or("Invalid premium delivery")?;
+    let nonce = saved["nonce"].as_str().filter(|nonce| Uuid::parse_str(nonce).is_ok()).ok_or("Invalid premium admission nonce")?;
+    let epoch = saved["epoch"].as_str().filter(|epoch| Uuid::parse_str(epoch).is_ok()).ok_or("Invalid premium admission epoch")?;
+    let operation = observed["operationId"].as_str().filter(|value| Uuid::parse_str(value).is_ok()).ok_or("Invalid premium operation")?;
+    let reason = terminal["message"]["stopReason"].as_str().ok_or("Missing terminal provider result")?;
+    if saved["version"] != 1 || admission["version"] != 1 || observed["version"] != 1 || completed["version"] != 1
+        || saved["session"] != source || admission["session"] != source || observed["session"] != source || completed["session"] != source
+        || saved["entry"] != entry || saved["operation"] != "delivery_settled"
+        || saved["key"] != key || admission["key"] != key || observed["key"] != key || completed["key"] != key
+        || admission["nonce"] != nonce || observed["nonce"] != nonce || completed["nonce"] != nonce || admission["epoch"] != epoch
+        || completed["request"] != saved["request"] || saved["args"]["key"] != key
+        || saved["args"]["delivery_entry"] != saved["deliveryEntry"]
+        || delivery["type"] != "custom_message" || delivery["customType"] != "tiller.delivery"
+        || delivery["id"] != saved["deliveryEntry"] || delivery["details"]["key"] != key
+        || delivery["details"]["tillerMailNonce"] != nonce
+        || terminal["type"] != "message" || terminal["message"]["role"] != "assistant"
+        || !matches!(reason, "stop" | "error" | "aborted")
+        || saved["args"]["aborted"].as_bool() != Some(reason == "aborted")
+        || operation.is_empty()
+    {
+        return Err("Saved premium review settlement does not match its terminal operation".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn premium_settlement_rejects_forged_delivery_operation_and_terminal_records() {
+    let nonce = "00000000-0000-4000-8000-000000000001";
+    let epoch = "00000000-0000-4000-8000-000000000002";
+    let operation = "00000000-0000-4000-8000-000000000003";
+    let key = "peer:00000000-0000-4000-8000-000000000004";
+    let saved = json!({"version":1,"session":"reviewer","entry":"leaf","deliveryEntry":"delivery","key":key,"nonce":nonce,"epoch":epoch,"operation":"delivery_settled","request":"request","args":{"key":key,"delivery_entry":"delivery","aborted":false}});
+    let admission = json!({"version":1,"session":"reviewer","key":key,"nonce":nonce,"epoch":epoch});
+    let observed = json!({"version":1,"session":"reviewer","key":key,"nonce":nonce,"operationId":operation});
+    let completed = json!({"version":1,"session":"reviewer","request":"request","key":key,"nonce":nonce});
+    let delivery = json!({"type":"custom_message","id":"delivery","customType":"tiller.delivery","details":{"key":key,"tillerMailNonce":nonce}});
+    let terminal = json!({"type":"message","message":{"role":"assistant","stopReason":"stop"}});
+    let verify = |saved:&Value, admission:&Value, observed:&Value, completed:&Value, delivery:&Value, terminal:&Value| {
+        premium_settlement_evidence("reviewer", "leaf", saved, admission, observed, completed, delivery, terminal)
+    };
+    assert!(verify(&saved,&admission,&observed,&completed,&delivery,&terminal).is_ok());
+    let mut bad = observed.clone(); bad["nonce"] = json!("other");
+    assert!(verify(&saved,&admission,&bad,&completed,&delivery,&terminal).is_err());
+    bad = observed.clone(); bad["operationId"] = json!("not-an-operation");
+    assert!(verify(&saved,&admission,&bad,&completed,&delivery,&terminal).is_err());
+    bad = delivery.clone(); bad["id"] = json!("other");
+    assert!(verify(&saved,&admission,&observed,&completed,&bad,&terminal).is_err());
+    bad = terminal.clone(); bad["message"]["stopReason"] = json!("toolUse");
+    assert!(verify(&saved,&admission,&observed,&completed,&delivery,&bad).is_err());
+    bad = admission.clone(); bad["epoch"] = json!("00000000-0000-4000-8000-000000000005");
+    assert!(verify(&saved,&bad,&observed,&completed,&delivery,&terminal).is_err());
+    bad = completed.clone(); bad["request"] = json!("other");
+    assert!(verify(&saved,&admission,&observed,&bad,&delivery,&terminal).is_err());
+}
+
 fn approved_exact(
     directory: &FsPath,
     call: &Call,
@@ -1552,6 +1613,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             .ok_or("Missing saved delivery entry")?;
         let mut ancestor = Some(call.entry.as_str());
         let mut delivery = None;
+        let mut terminal = None;
         for _ in 0..entries.len() {
             let Some(entry) = ancestor.and_then(|id| entries.get(id)) else {
                 break;
@@ -1560,10 +1622,27 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 delivery = Some(*entry);
                 break;
             }
+            if terminal.is_none() && entry["type"] == "message" && entry["message"]["role"] == "assistant" {
+                terminal = Some(*entry);
+            }
             ancestor = entry["parentId"].as_str();
         }
         let delivery =
             delivery.ok_or("The saved settlement has no matching delivery in its history")?;
+        let scope_path = registry.directory(source).map_err(|e| e.to_string())?.join("team-review.json");
+        if scope_path.try_exists().map_err(|e| e.to_string())? {
+            let scope = read_saved(&scope_path)?;
+            if scope["premiumDecision"].as_str().is_some_and(|value| !value.is_empty()) {
+                if scope["reviewer"] != *source || scope["delivery"] != key {
+                    return Err("Premium review settlement has the wrong scope".into());
+                }
+                let completed = read_saved(&dir.join(format!("completed-{:x}.json", Sha256::digest(request.as_bytes()))))?;
+                premium_settlement_evidence(source, &call.entry, &saved, &admission, &observed, &completed, delivery,
+                    terminal.ok_or("No terminal reply for this premium review")?)?;
+                let confirmed = super::teams::release_premium_review(app, source, &saved, delivery, &observed)?;
+                return Ok(json!({"confirmed":confirmed}));
+            }
+        }
         let confirmed = super::teams::saved_mail_settlement_receipt(app, source, &saved, delivery)?;
         return Ok(json!({"confirmed":confirmed}));
     }

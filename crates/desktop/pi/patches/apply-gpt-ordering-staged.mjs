@@ -164,6 +164,7 @@ const mailScopeAfter = `        // Mail settlement is tracked independently of s
             const prior = this._tillerMailScope?.deliveries ?? [];
             this._tillerMailScope = { operationId: this._tillerMailScope?.operationId ?? globalThis.crypto.randomUUID(),
                 deliveries: [...prior, ...mailInputs.map(message => ({key: message.details.key, nonce: message.details.tillerMailNonce}))] };
+            process.emit("tiller:mail-started", this._tillerMailScope);
         }
         let inputIds;
         let revision;`;

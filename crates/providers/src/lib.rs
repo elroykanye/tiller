@@ -616,6 +616,34 @@ fn agent_model(directory: &Path, provider: &str) -> Result<Option<String>, Strin
     Ok(Some(model))
 }
 
+fn review_model(directory: &Path, provider: &str, saved: Option<&str>) -> Result<bool, String> {
+    let bytes = match std::fs::read(directory.join("team-review.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let scope: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid review scope")?;
+    if let Some(expected) = scope.get("exactModel").filter(|value| !value.is_null()) {
+        let expected = expected.as_str().filter(|value| valid_model_id(value)).ok_or("Invalid approved review model")?;
+        if scope["exactProvider"] != provider || saved != Some(expected) { return Err("The approved review model is unavailable. No reply was started.".into()); }
+        return Ok(true);
+    }
+    Ok(matches!(provider.to_ascii_lowercase().as_str(), "opencode-go" | "opencode_go" | "opencodego"))
+}
+
+#[test]
+fn approved_team_review_cannot_fall_back_or_lose_its_model() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("team-review.json"), r#"{"exactModel":"approved","exactProvider":"claude-code-cli"}"#).unwrap();
+    assert_eq!(review_model(temp.path(), "claude-code-cli", Some("approved")), Ok(true));
+    assert!(review_model(temp.path(), "claude-code-cli", Some("different")).is_err());
+    assert!(review_model(temp.path(), "claude-code-cli", None).is_err());
+    assert!(review_model(temp.path(), "openai-codex", Some("approved")).is_err());
+    assert!(enforce_requested_model(Some("approved"), "fallback", true).is_err());
+    std::fs::write(temp.path().join("team-review.json"), "{}").unwrap();
+    assert_eq!(review_model(temp.path(), "Claude", None), Ok(false));
+}
+
 const SESSION_READ_TOOLS: &[&str] = &[
     "script_list",
     "pa_status",
@@ -1781,6 +1809,8 @@ impl Engine {
                 profile.or(general),
             )
             .await?;
+        enforce_requested_model(exact.as_deref(), &model, review_model(&directory, provider, exact.as_deref())?)
+            .map_err(|error| error.to_string())?;
         self.terminal_session_with_model(
             cwd,
             id,
@@ -1828,6 +1858,8 @@ impl Engine {
                 profile.or(general),
             )
             .await?;
+        enforce_requested_model(exact.as_deref(), &model, review_model(&directory, provider, exact.as_deref())?)
+            .map_err(|error| error.to_string())?;
         let mut command = self.terminal_session_with_model(
             cwd,
             id,
@@ -1923,9 +1955,11 @@ impl Engine {
         let exact = agent_model(&directory, provider)?;
         let model = resolved
             .map(str::to_owned)
-            .or(exact)
+            .or_else(|| exact.clone())
             .or(configured)
             .ok_or("Resolve this session's model from Pi before starting the terminal.")?;
+        enforce_requested_model(exact.as_deref(), &model, review_model(&directory, provider, exact.as_deref())?)
+            .map_err(|error| error.to_string())?;
         command
             .env("TILLER_SELECTED_MODEL", &model)
             .env("TILLER_SELECTED_PROVIDER", namespace);
@@ -2661,6 +2695,13 @@ impl Engine {
             .map(|directory| agent_model(directory, provider))
             .transpose()?
             .flatten();
+        let review_requires_exact = managed.as_ref().map(|directory| review_model(directory, provider, exact.as_deref())).transpose()? == Some(true);
+        if review_requires_exact && exact.is_none() {
+            return Err(TurnError::NotStarted { message: "The approved review model is unavailable. No reply was started.".into() });
+        }
+        if review_requires_exact && model_override.is_some_and(|model| Some(model) != exact.as_deref()) {
+            return Err(TurnError::NotStarted { message: "The approved review model changed. No reply was started.".into() });
+        }
         let requested = model_override
             .or(exact.as_deref())
             .or(profile_model)
@@ -2674,12 +2715,7 @@ impl Engine {
             chat_tools
                 .as_ref()
                 .is_some_and(|tools| tools.require_exact_model)
-                || (matches!(
-                    provider.to_ascii_lowercase().as_str(),
-                    "opencode-go" | "opencode_go" | "opencodego"
-                ) && managed
-                    .as_ref()
-                    .is_some_and(|directory| directory.join("team-review.json").is_file())),
+                || review_requires_exact,
         )?;
         if let Some(requested) = requested.filter(|requested| *requested != selected_model) {
             let note = format!(
@@ -5293,6 +5329,9 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
             r#"["custom","custom-model"]"#,
         )
         .unwrap();
+        std::fs::write(directory.join("team-review.json"), r#"{"exactProvider":"custom","exactModel":"custom-model"}"#).unwrap();
+        assert!(engine.terminal_session(state.path(), &session.id, "custom", false, None).is_ok());
+        assert!(engine.terminal_session(state.path(), &session.id, "GPT", false, None).is_err());
         assert_eq!(
             engine
                 .compaction_model("custom", Some(&directory))

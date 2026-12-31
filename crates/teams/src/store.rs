@@ -40,6 +40,32 @@ pub struct Request {
 pub struct Store {
     path: PathBuf,
 }
+
+// All team mutations pass through the same SQLite transaction. Keep the
+// approved snapshot stable until its correlated review settlement releases it.
+fn protect_review_admissions(before: &Value, after: &Value) -> Result<()> {
+    for item in before["inbox"].as_array().into_iter().flatten()
+        .filter(|item| item["kind"] == "premium_review" && item["admission"]["state"] == "active")
+    {
+        let next = after["inbox"].as_array().into_iter().flatten().find(|candidate| candidate["id"] == item["id"])
+            .ok_or_else(|| Error::Conflict("A premium review is still settling".into()))?;
+        let mut admission = next["admission"].clone();
+        if admission["state"] == "settled" {
+            admission["state"] = json!("active");
+            if let Some(fields) = admission.as_object_mut() { fields.remove("terminalEntry"); fields.remove("operationId"); }
+        }
+        if admission != item["admission"] || after["manager"]["id"] != before["manager"]["id"] {
+            return Err(Error::Conflict("A premium review is still settling".into()));
+        }
+        let original = before["tasks"].as_array().into_iter().flatten().find(|task| task["id"] == item["taskId"]);
+        let current = after["tasks"].as_array().into_iter().flatten().find(|task| task["id"] == item["taskId"]);
+        if !matches!((original, current), (Some(a), Some(b)) if a["checkpoint"] == b["checkpoint"]
+            && a["state"] == b["state"] && a["sourceRef"] == b["sourceRef"]) {
+            return Err(Error::Conflict("Wait for the approved review to settle before changing this task".into()));
+        }
+    }
+    Ok(())
+}
 fn instant(ms: i64) -> Result<String> {
     Ok(DateTime::<Utc>::from_timestamp_millis(ms)
         .ok_or_else(|| Error::Invalid("Invalid clock".into()))?
@@ -483,6 +509,7 @@ impl Store {
         if !runtime {
             crate::runtime::refresh_days(&mut team, ms)?;
         }
+        let before = team.clone();
         let (kind, entity) = if runtime {
             crate::runtime::apply(&mut team, serde_json::from_value(cmd.clone())?, ms, &at)?
         } else {
@@ -494,6 +521,10 @@ impl Store {
         if !runtime {
             crate::runtime::enforce_limits(&mut team, &at);
         }
+        if kind == "deleted" && before["inbox"].as_array().into_iter().flatten().any(|item| item["admission"]["state"] == "active") {
+            return Err(Error::Conflict("Wait for the approved review to settle before deleting this team".into()));
+        }
+        protect_review_admissions(&before, &team)?;
         let revision = team["revision"].as_u64().unwrap() + 1;
         team["revision"] = json!(revision);
         if kind == "template" {
@@ -529,5 +560,82 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(receipt)
+    }
+}
+
+#[cfg(test)]
+mod premium_admission_tests {
+    use super::*;
+    use crate::{Model, RuntimeEvent};
+
+    fn setup(root: &Path) -> (Store, String) {
+        let store = Store::open(root).unwrap();
+        let team = json!({"id":"team","revision":0,"state":"active","manager":{"id":"manager"},
+            "limits":{"timezone":"UTC"},"budget":{},"lanes":[],"inbox":[],"channel":[],
+            "tasks":[{"id":"task","title":"Fix","state":"ready_for_review",
+                "checkpoint":{"entryId":"entry","commit":"head"}}]});
+        store.connection().unwrap().execute("INSERT INTO teams VALUES(?,?,?)", params!["project","team",team.to_string()]).unwrap();
+        store.record("project", "team", "ask", RuntimeEvent::PremiumReviewRequested {
+            session_id:"manager".into(), entry_id:"origin".into(), task_id:"task".into(),
+            checkpoint_entry:"entry".into(), head:"head".into(), checkpoint:json!({"entryId":"entry","commit":"head"}),
+            ticket:"task".into(), models:vec![Model{provider:"claude-code-cli".into(),id:"model".into()}],
+        }, 0).unwrap();
+        let state = store.team("project", "team").unwrap();
+        let decision = state["inbox"][0]["id"].as_str().unwrap().to_owned();
+        store.execute("project", &Request { request_id:"approve".into(), team_id:Some("team".into()),
+            revision:state["revision"].as_u64(), command:json!({"kind":"answer","itemId":decision,"choiceId":"model-0"}) }, 0).unwrap();
+        (store, decision)
+    }
+
+    fn admission(decision: &str) -> RuntimeEvent {
+        RuntimeEvent::PremiumReviewAdmitted { session_id:"manager".into(), decision_id:decision.into(), task_id:"task".into(),
+            checkpoint_entry:"entry".into(), head:"head".into(), checkpoint:json!({"entryId":"entry","commit":"head"}),
+            ticket:"task".into(), model:Model{provider:"claude-code-cli".into(),id:"model".into()}, reviewer:"00000000-0000-0000-0000-000000000001".into() }
+    }
+
+    #[test]
+    fn concurrent_checkpoint_change_is_serialized_before_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, decision) = setup(dir.path());
+        let mut connection = store.connection().unwrap();
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let data: String = tx.query_row("SELECT data FROM teams WHERE project='project' AND id='team'", [], |r| r.get(0)).unwrap();
+        let mut team: Value = serde_json::from_str(&data).unwrap();
+        team["tasks"][0]["checkpoint"]["commit"] = json!("changed");
+        tx.execute("UPDATE teams SET data=? WHERE project='project' AND id='team'", [team.to_string()]).unwrap();
+        let other = Store { path: store.path.clone() };
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            sent.send(()).unwrap();
+            other.record("project", "team", "admit", admission(&decision), 0)
+        });
+        received.recv().unwrap();
+        tx.commit().unwrap();
+        assert!(worker.join().unwrap().is_err());
+        assert!(store.team("project", "team").unwrap()["inbox"][0]["admission"].is_null());
+    }
+
+    #[test]
+    fn admitted_review_is_immutable_and_retry_does_not_admit_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, decision) = setup(dir.path());
+        let first = store.record("project", "team", "admit", admission(&decision), 0).unwrap();
+        let replay = store.record("project", "team", "admit", admission(&decision), 0).unwrap();
+        assert_eq!(first, replay);
+        assert!(store.record("project", "team", "other", admission(&decision), 0).is_err());
+        let saved = store.team("project", "team").unwrap();
+        assert_eq!(saved["inbox"][0]["admission"]["model"]["id"], "model");
+        assert_eq!(saved["inbox"][0]["admission"]["head"], "head");
+        assert!(store.execute("project", &Request { request_id:"delete".into(), team_id:Some("team".into()),
+            revision:saved["revision"].as_u64(), command:json!({"kind":"delete_team"}) }, 0).is_err());
+        let mut changed = saved.clone();
+        changed["tasks"][0]["checkpoint"]["commit"] = json!("new-head");
+        assert!(protect_review_admissions(&saved, &changed).is_err());
+        let mut manager_changed = saved.clone();
+        manager_changed["manager"]["id"] = json!("another-manager");
+        assert!(protect_review_admissions(&saved, &manager_changed).is_err());
+        let mut released = saved.clone();
+        released["inbox"][0]["admission"]["state"] = json!("settled");
+        assert!(protect_review_admissions(&saved, &released).is_ok());
     }
 }
