@@ -22,6 +22,30 @@ function setup(over: Partial<TeamBoardProps> = {}) {
 const col = (name: string) => screen.getByRole('region', { name: `Lane ${name}` });
 
 describe('TeamBoard header', () => {
+  it('shows an interrupted premium review as needing attention and opens its reviewer', async () => {
+    const t = team();
+    t.inbox = [{ id:'premium-unknown', laneId:null, taskId:'task-1', kind:'premium_review', title:'Premium review',
+      proposed:'', tried:'', recommendation:'', choices:[], status:'answered', answer:'model-0',
+      reviewRecovery:{reviewer:'reviewer-1',projectId:'project-1'} }];
+    const onOpenChat = vi.fn();
+    setup({team:t,onOpenChat});
+    expect(screen.getByText('Check the interrupted review')).toBeInTheDocument();
+    expect(screen.getByText(/has not confirmed the review outcome/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button',{name:'Open reviewer'}));
+    expect(onOpenChat).toHaveBeenCalledWith('reviewer-1','Interrupted review','project-1');
+    expect(screen.queryByText('Nothing needs you.')).not.toBeInTheDocument();
+  });
+  it('does not open a reviewer in the wrong project when its project is unavailable', () => {
+    const t = team();
+    t.inbox = [{ id:'premium-unknown', laneId:null, taskId:'task-1', kind:'premium_review', title:'Premium review',
+      proposed:'', tried:'', recommendation:'', choices:[], status:'answered', answer:'model-0',
+      reviewRecovery:{reviewer:'reviewer-1',projectId:null} }];
+    const onOpenChat = vi.fn();
+    setup({team:t,onOpenChat});
+    expect(screen.queryByRole('button',{name:'Open reviewer'})).not.toBeInTheDocument();
+    expect(screen.getByText(/reviewer project is unavailable/)).toBeInTheDocument();
+    expect(onOpenChat).not.toHaveBeenCalled();
+  });
   it('shows the scope and separate choices for a premium review', async () => {
     const t = team();
     t.inbox = [{ id:'premium-1', laneId:null, taskId:'task-1', kind:'premium_review',

@@ -572,7 +572,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   }, [questions]);
   const openDecision = (d: Decision) => {
     setOverlay(null);
-    if (d.taskId && workspace.tasks.some((t) => t.id === d.taskId)) openTask(d.taskId);
+    if (d.kind !== 'review_recovery' && d.taskId && workspace.tasks.some((t) => t.id === d.taskId)) openTask(d.taskId);
     else { setTeamId(d.teamId); setLaneId(null); setMainMode('board'); }
   };
   const running = workspace.tasks.filter((t) => t.state === 'running').length;

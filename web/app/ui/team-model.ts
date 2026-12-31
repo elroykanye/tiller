@@ -87,7 +87,7 @@ export const openInbox = (team: Team): InboxItem[] => team.inbox.filter((i) => i
 export const needsYouCount = (team: Team): number => openInbox(team).length;
 
 /** One thing waiting on a person: a plan, stopped planning, an inbox question or an edit to answer. */
-export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'plan_stopped' | 'inbox' | 'edit' | 'edit_retry' };
+export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'plan_stopped' | 'inbox' | 'edit' | 'edit_retry' | 'review_recovery' };
 
 /**
  * Everything in a team that waits on a person, as the board's Needs you section shows it. The bell reads this same list,
@@ -107,7 +107,10 @@ export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[
   const retries = team.tasks.filter((task) => task.editApproval && task.state === 'blocked' && retryTaskCommand(team, task)).map((task): Decision => ({
     key: `edit_retry:${task.id}`, teamId: team.id, title: retryTaskReason(task), taskId: task.id, kind: 'edit_retry',
   }));
-  return [...plan, ...inbox, ...edits, ...retries];
+  const recoveries: Decision[] = team.inbox.filter((item) => item.reviewRecovery).map((item) => ({
+    key: `review_recovery:${item.id}`, teamId: team.id, title: 'Check the interrupted review', taskId: item.taskId, kind: 'review_recovery',
+  }));
+  return [...plan, ...inbox, ...edits, ...retries, ...recoveries];
 }
 const savedWithoutReport = (task: Task) => task.state === 'blocked' && task.report == null
   && !!task.checkpoint?.entryId && (task.changes?.files ?? 0) > 0;

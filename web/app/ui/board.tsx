@@ -415,6 +415,12 @@ export function TeamBoard(props: TeamBoardProps) {
             {planPending && <div className="c-lnote">The plan to approve is in the team channel.</div>}
             {mst === 'plan_stopped' && <div className="c-lnote">The Manager stopped without a plan. Request a new plan in the team channel.</div>}
             {open.map(inboxCard)}
+            {team.inbox.filter((item) => item.reviewRecovery).map((item) => <article className="c-inb" key={`recovery:${item.id}`}>
+              <b>Check the interrupted review</b>
+              <p>Tiller has not confirmed the review outcome yet. No second request was sent. Inspect the reviewer session before continuing.</p>
+              {onOpenChat && item.reviewRecovery!.projectId && <Button type="button" variant="default" onClick={() => onOpenChat(item.reviewRecovery!.reviewer, 'Interrupted review', item.reviewRecovery!.projectId!)}>Open reviewer</Button>}
+              {!item.reviewRecovery!.projectId && <p>The reviewer project is unavailable. Reopen it before inspecting the session.</p>}
+            </article>)}
             {edits.map(editCard)}
             {team.tasks.map((task) => {
               const retry = task.editApproval ? retryTaskCommand(team, task) : null;

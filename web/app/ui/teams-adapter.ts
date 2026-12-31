@@ -29,6 +29,8 @@ function taskView(team: Team, task: Task, edits: EditPrompt[]): CalmTask {
   const laneProject = lane ? (lane.session ?? lane.previousSessions?.at(-1))?.projectId ?? null : null;
   const codeProject = laneProject && laneProject !== team.projectId ? laneProject : null;
   const base = { id: task.id, title: task.title, project: team.projectId, team: team.id, lane: lane?.name ?? null, branch: task.branch ?? null, where: lane?.environment ?? null, checkpointEntry: task.checkpoint?.entryId ?? null, ...(codeProject ? { codeProject } : {}), ...(lane ? { laneModel: laneModelName(lane) } : {}), ...measured };
+  if (team.inbox.some((i) => i.taskId === task.id && i.reviewRecovery))
+    return { ...base, state: 'needs', note: 'Check the interrupted review' };
   const asking = team.inbox.find((i) => i.status === 'pending' && i.taskId === task.id);
   if (asking) return { ...base, state: 'needs', note: asking.title };
   // A lane working on this task that waits on an edit prompt also needs you, until the edit is answered.

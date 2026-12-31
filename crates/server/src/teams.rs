@@ -317,6 +317,61 @@ pub(super) async fn docker_images(
     }
     Ok(Json(json!({"images":images})))
 }
+// This read-only annotation never changes the approval or delivery fence.
+fn annotate_premium_review_recovery(team: &mut Value, registry: &tiller_native_sessions::Registry, _project: &str) {
+    if let Some(inbox) = team["inbox"].as_array_mut() {
+        for item in inbox {
+            if item["kind"] != "premium_review" || item["admission"]["state"] != "active" { continue; }
+            let Some(reviewer) = item["admission"]["reviewer"].as_str().map(str::to_owned) else { continue };
+            let Ok(dir) = registry.directory(&reviewer) else { continue };
+            let intent = fs::read(dir.join("premium-dispatch-intent.json")).ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if dir.join("premium-recovery-notified").is_file()
+                && intent.as_ref().is_some_and(|saved| saved["version"] == 1
+                    && saved["reviewer"] == reviewer && saved["decision"] == item["id"]
+                    && saved["delivery"] == item["admission"]["delivery"]
+                    && saved["head"] == item["admission"]["head"]
+                    && saved["provider"] == item["admission"]["model"]["provider"]
+                    && saved["model"] == item["admission"]["model"]["id"]) {
+                let project_id = fs::read_to_string(dir.join("project-id")).ok().filter(|id| !id.is_empty());
+                item["reviewRecovery"] = json!({"reviewer":reviewer,"projectId":project_id});
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod premium_recovery_view_tests {
+    use super::*;
+
+    #[test]
+    fn marker_is_visible_only_while_its_approval_is_active() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(temp.path());
+        let session = registry.create(temp.path()).unwrap();
+        registry.bind_project(&session.id, "p").unwrap();
+        let mut team = json!({"inbox":[{"id":"decision","kind":"premium_review","admission":{"state":"active","reviewer":session.id,"delivery":"peer:reviewer","head":"head","model":{"provider":"openai-codex","id":"model"}}}]});
+        annotate_premium_review_recovery(&mut team, &registry, "p");
+        assert!(team["inbox"][0]["reviewRecovery"].is_null());
+        let dir = registry.directory(&session.id).unwrap();
+        fs::write(dir.join("premium-recovery-notified"), "").unwrap();
+        fs::write(dir.join("premium-dispatch-intent.json"), json!({"version":1,"reviewer":session.id,"decision":"decision","delivery":"peer:reviewer","head":"head","provider":"openai-codex","model":"model"}).to_string()).unwrap();
+        let mut later = team.clone();
+        later["inbox"][0]["id"] = json!("different-decision");
+        annotate_premium_review_recovery(&mut later, &registry, "p");
+        assert!(later["inbox"][0]["reviewRecovery"].is_null());
+        annotate_premium_review_recovery(&mut team, &registry, "p");
+        assert_eq!(team["inbox"][0]["reviewRecovery"]["reviewer"], session.id);
+        fs::remove_file(dir.join("project-id")).unwrap();
+        let mut missing_project = team.clone();
+        annotate_premium_review_recovery(&mut missing_project, &registry, "other-project");
+        assert!(missing_project["inbox"][0]["reviewRecovery"]["projectId"].is_null());
+        let mut settled = json!({"inbox":[{"kind":"premium_review","admission":{"state":"settled","reviewer":session.id}}]});
+        annotate_premium_review_recovery(&mut settled, &registry, "p");
+        assert!(settled["inbox"][0]["reviewRecovery"].is_null());
+    }
+}
+
 pub(super) async fn snapshot(
     State(app): State<Arc<App>>,
     Path(project): Path<String>,
@@ -388,6 +443,7 @@ pub(super) async fn snapshot(
         .collect();
     let wake_processes = app.native_wake_processes.lock().await.clone();
     for team in board["teams"].as_array_mut().unwrap() {
+        annotate_premium_review_recovery(team, &registry, &project);
         if team["planningStopped"] != true
             && let Some(channel) = team["channel"].as_array_mut()
         {

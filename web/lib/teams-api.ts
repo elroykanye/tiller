@@ -79,6 +79,7 @@ export interface InboxItem {
   pullActionId?: Id; pullInput?: TeamPullRequest;
   approvedCommand?: { command: string; cwd: string; image: string | null } | null;
   sessionId?: Id; consumedEntryId?: Id | null; expiredAt?: string; expiredReason?: string;
+  reviewRecovery?: { reviewer: Id; projectId: Id | null };
   at?: string; proposed: string; tried: string; recommendation: string; choices: { id: Id; label: string }[];
   status: 'pending' | 'answered' | 'expired'; answer: string | null;
 }
