@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,symlink,link,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import guard,{authorizeGrepFile,isProjectDirectory} from '../crates/providers/assets/guard.ts';
@@ -31,6 +31,15 @@ test('project folder search uses a filtered isolated project view',async t=>{
   await writeFile(join(root,'src','literal.txt'),"quote ' $(touch /tmp/tiller-unwanted)\n");
   const literal=await tools.get('grep').execute('literal',{pattern:"quote ' $(touch /tmp/tiller-unwanted)",literal:true},undefined,undefined,{});
   assert.match(literal.content[0].text,/quote ' \$\(touch/);
+  const originalPath=process.env.PATH;
+  try{
+    process.env.PATH=dirname(process.env.TILLER_TEST_RG || '/usr/bin/rg')+':'+originalPath;
+    const pathTools=new Map();
+    registerProjectShell({registerTool(tool){pathTools.set(tool.name,tool);}},sdk,root,state,undefined,
+      {isProjectDirectory,authorizeGrepFile,ensureRg:async()=>'rg'});
+    const pathResult=await pathTools.get('grep').execute('path',{pattern:'Needle'},undefined,undefined,{});
+    assert.match(pathResult.content[0].text,/Needle public/);
+  } finally {process.env.PATH=originalPath;}
   await assert.rejects(()=>tools.get('grep').execute('escape',{pattern:'Needle',path:'src/link'},undefined,undefined,{}),/outside project permissions/);
 });
 

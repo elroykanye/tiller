@@ -1,8 +1,20 @@
 import {fileURLToPath} from 'node:url';
-import {realpathSync} from 'node:fs';
+import {accessSync,constants,realpathSync} from 'node:fs';
+import {delimiter,isAbsolute,join} from 'node:path';
 
 const mounts=fileURLToPath(new URL('./project_mounts.py',import.meta.url));
 const quote=text=>"'"+text.replaceAll("'","'\"'\"'")+"'";
+
+function executablePath(name){
+  if(isAbsolute(name))return realpathSync(name);
+  if(name.includes('/'))throw Error('Invalid search executable path.');
+  for(const directory of (process.env.PATH||'').split(delimiter)){
+    if(!directory || !isAbsolute(directory))continue;
+    const candidate=join(directory,name);
+    try{accessSync(candidate,constants.X_OK);return realpathSync(candidate);}catch{}
+  }
+  throw Error('The search executable could not be found.');
+}
 
 export function createLinuxCommand(sdk){
   const local=sdk.createLocalBashOperations({shellPath:'/usr/bin/bash'});
@@ -32,7 +44,7 @@ export function createLinuxCommand(sdk){
     }
     const env={PATH:'/usr/bin:/bin',TILLER_PRIVATE_ROOT:privateRoot,
       TILLER_COMMAND_ROOTS:JSON.stringify(call?.roots??[])};
-    if(call?.rgPath)args.push('--ro-bind',realpathSync(call.rgPath),'/run/rg');
+    if(call?.rgPath)args.push('--ro-bind',executablePath(call.rgPath),'/run/rg');
     if(call?.git){
       env.TILLER_LOCAL_GIT=JSON.stringify(call.git);
       if(call.gitSource && !call.git.root)env.TILLER_GIT_SOURCE=call.gitSource;
