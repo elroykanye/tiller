@@ -7,6 +7,7 @@ import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
 import { AUTH, AUTH_DEFAULT, ENVS, JOBS, MODES, WHO, gptUsage, modelLabel, openInbox, parseTokenAmount, setAuth, type Dispatch } from './team-model';
 import { providerName } from './run-model';
+import { recommendedModels } from './recommended-models';
 import { formatTokens } from './teams-adapter';
 import { Button, Select, type ComboboxItem, type ComboboxParsedItem, type OptionsFilter } from '@mantine/core';
 
@@ -144,6 +145,8 @@ export function TeamWizard(props: TeamWizardProps) {
   const providersInUse = [...new Set([...w.lanes, { model: w.managerModel ?? { strategy: 'opposite_vendor' as const } }]
     .flatMap((l) => ('provider' in l.model ? [l.model.provider] : [])))];
   const timezoneChanged = !!(edit && team && w.timezone.trim() !== team.limits.timezone);
+  const recommendation = recommendedModels(models, modelNames);
+  const choiceLabel = (model: ModelChoice) => 'provider' in model ? `${providerName(model.provider, modelNames)} / ${model.id}` : 'Opposite vendor';
 
   const source = (): Source => w.source === 'jira' ? { kind: 'jira', query: w.query }
     : w.source === 'goal' ? { kind: 'goal', text: w.goal }
@@ -212,6 +215,10 @@ export function TeamWizard(props: TeamWizardProps) {
 
   const start = (next: TeamSpec) => {
     const selected = [next.managerModel, ...next.lanes.map((lane) => lane.model)];
+    if (w.tpl === 'recommended' && selected.some((model) => 'provider' in model && !models.some((available) => available.provider === model.provider && available.id === model.id))) {
+      setError('A selected model is no longer available. Review the model choices before creating the team.');
+      return;
+    }
     if (modelsProblem && selected.some((model) => 'provider' in model && !models.some((available) => available.provider === model.provider))) {
       setError(modelsProblem);
       return;
@@ -336,6 +343,21 @@ export function TeamWizard(props: TeamWizardProps) {
       case 0: return (<>
         <h3>Start from</h3><p>Pick a card. Start now creates the team from it as it is; Next lets you change it first.</p>
         <div className="c-tpl" role="radiogroup" aria-label="Start from">
+          <button type="button" role="radio" aria-checked={w.tpl === 'recommended'} disabled={!recommendation}
+            onClick={() => {
+              if (!recommendation || w.tpl === 'recommended') return;
+              const lane = (name: string, model: Model, scope: string): WLane => ({name, model, scope, environment: defaultEnvironment,
+                dockerImage: null, mode: 'ask_edits', dailyTokens: 0, deadline: null, showStatus: false});
+              setError(null);
+              setW((x) => ({...x, tpl: 'recommended', managerModel: recommendation.build, source: 'conversation', jobs: [],
+                lanes: [lane('Build', recommendation.build, 'Implementation, tests and documentation'),
+                  lane('Review', recommendation.review, 'Independent review and verification evidence')]}));
+            }}>
+            <b>Recommended</b>{w.tpl === 'recommended' && w.managerModel
+              ? `Manager: ${choiceLabel(w.managerModel)} · ${w.lanes.map((lane) => `${lane.name}: ${choiceLabel(lane.model)}`).join(' · ')}`
+              : recommendation ? `OpenCode Go · Build: ${recommendation.build.id} · Review: ${recommendation.review.id}` : 'Connect OpenCode Go to use this setup.'}
+            <span className="c-pills"><span data-manager="true">Manager</span><span>Build</span><span>Review</span></span>
+          </button>
           {/* The engine's empty starter is the same choice as Start empty below, which configures; it is shown once. */}
           {templates.filter((t) => !(t.builtin && t.spec.lanes.length === 0)).map((t) => (
             <button key={t.id} type="button" role="radio" aria-checked={w.tpl === t.id}
@@ -350,6 +372,7 @@ export function TeamWizard(props: TeamWizardProps) {
             <span className="c-pills"><span data-manager="true">Manager</span></span>
           </button>
         </div>
+        {w.tpl === 'recommended' && <p className="c-meta">Creating the team may start the manager and use the shown providers' allowances or incur charges under your provider settings. Review the models and permissions before starting. {recommendation?.fallback && 'A preferred Go model is unavailable; review the shown choices.'}</p>}
         {picked && worktreeAvailable === false && w.lanes.some((lane) => lane.environment === 'worktree') && <p className="c-meta">Tiller could not verify this folder in a Git commit, but this {picked.builtin ? 'starter' : 'saved template'} uses worktrees. Review the lanes or the project before starting.</p>}
         {picked && w.lanes.filter((lane) => lane.environment === 'project').length > 1 && <p className="c-meta">These lanes use the same project folder and share its files. Coordinate their edits.</p>}
         {picked && picked.spec.limits.dailyTokens === undefined && <div style={{ marginTop: 16 }}>{budgetPick()}</div>}
@@ -399,7 +422,7 @@ export function TeamWizard(props: TeamWizardProps) {
               <input className="c-field" aria-label="What it owns" placeholder="repos, folders, labels" value={l.scope} onChange={(e) => upLane(n, { scope: e.target.value })} /></label>
             <button type="button" className="c-ib" aria-label={`Remove ${l.name}`} onClick={() => setW((x) => ({ ...x, lanes: x.lanes.filter((_, i) => i !== n) }))}><Icon name="x" /></button>
             <label><span className="c-label">Model</span>
-              {modelSelect(l.model, (m) => upLane(n, { model: m }), 'Model', true)}</label>
+              {modelSelect(l.model, (m) => upLane(n, { model: m }), 'Model', w.tpl !== 'recommended')}</label>
             <label><span className="c-label">Runs in</span>
               <WzPick label="Runs in" value={l.environment} data={ENVS.map((x) => ({ value: x.id, label: x.label }))}
                 onPick={(v) => upLane(n, { environment: v as LaneSpec['environment'] })} /></label>
@@ -508,6 +531,7 @@ export function TeamWizard(props: TeamWizardProps) {
               B19: New team has one Start now, here, for the picked template, beside Next to change it first. */}
           {!edit && w.step > first && <Button variant="default" type="button" disabled={busy} onClick={() => go(w.step - 1)}>Back</Button>}
           {!edit && w.step === 0 && picked && <Button variant="default" type="button" leftSection={<Icon name="play" />} disabled={busy || uncertain} onClick={startNow}>Start now</Button>}
+          {!edit && w.step === 0 && w.tpl === 'recommended' && <Button variant="default" type="button" disabled={busy || uncertain} onClick={() => { if (check(0)) start(spec()); }}>Create team</Button>}
           {!edit && w.step < 4 && <Button variant="filled" type="button" disabled={busy} onClick={() => go(w.step + 1)}>Next</Button>}
           {(w.step === 4 || edit) && <Button variant="filled" type="button" disabled={busy || uncertain} onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</Button>}
         </div>

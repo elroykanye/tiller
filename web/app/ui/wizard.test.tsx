@@ -29,6 +29,65 @@ async function choose(label: string, option: string, n = 0) {
 }
 
 describe('New team', () => {
+  it('offers the recommended Go team without sending work until the user creates it', async () => {
+    const build = {provider:'opencode-go',id:'deepseek-v4.1-flash'};
+    const review = {provider:'opencode-go',id:'glm-5.3'};
+    const p = setup({models:[...models,build,review]});
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    expect(sent(p)).toHaveLength(0);
+    expect(screen.getByText(/shown providers' allowances or incur charges/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', {name:'Create team'}));
+    const spec = (sent(p)[0] as Extract<Command, {kind:'create'}>).spec;
+    expect(spec.managerModel).toEqual(build);
+    expect(spec.lanes.map(({name,model}) => ({name,model}))).toEqual([{name:'Build',model:build},{name:'Review',model:review}]);
+    expect(spec.jobs).toEqual([]);
+    expect(spec.limits.dailyTokens).toBe(0);
+  });
+
+  it('does not substitute another provider for a missing Go connection', () => {
+    const p = setup();
+    expect(screen.getByRole('radio', {name:/Recommended/})).toBeDisabled();
+    expect(screen.getByText(/Connect OpenCode Go to use this setup/)).toBeInTheDocument();
+    expect(sent(p)).toHaveLength(0);
+  });
+
+  it('explains when the same available Go model must be used for both lanes', async () => {
+    const only = {provider:'opencode-go',id:'glm-5.3'};
+    const p = setup({models:[only]});
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    expect(screen.getByText(/preferred Go model is unavailable/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', {name:'Create team'}));
+    const spec = (sent(p)[0] as Extract<Command, {kind:'create'}>).spec;
+    expect(spec.lanes.map((lane)=>lane.model)).toEqual([only,only]);
+  });
+
+  it('preserves manual model changes when the selected recommendation is opened again', async () => {
+    const build = {provider:'opencode-go',id:'deepseek-v4.1-flash'};
+    const review = {provider:'opencode-go',id:'glm-5.3'};
+    const manual = {provider:'opencode-go',id:'glm-5.3-flash'};
+    const p = setup({models:[build,review,manual]});
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    await userEvent.click(screen.getByRole('button', {name:/Lanes/}));
+    await choose('Model', manual.id, 1);
+    await userEvent.click(screen.getByRole('button', {name:/Start from/}));
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    await userEvent.click(screen.getByRole('button', {name:/Lanes/}));
+    expect(box('Model',1)).toHaveValue(manual.id);
+    expect(sent(p)).toHaveLength(0);
+  });
+
+  it('does not create the recommended team if a selected model disappears', async () => {
+    const build = {provider:'opencode-go',id:'deepseek-v4.1-flash'};
+    const review = {provider:'opencode-go',id:'glm-5.3'};
+    const props: TeamWizardProps = {mode:'create',templates:[],models:[build,review],dispatch:vi.fn(),onClose:vi.fn(),timeZone:'UTC'};
+    const view = render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    view.rerender(<TeamWizard {...props} models={[build]} />);
+    await userEvent.click(screen.getByRole('button', {name:'Create team'}));
+    expect(screen.getByRole('alert')).toHaveTextContent('no longer available');
+    expect(sent(props)).toHaveLength(0);
+  });
+
   it('opens each step at the top without resetting scroll while editing it', async () => {
     setup();
     const steps = screen.getByRole('navigation', { name: 'Steps' });
