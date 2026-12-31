@@ -521,7 +521,7 @@ impl Store {
         if !runtime {
             crate::runtime::enforce_limits(&mut team, &at);
         }
-        if kind == "deleted" && before["inbox"].as_array().into_iter().flatten().any(|item| item["admission"]["state"] == "active") {
+        if kind == "deleted" && before["inbox"].as_array().into_iter().flatten().any(|item| item["kind"] == "premium_review" && item["admission"]["state"] == "active") {
             return Err(Error::Conflict("Wait for the approved review to settle before deleting this team".into()));
         }
         protect_review_admissions(&before, &team)?;

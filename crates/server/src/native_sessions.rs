@@ -1320,6 +1320,53 @@ pub(super) fn start_wake_scheduler(app: &Arc<App>) {
     });
 }
 
+async fn report_premium_review_start_failure(app: &App, id: &str, retryable: bool) {
+    let registry = app.engine.native_registry();
+    let Some(scope) = registry.directory(id).ok().and_then(|dir| fs::read(dir.join("team-review.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<super::chat_workflow::TeamReviewScope>(&bytes).ok()) else { return };
+    if scope.premium_decision.is_none() { return; }
+    let mut data = app.data.lock().await;
+    let mut next = data.clone();
+    let message = if retryable {
+        "The approved review could not start. This attempt made no provider request. Check that the project still matches the approved checkpoint, then ask the Manager to try again."
+    } else {
+        "The approved review could not start. This attempt made no provider request, but Tiller could not verify its local state. Open the reviewer session before continuing."
+    };
+    for target in [&scope.manager, &scope.reviewer] {
+        if let Some(chat) = next.chats.iter_mut().find(|chat| &chat.id == target && !chat.archived) {
+            add_message(chat, "Tiller", message, None);
+        }
+    }
+    if persist(app, &mut next).is_ok() { *data = next; }
+}
+
+async fn report_premium_review_unknown(app: &App, id: &str, key: &str) {
+    use sha2::{Digest, Sha256};
+    let registry = app.engine.native_registry();
+    let Ok(dir) = registry.directory(id) else { return };
+    let Some(scope) = fs::read(dir.join("team-review.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<super::chat_workflow::TeamReviewScope>(&bytes).ok()) else { return };
+    let Some(decision) = scope.premium_decision.as_deref() else { return };
+    let observed = dir.join("mail/recovery").join(format!("observed-{:x}.json", Sha256::digest(key.as_bytes())));
+    let marker = dir.join("premium-recovery-notified");
+    if scope.delivery != key || observed.exists() || marker.exists() { return; }
+    let active = tiller_teams::Store::open(&app.runtime.join("teams")).and_then(|store| store.team(&scope.team_project, &scope.team))
+        .ok().is_some_and(|team| team["inbox"].as_array().into_iter().flatten().any(|item| item["id"] == decision && item["admission"]["state"] == "active"));
+    if !active { return; }
+    let mut data = app.data.lock().await;
+    let mut next = data.clone();
+    let message = "The approved review may have started before Tiller stopped, but its outcome is unknown. No second provider request was sent. Open the reviewer session to inspect the saved work before continuing.";
+    for target in [&scope.manager, &scope.reviewer] {
+        if let Some(chat) = next.chats.iter_mut().find(|chat| &chat.id == target && !chat.archived) { add_message(chat, "Tiller", message, None); }
+    }
+    if persist(app, &mut next).is_ok() {
+        *data = next;
+        let mut options = fs::OpenOptions::new(); options.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        if let Ok(file) = options.open(marker) { let _ = file.sync_all(); }
+    }
+}
+
 pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
     {
         // All server-owned chat starts hold chat_jobs while checking or
@@ -1363,13 +1410,28 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
         let mut next = Some(prepared);
         let mut drained = false;
         while let Some((mut command, addressed, mail, _connectors, supervisor, key_frame)) = next {
+            let mut fresh_premium_intent = false;
             match super::teams::premium_review_dispatch_ready(&app, &id).await {
                 Ok(Some(key)) => {
                     if _connectors.is_some() { request_wake(&app, &id); break; }
+                    report_premium_review_unknown(&app, &id, &key).await;
                     command.env("TILLER_NATIVE_RECOVERY_ONLY", key);
                 }
-                Ok(None) => {}
-                Err(problem) => { let _ = super::teams::launch_failed(&app, &id, &problem, false); break; }
+                Ok(None) => {
+                    match super::teams::reserve_premium_review_start(&app, &id) {
+                        Ok(created) => fresh_premium_intent = created,
+                        Err(problem) => { report_premium_review_start_failure(&app, &id, false).await; let _ = super::teams::launch_failed(&app, &id, &problem, false); break; }
+                    }
+                }
+                Err(problem) => { report_premium_review_start_failure(&app, &id, false).await; let _ = super::teams::launch_failed(&app, &id, &problem, false); break; }
+            }
+            if fresh_premium_intent {
+                if let Err(problem) = super::teams::verify_premium_review_start(&app, &id).await {
+                    let retryable = super::teams::undo_unstarted_premium_review(&app, &id).is_ok();
+                    report_premium_review_start_failure(&app, &id, retryable).await;
+                    let _ = super::teams::launch_failed(&app, &id, &problem, false);
+                    break;
+                }
             }
             app.native_wake_processes.lock().await.insert(id.clone());
             let spawned = command.spawn();
@@ -1474,6 +1536,13 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 })
             } else {
                 app.native_wake_processes.lock().await.remove(&id);
+                if fresh_premium_intent {
+                    let retryable = match super::teams::undo_unstarted_premium_review(&app, &id) {
+                        Ok(()) => true,
+                        Err(problem) => { eprintln!("Could not reconcile the unstarted review: {problem}"); false }
+                    };
+                    report_premium_review_start_failure(&app, &id, retryable).await;
+                }
                 let _ = super::teams::launch_failed(
                     &app,
                     &id,
@@ -1662,7 +1731,10 @@ async fn addressed_command(
     if addressed.is_empty() {
         return None;
     }
-    let premium_recovery = super::teams::premium_review_dispatch_ready(app, id).await.ok()?.is_some();
+    let premium_recovery = match super::teams::premium_review_dispatch_ready(app, id).await {
+        Ok(value) => value.is_some(),
+        Err(problem) => { report_premium_review_start_failure(app, id, false).await; let _ = super::teams::launch_failed(app, id, &problem, false); return None; }
+    };
     let (provider, mode, projectless_pa, project) = {
         let data = app.data.lock().await;
         let chat = data

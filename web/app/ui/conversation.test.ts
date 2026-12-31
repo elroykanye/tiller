@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, Run } from '../../lib/runner';
 import { conversationFromNative, conversationFromRun, parseUnifiedDiff } from './conversation';
-import type { NativeConversation } from '../../lib/teams-api';
+import type { EditPrompt, NativeConversation } from '../../lib/teams-api';
 
 const PATCH = `diff --git a/crates/desktop/src/session.rs b/crates/desktop/src/session.rs
 index 1111111..2222222 100644
@@ -121,6 +121,14 @@ it('retains saved Pi work in a native conversation', () => {
     { entry: 'a', type: 'message', role: 'assistant', text: 'Done', model: 'GPT', tool: null, error: false, calls: [], steps },
   ] } as unknown as NativeConversation;
   expect(conversationFromNative(native, []).entries[0]).toMatchObject({ kind: 'say', text: 'Done', steps });
+});
+
+it.each([['git_stage', 'Stage files with Git?'], ['git_commit', 'Create a Git commit?']])('maps %s to a one-time action instead of an edit', (tool, title) => {
+  const native = { version: 1, session: 's', revision: '1', entries: [] } as unknown as NativeConversation;
+  const approval = { id: 'approval', sessionId: 's', tool, path: '.', patch: 'files: src/main.rs' } as EditPrompt;
+  expect(conversationFromNative(native, [approval]).entries).toEqual([
+    { kind: 'ask-git', id: 'approval', title, details: 'files: src/main.rs', answer: null },
+  ]);
 });
 
 

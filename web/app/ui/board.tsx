@@ -8,6 +8,7 @@ import { TeamChannel, teamClock } from './channel';
 import { Icon } from './team-icons';
 import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
 import { Button, TextInput } from '@mantine/core';
+import { gitApprovalTitle, isGitApproval } from './git-approval';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
   envLabel, gptUsage, inboxWho, laneCanResume, laneDisplayState, laneModelText, modeLabel, openInbox, providerName, readableNumbers, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
@@ -257,16 +258,17 @@ export function TeamBoard(props: TeamBoardProps) {
   const editCard = (e: EditPrompt) => {
     const lane = team.lanes.find((l) => l.id === e.laneId);
     const script = e.tool === 'script_run';
-    const title = script ? `Run script ${typeof e.input?.name === 'string' ? e.input.name : ''}?`.replace(' ?', '?') : `Apply edit to ${e.path}`;
+    const git = isGitApproval(e.tool);
+    const title = git ? gitApprovalTitle(e.tool) : script ? `Run script ${typeof e.input?.name === 'string' ? e.input.name : ''}?`.replace(' ?', '?') : `Apply edit to ${e.path}`;
     return (
       <article key={e.id} className="c-inb" aria-label={title}>
         <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" data-tip={`lane permissions: ${modeLabel(lane.mode)}`}>lane permissions: {modeLabel(lane.mode)}</span>}</div>
         <b>{title}</b>
-        {script && <><p className="c-meta">This request applies only to this exact script and arguments. It expires 10 minutes after it was requested.</p><pre className="c-meta" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.patch}</pre></>}
+        {(script || git) && <><p className="c-meta">{script ? 'This request applies only to this exact script and arguments.' : 'This request applies only to this exact Git action.'} It expires 10 minutes after it was requested.</p><pre className="c-meta" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.patch}</pre></>}
         <div className="c-inb-acts">
           {onAnswerEdit && <>
-            <Button variant="filled" type="button" onClick={() => onAnswerEdit(e.id, 'Allowed')}>{script ? 'Allow once' : 'Allow'}</Button>
-            {lane && !script && <Button variant="default" type="button" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
+            <Button variant="filled" type="button" onClick={() => onAnswerEdit(e.id, 'Allowed')}>{script || git ? 'Allow once' : 'Allow'}</Button>
+            {lane && !script && !git && <Button variant="default" type="button" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
  onClick={() => onAnswerEdit(e.id, 'Allowed, and this lane edits without asking')}>Allow all edits</Button>}
             <Button variant="default" type="button" onClick={() => onAnswerEdit(e.id, 'Rejected')}>Reject</Button>
           </>}

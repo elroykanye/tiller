@@ -6,6 +6,7 @@ import { readSteps } from './steps';
 import { conversationFromNative, parseUnifiedDiff, type ChatEntry, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { laneModelName } from './team-model';
+import { gitApprovalTitle, isGitApproval } from './git-approval';
 
 export function formatTokens(n: number): string {
   // Only abbreviate when it preserves the exact count; rounding can make a budget
@@ -32,7 +33,7 @@ function taskView(team: Team, task: Task, edits: EditPrompt[]): CalmTask {
   if (asking) return { ...base, state: 'needs', note: asking.title };
   // A lane working on this task that waits on an edit prompt also needs you, until the edit is answered.
   const edit = lane && lane.taskId === task.id ? edits.find((e) => e.teamId === team.id && e.laneId === lane.id) : undefined;
-  if (edit) return { ...base, state: 'needs', note: `Apply edit to ${edit.path}` };
+  if (edit) return { ...base, state: 'needs', note: isGitApproval(edit.tool) ? gitApprovalTitle(edit.tool) : `Apply edit to ${edit.path}` };
   // The task's own progress line first; else the lane's status while it works on this task; else the source reference.
   const laneNote = lane && lane.taskId === task.id && lane.status ? lane.status : null;
   const note = task.progress || laneNote || task.sourceRef || '';

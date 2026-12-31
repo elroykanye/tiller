@@ -135,6 +135,16 @@ function Harness({ start, onSend, onQueue, onStop, onModeChange, pending = null 
 }
 
 describe('the conversation feed', () => {
+  it('offers only a one-time decision for a Git approval', async () => {
+    const conversation = base();
+    conversation.entries = [{ kind: 'ask-git', id: 'git-1', title: 'Create a Git commit?', details: 'message: Fix bug', answer: null }];
+    render(<Harness start={conversation} />);
+    const card = screen.getByRole('group', { name: 'Create a Git commit?' });
+    expect(within(card).getByText('message: Fix bug')).toBeInTheDocument();
+    expect(within(card).queryByText('Allow all edits')).not.toBeInTheDocument();
+    await userEvent.click(within(card).getByRole('button', { name: 'Deny' }));
+    expect(card).toHaveTextContent('Rejected');
+  });
   it('shows your message, the tool call with its target, and the reply', () => {
     render(<Harness start={base()} />);
     const feed = screen.getByRole('log', { name: 'Conversation' });

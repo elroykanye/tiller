@@ -538,8 +538,8 @@ fn resolve_starter_models(board: &mut Value, catalog: &Value) {
 mod starter_model_tests {
     use super::*;
 
-    #[test]
-    fn premium_settlement_replays_after_checkpoint_changes_without_a_second_release() {
+    #[tokio::test]
+    async fn premium_settlement_replays_after_checkpoint_changes_without_a_second_release() {
         let tmp = tempfile::tempdir().unwrap();
         let work = tmp.path().join("project"); fs::create_dir(&work).unwrap();
         let runner = Runner::open(&tmp.path().join("runtime"), "tiller://app".into()).unwrap();
@@ -555,6 +555,13 @@ mod starter_model_tests {
             target_project:"project".into(), reviewer:reviewer.id.clone(), delivery:key.clone(), exact_model:Some("approved".into()),
             exact_provider:Some("claude-code-cli".into()), premium_decision:Some("decision".into()) };
         fs::write(dir.join("team-review.json"), serde_json::to_vec(&scope).unwrap()).unwrap();
+        assert!(reserve_premium_review_start(app, &reviewer.id).unwrap());
+        assert!(reserve_premium_review_start(app, &reviewer.id).is_err(), "a second owner must not be reserved");
+        let intent: Value = serde_json::from_slice(&fs::read(dir.join("premium-dispatch-intent.json")).unwrap()).unwrap();
+        assert_eq!(intent["decision"], "decision");
+        assert_eq!(intent["reviewer"], reviewer.id);
+        undo_unstarted_premium_review(app, &reviewer.id).unwrap();
+        assert!(reserve_premium_review_start(app, &reviewer.id).unwrap(), "a proven failed spawn may be attempted again");
         let delivery = json!({"type":"custom_message","customType":"tiller.delivery","id":"delivery","parentId":null,
             "details":{"key":key,"source":manager,"tillerMailNonce":nonce}});
         let terminal = json!({"type":"message","id":"terminal","parentId":"delivery","message":{"role":"assistant",
@@ -580,6 +587,7 @@ mod starter_model_tests {
                 "admission":{"state":"active","reviewer":reviewer.id,"delivery":key,"head":"head","model":{"provider":"claude-code-cli","id":"approved"}}}]});
         let db = rusqlite::Connection::open(app.runtime.join("teams/teams-v1.sqlite3")).unwrap();
         db.execute("INSERT INTO teams VALUES(?,?,?)",rusqlite::params!["project","team",team.to_string()]).unwrap();
+        assert_eq!(premium_review_dispatch_ready(app, &reviewer.id).await.unwrap(), Some(key.clone()), "a previous start can only recover");
         let mut forged = observed.clone(); forged["operationId"] = json!(Uuid::new_v4().to_string());
         fs::write(recovery.join(format!("observed-{kh}.json")), forged.to_string()).unwrap();
         assert!(release_premium_review(app, &reviewer.id, &saved, &delivery, &forged).is_err());
@@ -589,6 +597,7 @@ mod starter_model_tests {
         let mut changed = store.team("project","team").unwrap(); changed["tasks"][0]["checkpoint"]["commit"] = json!("new-head");
         db.execute("UPDATE teams SET data=? WHERE project='project' AND id='team'",[changed.to_string()]).unwrap();
         assert!(release_premium_review(app, &reviewer.id, &saved, &delivery, &observed).unwrap());
+        assert_eq!(premium_review_dispatch_ready(app, &reviewer.id).await.unwrap(), Some(key.clone()), "settled work can only clean up");
         assert_eq!(store.team("project","team").unwrap()["inbox"][0]["admission"]["state"],"settled");
     }
 
@@ -4206,6 +4215,11 @@ pub(super) async fn premium_review_dispatch_ready(app: &App, reviewer: &str) -> 
     if item["admission"]["state"] == "settled" { return Ok(Some(scope.delivery)); }
     if item["admission"]["state"] != "active" { return Err("The approved review admission is unavailable".into()); }
     validate_team_review_scope(app, &scope)?;
+    // A prior owner may have made a provider call even if it died before the
+    // delivery receipt was saved. Never start a second owner in that case.
+    if dir.join("premium-dispatch-intent.json").try_exists().map_err(|e| e.to_string())? {
+        return Ok(Some(scope.delivery));
+    }
     let cwd = registry.get(reviewer).map_err(|e| e.to_string())?.cwd;
     let current_root = active_working_folder(app, &scope.target_project, "").await.map_err(|_| "The review project is unavailable")?;
     if current_root != cwd { return Err("The project folder changed after approval. No premium review was started.".into()); }
@@ -4213,6 +4227,80 @@ pub(super) async fn premium_review_dispatch_ready(app: &App, reviewer: &str) -> 
         return Err("The project changed after approval. No premium review was started.".into());
     }
     Ok(None)
+}
+
+/// Revalidate after the durable start intent is saved, immediately before spawn.
+pub(super) async fn verify_premium_review_start(app: &App, reviewer: &str) -> Result<(), String> {
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
+    let scope: chat_workflow::TeamReviewScope = serde_json::from_slice(&fs::read(dir.join("team-review.json")).map_err(|e| e.to_string())?)
+        .map_err(|_| "Invalid review scope")?;
+    if scope.premium_decision.is_none() { return Ok(()); }
+    validate_team_review_scope(app, &scope)?;
+    let team = Store::open(&app.runtime.join("teams")).and_then(|store| store.team(&scope.team_project, &scope.team)).map_err(|e| format!("{e:?}"))?;
+    if !team["inbox"].as_array().into_iter().flatten().any(|item| item["id"].as_str() == scope.premium_decision.as_deref()
+        && item["admission"]["state"] == "active" && item["admission"]["reviewer"] == reviewer
+        && item["admission"]["delivery"] == scope.delivery && item["admission"]["head"] == scope.head
+        && item["admission"]["model"]["provider"].as_str() == scope.exact_provider.as_deref()
+        && item["admission"]["model"]["id"].as_str() == scope.exact_model.as_deref()) {
+        return Err("The approved review admission changed".into());
+    }
+    let cwd = registry.get(reviewer).map_err(|e| e.to_string())?.cwd;
+    let root = active_working_folder(app, &scope.target_project, "").await.map_err(|_| "The review project is unavailable")?;
+    if root != cwd || project::revision(&cwd, "HEAD").await? != scope.head || !project::clean_checkout(&cwd).await? {
+        return Err("The project changed after approval. No premium review was started.".into());
+    }
+    Ok(())
+}
+
+/// Persist before spawning Pi, including startup hooks. A crash afterwards is
+/// unknown and can only enter the recovery-only path, never a second request.
+pub(super) fn reserve_premium_review_start(app: &App, reviewer: &str) -> Result<bool, String> {
+    use std::io::Write;
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
+    let bytes = match fs::read(dir.join("team-review.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let scope: chat_workflow::TeamReviewScope = serde_json::from_slice(&bytes).map_err(|_| "Invalid review scope")?;
+    let Some(decision) = scope.premium_decision.as_deref() else { return Ok(false) };
+    if scope.reviewer != reviewer { return Err("Review identity changed".into()); }
+    let path = dir.join("premium-dispatch-intent.json");
+    let mut options = fs::OpenOptions::new(); options.write(true).create_new(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    let mut file = options.open(&path).map_err(|_| "The previous premium review needs recovery; no new request was started")?;
+    let intent = json!({"version":1,"reviewer":reviewer,"decision":decision,"delivery":scope.delivery,
+        "head":scope.head,"provider":scope.exact_provider,"model":scope.exact_model});
+    file.write_all(intent.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "Could not save the premium review start")?;
+    #[cfg(unix)]
+    fs::File::open(&dir).and_then(|file| file.sync_all()).map_err(|_| "Could not save the premium review start")?;
+    Ok(true)
+}
+
+/// Only call after `Command::spawn` failed: the OS did not create a child.
+pub(super) fn undo_unstarted_premium_review(app: &App, reviewer: &str) -> Result<(), String> {
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
+    let scope: chat_workflow::TeamReviewScope = match fs::read(dir.join("team-review.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Invalid review scope")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let Some(decision) = scope.premium_decision.as_deref() else { return Ok(()) };
+    let path = dir.join("premium-dispatch-intent.json");
+    let file = tiller_native_sessions::open_evidence_no_follow(&path).map_err(|_| "Review start evidence is unavailable")?;
+    let intent: Value = serde_json::from_reader(file).map_err(|_| "Invalid review start evidence")?;
+    if intent["version"] != 1 || intent["reviewer"] != reviewer || intent["decision"] != decision
+        || intent["delivery"] != scope.delivery || intent["head"] != scope.head
+        || intent["provider"].as_str() != scope.exact_provider.as_deref() || intent["model"].as_str() != scope.exact_model.as_deref() {
+        return Err("Review start evidence changed".into());
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    fs::File::open(dir).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 

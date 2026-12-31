@@ -355,6 +355,17 @@ describe('the lane permissions tag on an inbox card', () => {
 });
 
 describe('an edit waiting on the board', () => {
+  it.each([['git_stage', 'Stage files with Git?'], ['git_commit', 'Create a Git commit?']])('shows %s as a one-time Git action', async (tool, title) => {
+    const onAnswerEdit = vi.fn();
+    const edit = { ...mockSnapshot.pendingEdits![0], tool, path: '.', patch: 'files: src/main.rs' };
+    setup({ pendingEdits: [edit], onAnswerEdit });
+    const card = screen.getByRole('article', { name: title });
+    expect(within(card).getByText('files: src/main.rs')).toBeInTheDocument();
+    expect(within(card).queryByText('Allow all edits')).not.toBeInTheDocument();
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow once' }));
+    await userEvent.click(within(card).getByRole('button', { name: 'Reject' }));
+    expect(onAnswerEdit.mock.calls).toEqual([[edit.id, 'Allowed'], [edit.id, 'Rejected']]);
+  });
   // A lane asking to edit is answered on the card itself, with the same answers the chat card sends (C11, 6 Dec: a card
   // that only said "Answer in the task" let the approval expire and the lane's work died).
   it('offers Allow, Allow for the whole lane (named) and Reject, each sent for that edit', async () => {

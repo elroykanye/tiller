@@ -35,6 +35,7 @@ const PLAN_ANSWERS: Answer[] = [
 // An inbox command carries its own choices: the first is the recommended one and sits on the right as the primary.
 const answersFor = (e: ChatEntry, policy?: Policy | null): Answer[] =>
   e.kind === 'ask-edit' ? editAnswers(policy)
+  : e.kind === 'ask-git' ? [{ label: 'Deny', answer: 'Rejected', ghost: true }, { label: 'Allow once', answer: 'Allowed', primary: true }]
   : e.kind === 'ask-command' ? (e.choices?.length ? e.choices.map((c, i) => ({ label: c.label, answer: c.label, primary: i === 0, ghost: i > 0 })).reverse() : COMMAND_ANSWERS)
   : e.kind === 'ask-plan' ? PLAN_ANSWERS : [];
 export const NOT_CONNECTED = 'Not connected yet: the engine has no route for this.';
@@ -115,6 +116,11 @@ function Entry({ e, onAnswer, policy, project }: { e: ChatEntry; onAnswer: (id: 
         </Card>
       );
     }
+    case 'ask-git':
+      return <Card label={e.title} icon={<SquareTerminal size={14} aria-hidden="true" />} asking={!e.answer} right={e.answer ?? 'waiting on you'}>
+        <div className="c-card-body"><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.details}</pre></div>
+        <CardFoot question="Allow this action once?" entry={e} onAnswer={onAnswer} />
+      </Card>;
     case 'ask-command':
       return (
         <Card label="Run a command" icon={<SquareTerminal size={14} aria-hidden="true" />} asking={!e.answer} right={e.answer ?? 'waiting on you'}>

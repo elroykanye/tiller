@@ -813,6 +813,13 @@ pub(super) async fn spawn_team_reviewer(
             .directory(&reviewer)
             .map_err(|e| e.to_string())?
             .join("mail");
+        if scope.premium_decision.is_some() && mail.parent().is_some_and(|dir| dir.join("premium-dispatch-intent.json").exists()) {
+            use sha2::{Digest, Sha256};
+            let evidence = format!("observed-{:x}.json", Sha256::digest(key.as_bytes()));
+            if !mail.join("recovery").join(evidence).exists() {
+                return Err("This review may still be running or its outcome is unknown. Inspect the reviewer session; no second request was sent.".into());
+            }
+        }
         if !mail
             .join(tiller_native_sessions::mail_filename::envelope(&key))
             .exists()
