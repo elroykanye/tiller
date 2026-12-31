@@ -1,10 +1,10 @@
 # Contributing to Tiller
 
-Thanks for helping. Tiller is a small project, so a clear issue or a focused pull request goes a long way.
+Start with a reproducible problem. For example, if Retry stays unavailable after a stop, record what the chat showed before and after reopening Tiller, and whether any files changed.
 
 ## Before you start
 
-- **Bugs and ideas:** open an [issue](https://github.com/elroykanye/tiller/issues/new/choose). Say what you did, what you expected, and what happened. **Settings → Diagnostics** shows the app's version and commit, and can produce a report to attach.
+- **Bugs and ideas:** open an [issue](https://github.com/elroykanye/tiller/issues/new/choose). Say what you did, what you expected, and what happened. **Settings → Diagnostics** shows the app's version and commit, and can produce a report. Check it for private information before sharing.
 - **Security problems:** do not open an issue. Follow the [security policy](SECURITY.md).
 - **Larger changes:** open an issue first, so we can agree on the shape before you write the code.
 
@@ -17,7 +17,7 @@ Follow the [development guide](docs/DEVELOPMENT.md#local-setup). In short, on Ub
 ./scripts/launch     # opens Tiller
 ```
 
-A binary started from the checkout keeps its data in `runtime/`, which is ignored by Git. Use test accounts and throwaway projects while developing.
+`./scripts/launch` defaults to the Git-ignored `runtime/` directory. Running the binary directly can select your installed profile. Use test accounts and throwaway projects while developing.
 
 ## Make the change
 
@@ -29,17 +29,21 @@ A binary started from the checkout keeps its data in `runtime/`, which is ignore
 
 ## Check it
 
-Run what CI runs before you push:
+For code changes, start with the [development test setup](docs/DEVELOPMENT.md#tests). It shows how to expose the bundled Pi modules for the Rust and Node suites. Run the following checks from the repository root as well.
 
 ```sh
 cargo fmt --all --check
 npm run check --prefix web          # TypeScript
-npm test --prefix web               # the Vitest suite (not run by CI yet, so run it here)
-cargo test --locked --workspace
-node --test tests/*.test.mjs
+npm test --prefix web               # full Vitest suite
 ```
 
 For a desktop change, also try the flow in the app and say in the pull request what you checked.
+
+## Review a documentation change
+
+Run `python3 scripts/check-docs.py` for links, anchors, images and example syntax. It needs `beautifulsoup4` and `markdown-it-py`. For layout, run `python3 scripts/check-docs-layout.py <output-directory>` with Playwright and Chromium installed. Inspect the screenshots and the rendered GitHub Markdown; automated checks cannot establish that a command works or an explanation is clear.
+
+For a guide, have a second person follow the steps on the stated version using fictional data. Record the expected outcome of each step, what they saw and any gaps. Include before and after views for visual changes. Check that a reader using a keyboard or a narrow screen can reach the same instruction. See [the local Pages preview](docs/HANDOVER.md#preview-and-verify-github-pages).
 
 ## Open the pull request
 
@@ -47,7 +51,7 @@ For a desktop change, also try the flow in the app and say in the pull request w
 2. Write commit subjects in the imperative, describing what changes for the user (for example "Keep the chosen model across restarts").
 3. Fill in the pull request template, including what you tested.
 
-CI must be green before a merge. By contributing, you agree that your work is released under the [MIT License](LICENSE).
+Run the relevant checks before a merge and include their results in the pull request. By contributing, you agree that your work is released under the [MIT License](LICENSE).
 
 ## Code of conduct
 

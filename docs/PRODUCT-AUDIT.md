@@ -1,5 +1,7 @@
 # Tiller product audit
 
+> Historical record. Screens, commands and outstanding work reflect the revision discussed here. For current instructions, see the [user guide](USER-GUIDE.md) and [development guide](DEVELOPMENT.md).
+
 Audited on December 2, 2026. This review covers the native desktop shell, project setup, chats, files, Git, runs, providers, integrations, storage, and packaging. Status reflects the current source and available local tests.
 
 Tiller already runs real work through Pi and can hand a build from GPT to Claude. The largest workflow gaps start where the user needs to inspect ongoing work, make a decision, and bring finished changes back into their project.

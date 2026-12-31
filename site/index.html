@@ -1,73 +1,72 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Tiller is a Linux desktop app for working with the Pi coding agent, your projects, and teams of agents.">
-  <title>Tiller — a desktop for Pi</title>
+  <title>Tiller | A Linux desktop for the Pi coding agent</title>
+  <meta name="description" content="Install Tiller for Ubuntu, open a Git project and check a coding agent’s work against your files. Try the example with a one-line README.">
   <link rel="icon" href="tiller.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<a class="skip-link" href="#main">Skip to content</a>
-<header class="site-header">
-  <a class="brand" href="#top"><img src="tiller.svg" alt="" width="25" height="25"> Tiller</a>
-  <nav aria-label="Main navigation">
-    <a href="#how-it-works">How it works</a>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <a class="brand" href="./"><img src="tiller.svg" width="32" height="32" alt="">Tiller</a>
+  <nav aria-label="Main">
+    <a href="#install">Install</a>
     <a href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md">User guide</a>
-    <a href="https://github.com/elroykanye/tiller">GitHub</a>
+    <a href="https://github.com/elroykanye/tiller">GitHub <span aria-hidden="true">↗</span></a>
   </nav>
 </header>
 <main id="main">
-  <section class="hero" id="top">
-    <div class="hero-copy">
-      <p class="eyebrow">A Linux desktop app for Pi</p>
-      <h1>Your projects.<br>Your agents.<br>One place to work.</h1>
-      <p class="intro">Open a folder, pick a model and talk through the work. Tiller brings Pi's chats, tools and agent teams into a desktop workspace.</p>
-      <div class="actions">
-        <a class="button primary" href="https://github.com/elroykanye/tiller/releases/latest">Download Tiller <span aria-hidden="true">↗</span></a>
-        <a class="button secondary" href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md">Read the guide <span aria-hidden="true">→</span></a>
-      </div>
-      <p class="detail">Ubuntu 24.04 · amd64 and arm64 · MIT licensed</p>
-    </div>
-    <figure class="screen hero-screen">
-      <img src="screenshots/home.png" alt="Tiller's chat home, showing a project, model and permission mode" width="1360" height="860">
-      <figcaption>Start a chat in a project, or without a folder.</figcaption>
-    </figure>
-  </section>
-
-  <section class="section overview" id="how-it-works">
-    <div class="section-heading"><p class="eyebrow">The workspace</p><h2>From one chat to a team.</h2></div>
-    <div class="overview-copy">
-      <p>Start with a chat. Pi can read your files, propose edits and run checks; Tiller shows the conversation and tool activity as they happen. Open the diff to review changes, or use the project terminal yourself.</p>
-      <p>For larger jobs, add a manager and lanes. Give each lane a role and a model, follow their work on the board, and decide which actions need your approval.</p>
-    </div>
-  </section>
-  <figure class="screen board-screen">
-    <img src="screenshots/board.png" alt="Tiller's team board with a manager, build lane and review lane" width="1360" height="560" loading="lazy">
-    <figcaption>The board brings the manager and lanes together in one view.</figcaption>
+  <div class="intro">
+    <p class="label">Linux desktop preview &nbsp; / &nbsp; v0.2.1</p>
+    <h1>Work with Pi in your <em>Git project.</em></h1>
+    <p>Ask a coding agent about your files, review its edits and run your own checks in the terminal. Tiller puts all three in the same window.</p>
+    <div class="actions"><a class="button" href="#install">Get Tiller for Ubuntu <span aria-hidden="true">↓</span></a><a href="#example">Try the example</a></div>
+  </div>
+  <figure class="hero">
+    <a href="screenshots/harbour.png"><img src="screenshots/harbour.png" width="1360" height="860" alt="Open the full Tiller chat showing the harbour question, a quoted answer and zero changes"></a>
+    <figcaption>Harbour project in Tiller 0.2.1. The reply was simulated locally. Select the image for the full window.</figcaption>
   </figure>
-
-  <section class="section features" aria-label="Working with Tiller">
-    <article><span class="number">01</span><h3>Use your models</h3><p>Sign in with ChatGPT or Claude, or add an API key for a provider supported by Pi. Choose a model for each chat or lane.</p></article>
-    <article><span class="number">02</span><h3>Bring your tools</h3><p>Connect MCP servers and project resources through Settings. Project permissions control what agents can use.</p></article>
-    <article><span class="number">03</span><h3>Keep your place</h3><p>Return to chats and drafts, inspect the session history, and see context and usage as work continues.</p></article>
-  </section>
-
-  <section class="section install" id="install">
-    <div class="section-heading"><p class="eyebrow">Get started</p><h2>Install Tiller.</h2></div>
+  <section id="install">
+    <h2>Install on Ubuntu 24.04</h2>
     <div>
-      <p>Download the <code>.deb</code> for your architecture, open it with your package installer, then sign in under <strong>Settings → Accounts</strong>.</p>
-      <p>Pi and Node.js are included. To use Claude, install the <a href="https://code.claude.com/docs/en/setup">Claude Code CLI</a> too.</p>
-      <div class="text-links"><a href="https://github.com/elroykanye/tiller/releases/latest">Latest release ↗</a><a href="https://github.com/elroykanye/tiller/blob/main/docs/INSTALL.md">Installation and verification →</a></div>
+      <p>Run <code>dpkg --print-architecture</code> and choose the matching download.</p>
+      <div class="downloads"><a href="https://github.com/elroykanye/tiller/releases/download/v0.2.1/tiller_0.2.1_amd64.deb">amd64 .deb ↓</a><a href="https://github.com/elroykanye/tiller/releases/download/v0.2.1/tiller_0.2.1_arm64.deb">arm64 .deb ↓</a></div>
+      <p><a href="https://github.com/elroykanye/tiller/blob/main/docs/INSTALL.md#verify-the-download">Verify the package</a>, then open a terminal in your download folder.</p>
+      <pre><code class="language-sh">arch=$(dpkg --print-architecture)
+sudo apt install \
+  "./tiller_0.2.1_${arch}.deb"</code></pre>
+      <p>Pi and Node.js come with Tiller. Connect a model provider under <strong>Settings → Accounts</strong>. Claude also needs the <a href="https://code.claude.com/docs/en/setup">Claude Code CLI</a>.</p>
     </div>
   </section>
-
-  <section class="note">
-    <h2>Still a preview</h2>
-    <p>Tiller is under active development and has rough edges. If you run into one, <a href="https://github.com/elroykanye/tiller/issues">tell us on GitHub</a>. The <a href="https://github.com/elroykanye/tiller/blob/main/CHANGELOG.md">changelog</a> tracks what's shipped.</p>
+  <section id="example">
+    <h2>Check an answer against a file</h2>
+    <div>
+      <p>Start with the <a href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md#your-first-project">harbour project</a>. It has one line in its README, so you know exactly what a correct answer looks like. Use a disposable folder because the default Full auto mode allows edits and commands.</p>
+      <p>Choose <strong>Add project</strong>, open the harbour folder and start a <strong>New chat</strong>. Select a model and ask it this question.</p>
+      <blockquote>What time does the harbour open? Quote the line and leave the files alone.</blockquote>
+      <p>Open <strong>Files → README.md</strong>. The harbour opens at 9. If the answer gives a closing time too, where did that come from? Check <strong>Changes</strong> to see whether the agent edited anything.</p>
+      <figure><a href="screenshots/harbour-file.png"><img src="screenshots/harbour-file.png" alt="Open the full Code view with the original line in README.md and the terminal below" width="1360" height="860" loading="lazy"></a><figcaption>The Code tab shows the file in the project.</figcaption></figure>
+    </div>
+  </section>
+  <section>
+    <h2>When a reply stops</h2>
+    <div>
+      <p>A connection can fail after a command has run. Check the last tool result and the files before you send the request again. If the command opened an issue, for example, look for it on GitHub first.</p>
+      <a href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md#stop-and-retry">How Stop and Retry work →</a>
+    </div>
+  </section>
+  <section>
+    <h2>Work with a team</h2>
+    <div>
+      <p>For a larger change, give one lane the implementation and another the review. The board shows their tasks and the decisions waiting for you.</p>
+      <p>Connect MCP servers and other tools in Settings. Each project can use its own settings.</p>
+      <a href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md#teams">Set up a team →</a>
+    </div>
   </section>
 </main>
-<footer><span>Made for working with <a href="https://pi.dev">Pi</a>.</span><span><a href="https://github.com/elroykanye/tiller">Source</a><a href="https://github.com/elroykanye/tiller/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/elroykanye/tiller/blob/main/SECURITY.md">Security</a></span></footer>
+<footer><a href="https://github.com/elroykanye/tiller/releases/tag/v0.2.1">Release notes</a><a href="https://github.com/elroykanye/tiller/blob/main/docs/README.md">All documentation</a><a href="https://github.com/elroykanye/tiller/issues">Report an issue</a></footer>
 </body>
 </html>

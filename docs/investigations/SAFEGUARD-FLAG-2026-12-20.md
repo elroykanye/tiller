@@ -1,5 +1,7 @@
 # Claude Code safeguard refusal on 20 December 2026
 
+> This investigation covers the 0.2.0 bridge. See the [0.2.1 release notes](https://github.com/elroykanye/tiller/releases/tag/v0.2.1) for the shipped changes.
+
 ## What I found
 
 Tiller 0.2.0 put its Claude bridge instructions, Pi's system prompt, Pi's tool declarations and the conversation into one stream-JSON message with role `user`. It also rendered earlier assistant thinking blocks as plain `<thinking>` text in that user message. Claude Code reported the category `reasoning_extraction` in all three saved refusals. Three earlier thinking blocks were present before the first refusal, seven before the second and eleven before the third. The bridge's replay of those blocks is a concrete match for the category, although Anthropic did not identify a triggering passage.
@@ -34,7 +36,7 @@ I used synthetic project text for the capture and kept the test evidence to asse
 
 ## Live checks
 
-The live fixture uses a disposable project with one synthetic evidence file and asks Pi to create two Markdown files. The bridge runs through the real Claude Code 2.1.348 CLI. It does not use the Elivo workspace. Claude Code and Pi did not expose provider request IDs in the captured result.
+The live fixture uses a disposable project with one synthetic evidence file and asks Pi to create two Markdown files. The bridge runs through the real Claude Code 2.1.348 CLI. It does not use the original workspace. Claude Code and Pi did not expose provider request IDs in the captured result.
 
 | Time UTC | Model | Context | Request ID | Result |
 | --- | --- | --- | --- | --- |
@@ -49,7 +51,7 @@ The live fixture uses a disposable project with one synthetic evidence file and 
 
 The first two rows come from the saved session. They are original incidents, not replayed requests. The refusal text says “Opus 5.” The recorded answering model is `claude-opus-5-5`. The session shows completed Claude responses and tool results before the first refusal. The Sonnet starts were spaced 61 seconds apart. The Opus fixture was launched without per-process timing, so I cannot verify spacing or count for its individual tool round trips.
 
-The two controlled calls used the same CLI build, model alias, tool-isolation flags and disposable working-directory conditions. The recorded conversation, Pi instructions and tool declaration text were preserved. The changed variable was where the bridge put its instructions and tool declarations. The replay tested one provider request per call. It did not execute returned tool calls, write to the Elivo workspace, or modify the installed app.
+The two controlled calls used the same CLI build, model alias, tool-isolation flags and disposable working-directory conditions. The recorded conversation, Pi instructions and tool declaration text were preserved. The changed variable was where the bridge put its instructions and tool declarations. The replay tested one provider request per call. It did not execute returned tool calls, write to the original workspace, or modify the installed app.
 
 ## Offline reconstruction of the original case
 
@@ -90,8 +92,8 @@ The desktop integration fixtures `manager_running_turn_and_reply_have_one_pi_sou
 
 ## What remains open
 
-- Claude Code reported `reasoning_extraction`, but did not identify the triggering passage. The first reconstructed provider request was accepted with the final changes. The original Elivo workflow with subsequent tool execution remains unverified; an analogous disposable team workflow passed on both aliases. Provider refusals cannot be ruled out for every future request.
-- Subsequent authorized runs completed the lightweight six-task matrix on both model aliases and exercised a real Manager and lane on a synthetic documentation task. The real Elivo task was not executed or modified.
+- Claude Code reported `reasoning_extraction`, but did not identify the triggering passage. The first reconstructed provider request was accepted with the final changes. The original workflow with subsequent tool execution remains unverified; an analogous disposable team workflow passed on both aliases. Provider refusals cannot be ruled out for every future request.
+- Subsequent authorized runs completed the lightweight six-task matrix on both model aliases and exercised a real Manager and lane on a synthetic documentation task. The original task was not executed or modified.
 - The changes are on the local fix branch. The installed 0.2.0 package and running preview were untouched.
 
 ## Additional authorized live requests
@@ -125,7 +127,7 @@ At this point in the investigation the live stress matrix was incomplete. The su
 
 ## Remaining acceptance checks
 
-Elroy authorized the additional requests required for the remaining checks. Sonnet passed the Jira-style case at 20:30:31 UTC. The team acceptance test started a real Tiller Runner with the candidate Pi and Claude bridge in a disposable project, created a team with one lane, and sent the Manager a documentation task modeled on the original. On both Opus and Sonnet, the Manager read the synthetic evidence and planned the work, the lane read it and wrote both Markdown files, `team_finish` succeeded, and Tiller recorded the task as `ready_for_review`. The test checked file contents against the source and a successful lane write in the saved history. This does not claim the actual Elivo task was performed or its access restrictions changed.
+Elroy authorized the additional requests required for the remaining checks. Sonnet passed the Jira-style case at 20:30:31 UTC. The team acceptance test started a real Tiller Runner with the candidate Pi and Claude bridge in a disposable project, created a team with one lane, and sent the Manager a documentation task modeled on the original. On both Opus and Sonnet, the Manager read the synthetic evidence and planned the work, the lane read it and wrote both Markdown files, `team_finish` succeeded, and Tiller recorded the task as `ready_for_review`. The test checked file contents against the source and a successful lane write in the saved history. This does not claim the original task was performed or its access restrictions changed.
 
 An initial Opus run wrote both correct files, but the first test version exited before the task finished. It is retained as partial evidence, not a full pass. A subsequent test setup used a socket path that was too long; it was stopped before a Claude request and rerun with a shorter temporary path. The completed Opus and Sonnet runs used that corrected setup.
 
@@ -163,4 +165,4 @@ The 29 further requests below were spaced at least 61 seconds apart. The shared 
 | 21:01:10 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
 | 21:02:11 | `sonnet` | Real team, disposable documentation task | Unavailable | Passed run |
 
-The opt-in test is `crates/desktop/tests/live_claude_team.rs`. It invokes real paid Claude requests and requires explicit environment configuration; it is ignored in normal test runs. Sanitized team results and the synthetic documents are retained in the task evidence directory. The installed application and Elivo workspace were not modified.
+The opt-in test is `crates/desktop/tests/live_claude_team.rs`. It invokes real paid Claude requests and requires explicit environment configuration; it is ignored in normal test runs. Sanitized team results and the synthetic documents are retained in the task evidence directory. The installed application and original workspace were not modified.

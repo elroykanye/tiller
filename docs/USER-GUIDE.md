@@ -1,172 +1,215 @@
 # Tiller user guide
 
-This guide covers Tiller 0.2. It follows the app from the first screen to teams, tool servers and Settings.
+Tiller runs a coding agent called Pi on your Linux desktop. You choose a model, give it a project and review what it did in the same window. This guide follows [Tiller 0.2.1](INSTALL.md).
 
-- [The chats home](#the-chats-home)
-- [Chats](#chats)
-- [Projects and tasks](#projects-and-tasks)
-- [Teams](#teams)
-- [PA, your personal assistant](#pa-your-personal-assistant)
-- [Decisions and notifications](#decisions-and-notifications)
-- [MCP servers and connectors](#mcp-servers-and-connectors)
-- [Settings](#settings)
-- [Back up a workspace](#back-up-a-workspace)
-- [Keyboard](#keyboard)
+[First project](#your-first-project) · [Stop and retry](#stop-and-retry) · [Review changes](#projects-and-tasks) · [Teams](#teams) · [Tools](#mcp-servers-and-connectors) · [Settings](#settings) · [Troubleshooting](#troubleshooting) · [Keyboard](#keyboard)
+
+## Your first project
+
+Start with a file you can check by eye. In a terminal, go to a directory where you can create a new folder. This example creates a local Git repository called `harbour`. The name and email apply to the example commit only. Nothing is pushed.
+
+```sh
+mkdir harbour &&
+cd harbour &&
+git init &&
+printf '%s\n' 'The harbour opens at 9.' > README.md &&
+git add README.md &&
+git -c user.name="Harbour Demo" -c user.email="demo@example.org" commit -m "Record opening time" &&
+pwd
+```
+
+Keep the path printed by `pwd`. If `harbour` already exists, choose another parent directory and start again. The commit gives you a baseline for checking edits later.
+
+1. Open **Tiller**. Press **Ctrl+,** and choose **Accounts**. Sign in or use **Add key** for your provider, then check **Models**. Close Settings.
+2. On the empty screen, choose **Add project**. You can also press **Ctrl+K** and search for **Add project**. Use **Browse** or paste the full path into **Project folder**. Leave **Check command** and **Setup command** empty. Choose **Add project**.
+3. Open **New chat**. Check that **harbour** appears below the message box and select a model. Review the [permission mode](#the-chats-home) before sending. The default, **Full auto**, allows edits and commands. A request to leave files alone is only an instruction to the model.
+4. Paste the question below and choose **Start chat**.
+
+> What time does the harbour open? Quote the line and leave the files alone.
+
+Check that the answer quotes “The harbour opens at 9.” The file gives no time zone or closing time. If the answer includes either, ask where it came from. Open **Changes** and check for unexpected edits.
+
+![A Tiller project chat with the harbour question and a reply quoting the opening time](screenshots/harbour.png)
+
+*A simulated reply in Tiller 0.2.1. The Changes panel confirms that no files changed.*
+
+To compare the reply with the source, open **Files** on the right and select `README.md`. The **Code** view displays the file above the terminal.
+
+![The Code view shows the original sentence in README.md with the harbour terminal below it](screenshots/harbour-file.png)
 
 ## The chats home
 
-Tiller opens on the chats home. Type what you want and press **Enter** to start a chat. Under the composer you choose:
+Press **Ctrl+N** to return to the new chat screen. The controls under the message box decide where the work happens, which model receives the request and what the agent can do.
 
-- **The folder.** A project starts the chat inside that Git folder. **No folder** starts a plain chat with no project files.
-- **The model.** Any model from Pi's catalog: your ChatGPT or Claude subscription, or a provider you added a key for. **Pi default** uses the model Pi is set to for that provider.
-- **The mode.** **Full auto** lets the agent edit and run without asking. **Edit auto** applies file edits without asking and asks before other actions. **Plan** proposes a plan first and changes nothing until you approve it. **Shift Tab** cycles the mode, and the mode chip changes it on an open chat.
+- Select a project to work from its Git history. **No folder** starts a conversation without selecting project files. If the box says **Add a folder first**, register a project before continuing.
+- Choose a specific model or **Pi default** where offered. The default follows that provider's Pi configuration.
+- Select **Plan** to discuss an approach before making changes. **Edit auto** allows edits and asks about commands. **Full auto** lets the agent edit and run project commands without asking each time. Tool approvals can still apply.
 
-**Run options** holds the less common choices for a new chat or task. **Recent chats** lists the chats you opened last.
-
-![The chats home](screenshots/home.png)
-
-The left sidebar lists every task. Group it by **Status**, **Project** or **Lane**. Status groups are **Needs you**, **Running**, **Ready to review**, **Blocked**, **Queued**, **Paused**, **Stopped**, **Backlog** and **Done**. Press **Ctrl 1** to **Ctrl 9** to jump to a task.
+**Run options → Run on two models** sends the same request to two providers. Both requests can count towards provider usage. Avoid running competing edits on the same files. For a single answer, use **Start chat**.
 
 ## Chats
 
-A chat shows the agent's reply as it streams, including its thinking and every tool step. Steps fold away once the turn ends. Open one to see what the agent ran and what came back.
+Open a chat from **Recent chats** or the sidebar. Expand a tool step to inspect what ran and what came back. Use **Shift+Enter** for a new line or **Alt+Enter** to queue a follow-up while the agent works.
 
-- **Send.** **Enter** sends. **Shift Enter** starts a new line. **Alt Enter** queues a follow-up while the agent is still working.
-- **Stop.** **Esc** stops the agent. If a reply stalls, **Retry** asks for it again.
-- **Change the model.** The model chip in the composer row switches an open chat to another model. Tiller remembers the choice across restarts. If the chat's model is not offered right now (for example, its account is signed out), the chip says **not available now** and keeps naming it, so you never send on a model you did not pick. A message sent while a change is still saving waits for it.
-- **Rename.** **Rename chat** beside the title edits it in place. **Enter** saves and **Esc** keeps the old name. New chats get a short title of their own instead of their first message.
+To switch models, open the model selector in the chat. If it says **not available now**, reconnect the account or choose another available model. To change the chat title, select **Rename chat**, then press **Enter** to save or **Esc** to cancel.
 
-Tiller keeps typed drafts across sends, project switches and restarts. Pasted secrets are kept out of chat titles, and keys found in messages and tool output are hidden on screen.
+### Stop and retry
+
+In a solo chat, click **Esc stop** beneath the message box or press **Esc** with the cursor in the box. Stopping a reply cannot undo an edit or a request already sent to an external service. Read the partial reply, inspect **Changes** and check any external result before trying again.
+
+The next action depends on what Tiller could establish about that attempt.
+
+| What you see | What to do |
+| --- | --- |
+| No reply for two minutes | Check the last tool step. A quiet task can still be running. Use **Stop** to interrupt it, or **Retry** if offered and safe. |
+| **Retry in this chat** | The initial task did not start or finish successfully. This sends its saved request as a chat message. The original run and its verification record stay unchanged. |
+| **Retry reply** | Retry the interrupted follow-up. Tiller keeps the earlier attempt and any partial reply. |
+| **Continue without replay** | Local work ended, but the outcome is unknown. Check the project first, then choose **Continue** to proceed without sending that request again. Queued messages may still run. |
+| Delivery unconfirmed | Use **Open session history** and check the sender's results. Tiller has not automatically resent the message. |
+
+![A blocked harbour task offers Retry in this chat beneath the provider error](screenshots/retry.png)
+
+*The simulated provider failed on the initial request. A failed follow-up may show only a message to check your sign-in, key and chosen model. Fix the connection and check the work before resending.*
+
+For example, asking again for the opening time is reasonable after checking that no files changed. If you asked an agent to open an issue, look for that issue on the service first. A missing reply does not tell you whether the service created it.
+
+If the stopped request has no retry button, wait for the status to settle. Tiller needs confirmation that earlier local work ended before it can retry an interrupted request. Avoid starting the same work in a second chat while the first is unresolved.
 
 ## Projects and tasks
 
-Choose **Add project** from the project menu in the title bar to open a Git folder. The agent works in a sandboxed view of the project: the project is read-only to commands, each command gets a fresh `/tmp` and no network, and file edits go through Pi's edit tools under the chat's mode.
+**A solo chat can edit your project folder directly.** In 0.2.1, **Run options** describes a Git worktree, but solo chats with a permission mode operate in the selected folder. Commit or back up any work you want to keep before asking for edits. Use a disposable copy when you need isolation.
 
-A project task has these views:
+For an editing exercise, start another chat in **harbour**, choose **Edit auto** and send this request.
 
-- **Chat.** The conversation.
-- **Changes.** The edits the agent made, as a diff. Click a line to leave a comment, then send the comments to the agent as one message.
-- **Code.** An editor with the project's file tree. Open it with **Ctrl \\**. Selected text can be sent to the active task.
+> In README.md replace “9” with “09:00”. Keep everything else, including the final newline, unchanged.
 
-The activity rail on the right opens side panels:
+Select **Changes** and open `README.md`. Look for this single replacement.
 
-| Panel | What it shows |
-| --- | --- |
-| Files | The project tree, with Git status letters |
-| Search | Search file names and contents |
-| Changes | Changed files across the project |
-| Comments | Your line comments on the task's changes |
-| History | The Pi session history |
-| Terminal | A real shell in the project folder |
-| Context | What the model received, and how full its context is |
-| Usage | Token usage per session |
-| Preview | A local development server page, sandboxed |
-| Records | The activity ledger, decisions, handovers and rules for the project |
+```diff
+-The harbour opens at 9.
++The harbour opens at 09:00.
+```
 
-Pi can read files and list folders anywhere on your computer, like Claude Code, except places that hold secrets: SSH and GPG keys, cloud and GitHub sign-ins, keyrings, browser profiles, `.env` and key files, Tiller's own data, and `/proc`, `/sys`, `/dev` and `/run`. A search outside the project must name a file, not a folder. Reading never changes anything.
+In the terminal where you created the example, run `git diff -- README.md` to compare the file with the original. Use `git status --short` to check for other edits.
 
-Editing and running commands stay inside the project. **Settings → Project overrides** can grant Pi folders outside the project. Each folder has **Read**, **Edit** and **Run** switches, and all three start off. Turning a folder off takes away editing and running there; Pi can still read it like any other folder.
+If another line changed, click it in **Changes**, write what to restore and choose **Add comment**. Send the collected comments to the agent, then check the revised diff. When a review is pending, choose **Return for another pass** or **Accept** after examining all the changed files.
+
+Use **Code** to browse the project. The side panels include **Files**, **Search**, **Comments**, **History**, **Context**, **Usage** and **Records**. The **Terminal** runs a real shell. Commands you type there can change your files.
+
+### What the agent can read
+
+Pi can read files outside the project. Tiller blocks known credential locations, but a secret in an ordinary text file may still be readable. File contents used in a request can reach the model provider. Use only data you are allowed to share. See [what Pi can read](../SECURITY.md#what-pi-can-read).
+
+For access beyond the project, inspect **Settings → Project overrides**. Grant **Edit** or **Run** only for the directories that need it. Removing a grant does not prevent ordinary file reads.
 
 ## Teams
 
-A team is a **manager** plus one or more **lanes**. The manager plans, hands out work, answers the lanes and comes to you for what you keep. Each lane is its own Pi session, with its own model, Git worktree and permissions.
+Use a team when you want separate sessions to build and review a change. The manager coordinates the work. Each lane has a model, permissions and a working copy.
 
 ### Create a team
 
-Open **Board → New team**. The wizard has five steps:
+Open **Board → New team**. To split the harbour edit and its review, walk through the setup with **Next**.
 
-1. **Start from.** Pick a starter: **Manager and two lanes**, **Builder and reviewer**, or **Start empty**. **Start now** creates the team as it is. **Next** lets you change it first.
-2. **Manager.** The team name, the manager's model, where the work comes from (what you tell it in chat, a Jira query, a goal in words, or tasks you pick), and its standing jobs. Standing jobs include checking every lane each hour, giving an idle lane its next task, a morning summary, and writing a handover before a stop.
-3. **Lanes.** For each lane: its name, what it owns, its model (or **Opposite vendor**, for a reviewer on another provider), where it runs (a Git worktree) and its permissions.
-4. **Who decides.** For each kind of action, choose **Manager**, **Ask me** or **Never**. Merging a pull request, writing to shared stores or live infrastructure, messaging a person and making product decisions default to **Ask me**.
-5. **Limits.** A daily token budget for the team, what happens when it runs out (pause and ask you, or move lanes to a smaller model), and whether the manager must propose a plan you approve first.
+1. **Start from**. Pick **Builder and reviewer**. In 0.2.1, choose a **Daily token budget** when prompted. **No local limit** removes the local cap. Your provider's charges and limits still apply.
+2. **Manager**. Choose an available model and use the conversation as the work source.
+3. **Lanes**. Check the **Build** and **Review** assignments. If **Opposite vendor** cannot resolve to an available model, check your second provider or choose a supported reviewer.
+4. **Who decides**. Use **Ask me** for actions you want to review and **Never** for actions the team must refuse.
+5. **Limits**. Check the budget, what happens when it runs out and the plan requirements. Choose **Create team** when the settings match your intent.
 
-If something is missing, such as a lane with no model, the wizard takes you back to that step and says what to fix. The message goes away as soon as it is fixed.
+![The Lanes step assigns implementation to Build and independent review to Review](screenshots/team-lanes.png)
 
-![New team wizard](screenshots/new-team.png)
-
-![The lanes step](screenshots/team-lanes.png)
+*The 0.2 team wizard. Check the model and permissions on each row before continuing.*
 
 ### The board
 
-The board shows the manager and one column per lane. A lane shows its state (running, needs you, queued, paused, stopped), its model, its worktree and its share of the budget. The manager column shows what needs you, the backlog and the standing jobs.
+Read **Needs you** in the manager column first. Check each lane's status and budget before assigning more work. Use **Pause all** to pause the team or **Team settings** to revise its configuration.
 
-Use **Add lane**, **Team settings**, **Pause all**, **Hand over** and **Stop** from the board header. Each lane has pause, settings and more buttons.
+![Team board with the manager's backlog and separate Build and Review columns](screenshots/board.png)
 
-![The team board](screenshots/board.png)
+*An example 0.2 board with both lanes idle. The manager's backlog is empty.*
 
 ### The team channel
 
-Below the board, the team channel carries the conversation between you, the manager and the lanes. Type to message the manager, or start with **@Build** (any lane's name) to message a lane directly. **Shift Enter** adds a new line. The manager's lane proposals appear as cards and change nothing until you click them.
+Send a message below the board to address the manager. Start with a lane name such as `@Build` to address it directly. A useful review request names the observable result, for example “Check that only the time changed and the file still ends with a newline.”
 
 ### Safety rails
 
-A lane's completed work goes to an independent review before it is accepted. Merges always need an explicit approval. Budgets are enforced at each Pi request, and a team pauses when it reaches its budget unless you allowed a smaller-model fallback.
+Check the actual diff and the reviewer's findings before approving a merge. A budget limits local token accounting. It cannot guarantee the final amount on a provider invoice.
 
 ## PA, your personal assistant
 
-**PA** in the title bar opens your main chat in the side panel. PA sees every team across projects, answers questions about them, and passes recommendations to the managers you have granted it. PA's recommendations to a team need your approval.
+Open **PA** in the title bar for a conversation across teams. Try asking which teams need a decision. Check which managers PA can contact before approving a recommendation.
 
 ## Decisions and notifications
 
-When an agent needs you, Tiller shows a decision card: who is asking, what it proposes and what it tried, with two to four choices. Decisions also appear under **Needs you**, as a badge in the title bar, and as desktop alerts.
-
-**Settings → Phone access** pairs a phone browser on your private tailnet, so you can read and reply to chats and answer decisions away from your desk. Tiller uses this computer's Tailscale.
-
-**Settings → Operations** stops everything at once, pauses new work for a while, and sets quiet hours for notifications.
+Open **Needs you** and read who is asking, the proposed action and the available choices. Check the target project before answering. **Settings → Operations** includes quiet hours and controls for pausing new work. **Phone access** uses Tailscale for access from a phone on your private network.
 
 ## MCP servers and connectors
 
-Open **Settings → MCP servers**.
+An MCP (Model Context Protocol) server makes tools available to the agent. For example, a service might offer separate tools for reading an issue and adding a comment. To let a project read issues, leave the comment tool unchecked.
 
-- **Ready servers** are set up the way their makers publish them (for example Slack, GitHub, and Jira and Confluence). Turn one on, sign in, then choose which tools each project may use.
-- **Add server** adds your own: a remote HTTP endpoint, or a local command such as `python3 ~/server.py`.
-- **Inspect** starts a server once and lists its tools, or says that it could not start.
-- **Add variable** gives a server an environment variable. Values you mark secret are kept in the system keyring.
+1. Open **Settings → Tools & connections → Add or manage MCP servers**. Choose a trusted entry under **Ready servers** or expand **Add a custom server**. A custom server can use **Remote HTTP** or a **Local executable**.
+2. Connect the server and choose **Inspect** beside its name. This can start a program or contact the service. Review the tools it reports.
+3. In **Tools & connections**, check **General defaults** first. New servers can expose all their tools by default. Select **Choose tools**, then **Save general defaults**. An empty selection allows none.
+4. Select **Project settings**, check the project folder and use **Choose tools** to select just the tools it needs. Choose **Save project override**. Start a new chat to use the changed selection.
 
-A tool call shows its exact arguments in the chat, and you choose **Allow once** or **Deny**. **Show approval history** lists past decisions.
+Project overrides take precedence over general defaults. Sign-ins remain shared. When an approval appears, check the tool name and arguments before choosing **Allow once** or **Deny**. Use **Show approval history** in MCP setup to revisit earlier decisions.
 
-Local servers run in a Bubblewrap sandbox with read-only system files, private writable storage and network access. The sandbox hides Tiller's state, your credential folders (such as `~/.ssh`, `~/.config` and Pi's and Claude's folders) and every file the server was not given. Add only local servers you trust.
+Local servers run with network access. Use only software you trust. For local commands, enter the executable and one argument per line in their separate fields. Run `npx` or `uvx` directly with an exact package version and a cutoff date. Use **Add variable** for a required environment variable and mark sensitive values secret.
 
-In 0.2.0 the sandbox gives a local server its program but not script files named in its command, so a server started as `python3 ~/server.py` does not start. Package servers started with `npx` or `uvx` work. Support for script files is being reviewed for the next release.
-
-**Settings → Connectors** holds accounts, your own script connectors, their keys and your ticket board.
+For script connectors and their credentials, open **Tools & connections → Manage connectors and keys**.
 
 ## Settings
 
-Open **Settings** with **Ctrl ,**. Search finds a setting by name or keyword.
+Press **Ctrl+,** and search for a setting by name.
 
-| Group | Sections |
+| To change | Open |
 | --- | --- |
-| Models and access | **Models** (the models you can use and the defaults), **Accounts** (ChatGPT and Claude sign-in, and API keys for every other provider), **Permissions**, **Phone access** |
-| Running Pi | **Pi launch** (what Pi loads), **Compaction and retries**, **Project overrides** (one project's Pi settings and outside folders), **Diagnostics** (what is running, the app's commit, and a report to attach to a bug) |
-| Extensions | **Project resources** (rules, skills, prompts and tools Pi found), **Packages**, **MCP servers**, **Connectors** |
-| Automation | **Harness** (the instructions Tiller gives managers, lanes and reviewers), **Operations**, **Background tasks**, **Schedules** |
-| Workspace | **Appearance**, **Keyboard**, **Gaming mode** (throttling heavy local work comes in a later version), **Workspace backup** |
-
-Provider keys are kept in the system keyring and handed to Pi in memory. They never go into an environment variable, a command line or a file. See the [security policy](../SECURITY.md#provider-keys-what-is-protected-and-what-is-not) for the limits.
+| Provider sign-in, keys or default model | **Accounts** or **Models** |
+| Pi startup, context compaction or automatic retries | **Pi launch** or **Compaction and retries** |
+| Resources and folder access for a project | **Project resources** or **Project overrides** |
+| Recurring work | **Schedules** or **Background tasks** |
+| Team instructions and operational controls | **Harness** or **Operations** |
+| App details and a diagnostic report | **Diagnostics** |
 
 ### Stay signed in
 
-Sign-ins and keys use the default Linux system keyring. When it is unlocked, they survive restarts. When it is locked or missing, Tiller says which keys it is holding back, and you can still sign in for the current session.
+Tiller uses the Linux desktop keyring for saved provider keys. If it is locked, unlock it and check **Accounts** again. Install only trusted Pi extensions, since they run inside Pi and can access keys in memory. See [provider key protection](../SECURITY.md#provider-keys-what-is-protected-and-what-is-not).
 
 ## Back up a workspace
 
-**Settings → Workspace backup** exports your projects, chats and runs to one JSON file, and imports one back. Pi history, notebooks, schedules, connector settings, folder grants and project files are not included. The file can contain sensitive conversation text, so keep it private. An import adds copies beside your current workspace and matches projects that are already registered.
+Open **Settings → Workspace backup → Export backup**. Store the JSON file privately. It includes project records, chat messages and run history. Conversation text can contain sensitive information.
+
+Back up your project files separately. The export excludes image attachments, Pi session history, notebooks, teams, folder grants, workspace settings, credentials, connectors, schedules and background task output.
+
+To restore, select **Choose backup**, check the project, chat and run counts, then choose **Import backup**. Matching project folders are reused. Locate any missing folders before using them. Each import creates new copies of chats and runs, so check for an earlier import before repeating it.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| **Start chat** is disabled | Confirm a folder is registered, a model is selected and the message contains text. |
+| Tiller cannot add the folder | Use an absolute path to a local directory you can open. If you need a clean starting point, create the [sample project](#your-first-project). |
+| Claude models are missing | Check that the [Claude Code CLI](https://code.claude.com/docs/en/setup) is installed and signed in. |
+| A draft reappeared after sending | Check the conversation before resending. If the first send arrived, remove the duplicate draft. |
+| A reply appears stuck | Inspect the last step and follow [Stop and retry](#stop-and-retry). |
+| A tool is missing | Check the selected project's override, inspect the server and open a fresh chat. |
+
+For a reproducible problem, note the version in **Diagnostics** and the smallest steps that reproduce it. Remove personal information, keys, private paths and prompts from any attachments. [Report ordinary bugs](https://github.com/elroykanye/tiller/issues) or [report a security issue privately](../SECURITY.md).
 
 ## Keyboard
 
 | Keys | Action |
 | --- | --- |
-| Ctrl K | Search files, tasks and commands |
-| Ctrl N | New chat |
-| Ctrl , | Settings |
-| Ctrl \\ | Code view |
-| Ctrl 1–9 | Jump to a task |
-| Enter | Send the message you are typing |
-| Shift Enter | New line |
-| Alt Enter | Queue a follow-up |
-| Shift Tab | Change the permission mode |
-| Esc | Stop the agent, or close |
+| Ctrl+K | Search files, tasks and commands |
+| Ctrl+N | Start a new chat |
+| Ctrl+, | Open Settings |
+| Ctrl+\\ | Open Code |
+| Ctrl+1 to Ctrl+9 | Jump to a task |
+| Enter | Send a message |
+| Shift+Enter | Insert a new line |
+| Alt+Enter | Queue a follow-up while the agent works |
+| Shift+Tab | Cycle through permission modes |
+| Esc | Stop an active reply from the message box or close an open dialog |
 
-The **Student** and **Researcher** desks, in the desk switcher in the title bar, add study and research tools on the same projects.
+[Installation and upgrades](INSTALL.md) · [All documentation](README.md)
