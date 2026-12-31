@@ -4,11 +4,12 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {assignmentHeader,installMail,notificationHeader,reviewHeader,service,watchFolder} from './native-mail.mjs';
 import {clean} from './redact-text.mjs';
-import {authorizePath,currentRootGrant} from './guard.ts';
+import {authorizePath,authorizeGrepFile,currentRootGrant,isProjectDirectory} from './guard.ts';
 import {registerProjectShell} from './native-shell.mjs';
 import {installNativeLive} from './native-live.mjs';
 const sdk=pathToFileURL(process.env.WORKBENCH_PI_SDK);
 const piSdk=await import(sdk);
+const {ensureTool}=await import(new URL('./utils/tools-manager.js',sdk));
 const npmRoot=fileURLToPath(new URL('../../../npm/',sdk));
 const {applyEditsToNormalizedContent,detectLineEnding,generateUnifiedPatch,normalizeToLF,restoreLineEndings}=await import(new URL('./core/tools/edit-diff.js',sdk));
 const {splitBom}=await import(new URL('./utils/text.js',sdk));
@@ -112,11 +113,12 @@ export default function nativeOwner(pi) {
       commandRoots.delete(call);
       return roots;
     },{dockerImage,commandCache:join(lease.dir,'command-cache'),npmDownloads:join(lease.dir,'npm-downloads'),
-      npmRoot:existsSync(join(npmRoot,'bin/npm-cli.js'))?npmRoot:undefined})){
+      npmRoot:existsSync(join(npmRoot,'bin/npm-cli.js'))?npmRoot:undefined,isProjectDirectory,authorizeGrepFile,ensureRg:()=>ensureTool('rg')})){
     lease.tools.add('bash');
     lease.tools.add('git_stage');
     lease.tools.add('git_commit');
     lease.tools.add('git_inspect');
+    lease.isolatedProjectGrep=process.platform==='linux'&&!dockerImage;
   }
   const approvals=join(lease.dir,'approvals');
   mkdirSync(approvals,{recursive:true,mode:0o700});

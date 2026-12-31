@@ -32,6 +32,7 @@ export function createLinuxCommand(sdk){
     }
     const env={PATH:'/usr/bin:/bin',TILLER_PRIVATE_ROOT:privateRoot,
       TILLER_COMMAND_ROOTS:JSON.stringify(call?.roots??[])};
+    if(call?.rgPath)args.push('--ro-bind',realpathSync(call.rgPath),'/run/rg');
     if(call?.git){
       env.TILLER_LOCAL_GIT=JSON.stringify(call.git);
       if(call.gitSource && !call.git.root)env.TILLER_GIT_SOURCE=call.gitSource;

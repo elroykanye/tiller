@@ -1,9 +1,10 @@
 import {realpathSync} from 'node:fs';
+import {relative,resolve} from 'node:path';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {clean} from './redact-text.mjs';
 import {createLinuxCommand} from './native-shell-linux.mjs';
 
-export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{commandCache,npmRoot,npmDownloads,dockerImage}={}){
+export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{commandCache,npmRoot,npmDownloads,dockerImage,isProjectDirectory,authorizeGrepFile,ensureRg}={}){
   if(!privateRoot)return false;
   const runCommand=process.platform==='linux'?createLinuxCommand(sdk):null;
   const scope=new AsyncLocalStorage();
@@ -17,6 +18,35 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
       },
     },
   });
+  if(runCommand && !dockerImage && isProjectDirectory && authorizeGrepFile && ensureRg){
+    const grep=sdk.createGrepToolDefinition(root);
+    const quote=text=>"'"+text.replaceAll("'","'\\\"'\\\"'")+"'";
+    pi.registerTool({...grep,
+      description:grep.description+' Folder searches use the isolated project view and exclude protected paths.',
+      async execute(call,input,...args){
+        const target=resolve(root,input.path||'.');
+        if(!isProjectDirectory(root,target)){
+          if(!authorizeGrepFile(root,input.path||'.','project'))throw Error('The requested search path is outside project permissions.');
+          return grep.execute(call,input,...args);
+        }
+        if(typeof input.pattern!=='string'||input.pattern.length>16384||input.pattern.includes('\0')
+          ||(input.glob!==undefined&&(typeof input.glob!=='string'||input.glob.length>4096||input.glob.includes('\0'))))
+          throw Error('Invalid search pattern or file filter.');
+        const bounded=(value,fallback,max)=>value===undefined?fallback:
+          Number.isInteger(value)&&value>=0&&value<=max?value:NaN;
+        const limit=bounded(input.limit,100,1000), context=bounded(input.context,0,20);
+        if(!Number.isFinite(limit)||limit<1||!Number.isFinite(context))throw Error('Invalid search limit or context.');
+        const rgPath=await ensureRg();
+        if(!rgPath)throw Error('Search is unavailable because ripgrep could not be found.');
+        const argv=['/run/rg','--no-config','--line-number','--color=never','--hidden',...(input.ignoreCase?['--ignore-case']:[]),
+          ...(input.literal?['--fixed-strings']:[]),...(input.glob?['--glob',input.glob]:[]),
+          ...(context?['-C',String(context)]:[]),'--',input.pattern,relative(root,target)||'.'];
+        const command=argv.map(quote).join(' ')+' | /usr/bin/head -n '+limit+'; s=${PIPESTATUS[0]}; if [ "$s" -gt 1 ] && [ "$s" -ne 141 ]; then exit "$s"; fi';
+        const result=await scope.run({rgPath},()=>tool.execute(call,{command},...args));
+        return {...result,content:result.content.map(item=>item.type==='text'?{...item,text:clean(item.text)}:item)};
+      },
+    });
+  }
   if(runCommand && commandCache && !dockerImage){
     function registerGit(name,label,description,fields={},required=[]){
       const inspect=name==='git_inspect';
