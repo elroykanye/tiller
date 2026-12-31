@@ -8,6 +8,8 @@ All notable changes to Tiller are listed here. Versions follow [semantic version
 
 - Tiller uses a Tauri desktop shell and a softer workbench interface. Linux is the first supported platform in the 0.3 cross-platform series; Windows and macOS support is still in development.
 - Team budgets are optional, and context compaction settings help manage long conversations.
+- OpenCode Go setup in Accounts explains the required workspace key and refreshes Pi's models after saving it.
+- Release-tagged Linux packages are signed automatically with the dedicated Tiller release key.
 
 ### Fixed
 

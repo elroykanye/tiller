@@ -24,7 +24,7 @@ Preserve the regression cases for links, replaced files, writable system paths, 
 1. Choose an unused version. Update the workspace version in [Cargo.toml](../Cargo.toml), refresh the lockfile with `cargo update --workspace --offline` and inspect the diff for unrelated changes. Add user-facing notes to the changelog.
 2. Obtain independent review and run the relevant checks on the exact commit. Record the commit and confirm the version matches the intended tag.
 3. Build the executable on each Linux target, package it with `scripts/package-deb`, then run `scripts/check-deb` against each package. Exercise the affected flows in the exact candidate and retain its checksum. Identify which architecture was actually tested.
-4. There is no automated release workflow in this checkout. Before tagging or publishing, establish how the packages will be signed, attested and uploaded; do not present an unsigned local package as an official build.
+4. Build from a clean commit with `TILLER_BUILD_ID=$(git rev-parse HEAD)`, then set the matching `TILLER_RELEASE_TAG` when packaging. This automatically signs the package with the dedicated local Tiller key and verifies the signature. Keep an offline backup of the private key and its keyring passphrase before publishing. There is no automated release workflow or GitHub build attestation in this checkout; upload the package and its `.asc` signature together and describe their actual provenance.
 5. Review the release notes and limitations against the package evidence. After publication, confirm the public downloads and [verification instructions](INSTALL.md) work. If the release already exists, inspect its assets before taking further action.
 
 ## Preview and verify GitHub Pages

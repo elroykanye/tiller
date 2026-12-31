@@ -113,7 +113,20 @@ The package includes `/usr/share/doc/tiller/copyright`. To preview it, run `node
 
 `proxy-agent-negotiate@1.1.0` is in the bundled Pi archive through the HTTP and HTTPS proxy agents. Its npm attestation gives the exact source commit, and the manifest declares MIT. Neither the published archive nor that release's package or repository root has the full notice. Upgrading to Pi AI 1.7.0 still resolves the same proxy agents. The HTTPS proxy agent's 9.1.0 release also fixes a socket race, so dropping to 9.0.0 would lose that fix. [Upstream notice request](https://github.com/TooTallNate/proxy-agents/issues/479) · [HTTPS proxy agent changelog](https://github.com/TooTallNate/proxy-agents/blob/b7e5f7ccce1a3ac5b339cc4c587974e8989cbc16/packages/https-proxy-agent/CHANGELOG.md)
 
-The **Linux packages** GitHub workflow builds and attests amd64 and arm64 artifacts on demand. A tag such as `v0.2.1` must match the workspace version in `Cargo.toml`. A tag build verifies both attestations and stages a GitHub release for review. [Installation and verification](INSTALL.md)
+For a signed release package, build from a clean commit with `TILLER_BUILD_ID=$(git rev-parse HEAD)` and set `TILLER_RELEASE_TAG` to the matching version when running `scripts/package-deb`. The script checks the binary's build ID and signs the package automatically. Without the tag it produces an explicitly unsigned local test package. The signing key is held in the dedicated local GnuPG home; its passphrase is stored in the system keyring, which must be unlocked. Keep an offline backup of both the private signing key and its passphrase before publishing.
+
+The public key is [packaging/release-signing-key.asc](../packaging/release-signing-key.asc), fingerprint `36E3 FB85 DA10 24B4 67BE CD2E 6276 64F2 9765 E7D7`. Verify a package and its detached `.asc` signature with an independently obtained copy of that key. This signature establishes that the holder of the Tiller release key signed those bytes; it is not a GitHub build attestation. There is no automated release workflow in this checkout. [Installation and verification for the existing release](INSTALL.md)
+
+For example, with the package and signature in the current directory:
+
+```sh
+verify_home=$(mktemp -d)
+gpg --homedir "$verify_home" --import packaging/release-signing-key.asc
+gpg --homedir "$verify_home" --fingerprint
+gpg --homedir "$verify_home" --verify tiller_0.3.0_amd64.deb.asc tiller_0.3.0_amd64.deb
+```
+
+Check that the fingerprint matches the one above from a trusted copy of the source. Do not treat a key downloaded alongside an untrusted package as independent proof of identity.
 
 ## OAuth setup for distributors
 

@@ -109,6 +109,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Tiller {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if argument.as_deref() == Some(OsStr::new("--build-id")) {
+        println!("{}", option_env!("TILLER_BUILD_ID").unwrap_or(""));
+        return Ok(());
+    }
     if argument.as_deref() == Some(OsStr::new("--print-pi-archive")) {
         io::stdout().lock().write_all(PI_ARCHIVE)?;
         return Ok(());
