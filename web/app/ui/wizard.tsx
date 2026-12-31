@@ -531,7 +531,7 @@ export function TeamWizard(props: TeamWizardProps) {
               B19: New team has one Start now, here, for the picked template, beside Next to change it first. */}
           {!edit && w.step > first && <Button variant="default" type="button" disabled={busy} onClick={() => go(w.step - 1)}>Back</Button>}
           {!edit && w.step === 0 && picked && <Button variant="default" type="button" leftSection={<Icon name="play" />} disabled={busy || uncertain} onClick={startNow}>Start now</Button>}
-          {!edit && w.step === 0 && w.tpl === 'recommended' && <Button variant="default" type="button" disabled={busy || uncertain} onClick={() => { if (check(0)) start(spec()); }}>Create team</Button>}
+          {!edit && w.step === 0 && w.tpl === 'recommended' && <Button variant="default" type="button" disabled={busy || uncertain} onClick={() => { if (check()) start(spec()); }}>Create team</Button>}
           {!edit && w.step < 4 && <Button variant="filled" type="button" disabled={busy} onClick={() => go(w.step + 1)}>Next</Button>}
           {(w.step === 4 || edit) && <Button variant="filled" type="button" disabled={busy || uncertain} onClick={edit ? save : create}>{edit ? 'Save changes' : 'Create team'}</Button>}
         </div>

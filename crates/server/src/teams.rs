@@ -4207,6 +4207,8 @@ pub(super) async fn premium_review_dispatch_ready(app: &App, reviewer: &str) -> 
     if item["admission"]["state"] != "active" { return Err("The approved review admission is unavailable".into()); }
     validate_team_review_scope(app, &scope)?;
     let cwd = registry.get(reviewer).map_err(|e| e.to_string())?.cwd;
+    let current_root = active_working_folder(app, &scope.target_project, "").await.map_err(|_| "The review project is unavailable")?;
+    if current_root != cwd { return Err("The project folder changed after approval. No premium review was started.".into()); }
     if project::revision(&cwd, "HEAD").await? != scope.head || !project::clean_checkout(&cwd).await? {
         return Err("The project changed after approval. No premium review was started.".into());
     }

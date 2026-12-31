@@ -51,6 +51,20 @@ describe('New team', () => {
     expect(sent(p)).toHaveLength(0);
   });
 
+  it('opens Limits when a recommended team has an incomplete custom budget', async () => {
+    const build = {provider:'opencode-go',id:'deepseek-v4.1-flash'};
+    const review = {provider:'opencode-go',id:'glm-5.3'};
+    const p = setup({models:[build,review]});
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    await userEvent.click(screen.getByRole('button', {name:/Limits/}));
+    await choose('Daily token budget', 'Enter an amount');
+    await userEvent.click(screen.getByRole('button', {name:/Start from/}));
+    await userEvent.click(screen.getByRole('button', {name:'Create team'}));
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose a daily token budget');
+    expect(box('Daily token budget')).toBeInTheDocument();
+    expect(sent(p)).toHaveLength(0);
+  });
+
   it('explains when the same available Go model must be used for both lanes', async () => {
     const only = {provider:'opencode-go',id:'glm-5.3'};
     const p = setup({models:[only]});
