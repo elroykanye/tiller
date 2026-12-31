@@ -20,7 +20,7 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
   });
   if(runCommand && !dockerImage && isProjectDirectory && authorizeGrepFile && ensureRg){
     const grep=sdk.createGrepToolDefinition(root);
-    const quote=text=>"'"+text.replaceAll("'","'\\\"'\\\"'")+"'";
+    const quote=text=>"'"+text.replaceAll("'","'\"'\"'")+"'";
     pi.registerTool({...grep,
       description:grep.description+' Folder searches use the isolated project view and exclude protected paths.',
       async execute(call,input,...args){

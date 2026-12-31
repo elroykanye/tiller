@@ -28,6 +28,9 @@ test('project folder search uses a filtered isolated project view',async t=>{
   const text=result.content.map(item=>item.text||'').join('\n');
   assert.match(text,/Needle public/);
   assert.doesNotMatch(text,/SECRET_|\.env|\.secrets|hardlink|link/);
+  await writeFile(join(root,'src','literal.txt'),"quote ' $(touch /tmp/tiller-unwanted)\n");
+  const literal=await tools.get('grep').execute('literal',{pattern:"quote ' $(touch /tmp/tiller-unwanted)",literal:true},undefined,undefined,{});
+  assert.match(literal.content[0].text,/quote ' \$\(touch/);
   await assert.rejects(()=>tools.get('grep').execute('escape',{pattern:'Needle',path:'src/link'},undefined,undefined,{}),/outside project permissions/);
 });
 
