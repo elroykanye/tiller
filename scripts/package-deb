@@ -34,7 +34,8 @@ if [ -n "${TILLER_RELEASE_TAG:-}" ]; then
     printf '%s\n' 'Release packaging requires a clean tracked source tree.' >&2
     exit 1
   fi
-  if [ "$("$binary" --build-id)" != "$source_commit" ]; then
+  binary_commit=$(timeout 5 env -u DISPLAY -u WAYLAND_DISPLAY HOME=/nonexistent WORKBENCH_RUNTIME=/nonexistent "$binary" --build-id 2>/dev/null || true)
+  if [ "$binary_commit" != "$source_commit" ]; then
     printf '%s\n' 'The binary build ID must match the exact source commit for release packaging.' >&2
     exit 1
   fi
