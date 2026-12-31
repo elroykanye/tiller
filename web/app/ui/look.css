@@ -684,6 +684,11 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-provider-row { flex-wrap: wrap; align-items: center; cursor: default; }
 .c-provider-form { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .c-provider-form .mantine-TextInput-root { width: 240px; }
+.c-provider-setup { flex-basis: 100%; flex-wrap: wrap; margin: 8px 0 0; }
+.c-provider-setup > .c-meta { flex-basis: 100%; }
+.c-provider-setup ol { margin: 6px 0; padding-left: 20px; }
+.c-provider-setup p { margin: 4px 0; }
+.c-provider-setup .mantine-TextInput-root { max-width: 100%; }
 .c-variable-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; align-items: center; gap: 8px; }
 .c-variable-secret { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
 

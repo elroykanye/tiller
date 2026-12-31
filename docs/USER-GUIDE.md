@@ -176,6 +176,12 @@ Press **Ctrl+,** and search for a setting by name.
 
 Tiller uses the Linux desktop keyring for saved provider keys. If it is locked, unlock it and check **Accounts** again. Install only trusted Pi extensions, since they run inside Pi and can access keys in memory. See [provider key protection](../SECURITY.md#provider-keys-what-is-protected-and-what-is-not).
 
+### Connect OpenCode Go
+
+In **Accounts**, find **OpenCode Go** and select **Connect**. Open the linked OpenCode Console, select a workspace with a Go subscription, and create a personal API key from the account menu. Paste the key into Tiller and save it. The key stays in your system keyring; Tiller refreshes Pi's available models after saving. Select an OpenCode Go model in the chat model menu.
+
+The bundled Pi supports an API key for this provider, not a browser-only sign-in. OpenCode's separate setup CLI also imports workspace policies, tools and settings; Tiller does not run it. Go and OpenCode's pay-as-you-go provider are separate choices. Saving a key does not verify its validity or subscription: if a request fails, check the workspace, subscription and key in OpenCode Console. If no Go models appear, refresh the provider list and check your Pi version.
+
 ## Back up a workspace
 
 Open **Settings → Workspace backup → Export backup**. Store the JSON file privately. It includes project records, chat messages and run history. Conversation text can contain sensitive information.

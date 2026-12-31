@@ -23,6 +23,10 @@ export function resetProviderKeyOperationForTests() { setKeyOperation(idleOperat
 
 function state(p: ProviderRow): string {
   if (p.locked) return 'Keyring locked. Unlock it, then reopen this page.';
+  if (p.id === 'opencode-go' && p.keyed) return p.available
+    ? `Key saved · ${counted(p.available, 'model')} in Pi. The key has not been verified.`
+    : 'Key saved, but Pi offers no Go models. Check your Pi model catalog and refresh.';
+  if (p.id === 'opencode-go' && p.available) return `${counted(p.available, 'model')} available in Pi. Existing credentials have not been verified.`;
   if (p.keyed) return p.available ? `Key saved · ${counted(p.available, 'model')}` : 'Key saved, but Pi offers no models with it. This provider may need more than a key.';
   if (p.available) return `Already set up in Pi · ${counted(p.available, 'model')}`;
   return counted(p.models, 'model');
@@ -101,7 +105,7 @@ export function ProviderKeys({ short }: { short?: boolean } = {}) {
 
   const query = search.trim().toLowerCase();
   const known = (p: ProviderRow) => WELL_KNOWN.indexOf(p.id);
-  const rank = (p: ProviderRow) => (p.keyed || p.locked ? 0 : p.available ? 1 : short && known(p) >= 0 ? 2 + known(p) : 99);
+  const rank = (p: ProviderRow) => (p.keyed || p.locked ? 0 : p.available ? 1 : short && p.id === 'opencode-go' ? 2 : short && known(p) >= 0 ? 3 + known(p) : 99);
   const shown = (rows ?? []).filter((p) => all || !!query || rank(p) < 99).filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(query))
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   return (
@@ -118,6 +122,7 @@ export function ProviderKeys({ short }: { short?: boolean } = {}) {
       {!rows && !problem && <p className="c-meta">Reading Pi’s providers…</p>}
       {currentOperation.message && <p className="c-meta" role="status">{currentOperation.message}</p>}
       {rows && <Text label="Find a provider" value={search} onChange={setSearch} placeholder="Find a provider" />}
+      {rows && !short && !rows.some((p) => p.id === 'opencode-go') && <p className="c-meta">This Pi installation does not list OpenCode Go as an API-key provider. Check the bundled Pi version before setting it up.</p>}
       {rows && shown.length === 0 && <p className="c-meta">{query ? `No provider matches “${search.trim()}”.` : rows.length ? 'Search or show all providers.' : 'Pi reported no providers that accept an API key.'}</p>}
       {shown.length > 0 && (
         <ul className="c-conn-list" aria-label="Providers">
@@ -125,14 +130,24 @@ export function ProviderKeys({ short }: { short?: boolean } = {}) {
             <li key={p.id} className="c-palette-item c-provider-row">
               <span className="c-conn-item-text"><b>{p.name}</b><span className="c-meta">{state(p)}</span></span>
               {editing === p.id ? (
-                <form className="c-provider-form" onSubmit={(e) => save(e, p.id)}>
+                <form className={`c-provider-form${p.id === 'opencode-go' ? ' c-provider-setup' : ''}`} onSubmit={(e) => save(e, p.id)}>
+                  {p.id === 'opencode-go' && <div className="c-meta">
+                    <p>Pi uses an OpenCode Console API key for Go. Its bundled setup does not offer a browser-only sign-in.</p>
+                    <ol>
+                      <li><a href="https://opencode.ai/console" target="_blank" rel="noreferrer">Open OpenCode Console</a> and choose a workspace with a Go subscription.</li>
+                      <li>In the account menu, open API keys and create a personal key.</li>
+                      <li>Paste the key here and save it. Tiller keeps it in your system keyring.</li>
+                    </ol>
+                    <p>This connects Go models only. Tiller does not import workspace policies, tools or settings. OpenCode pay-as-you-go is a separate provider.</p>
+                    {p.available > 0 && !p.keyed && <p>Saving a key here makes Tiller use it for Go instead of any existing Pi credentials for Go.</p>}
+                  </div>}
                   <Text label={`${p.name} API key`} type="password" value={value} onChange={(next) => setDrafts((current) => ({ ...current, [p.id]: next }))} placeholder="Paste the API key" autoFocus />
                   <Button variant="filled" size="compact-sm" type="submit" disabled={busy || stale || !value.trim()}>{busy ? 'Saving…' : 'Save'}</Button>
                   <Button variant="default" size="compact-sm" type="button" disabled={busy} onClick={() => { setDrafts((current) => { const next = { ...current }; delete next[p.id]; return next; }); edit(null); }}>Cancel</Button>
                 </form>
               ) : (
                 <span className="c-provider-form">
-                  <Button variant="default" size="compact-sm" type="button" disabled={busy || stale} aria-label={`${drafts[p.id] ? 'Resume' : p.keyed || p.locked ? 'Replace' : 'Add'} ${p.name} key`} onClick={() => edit(p.id)}>{drafts[p.id] ? 'Resume key' : p.keyed || p.locked ? 'Replace' : 'Add key'}</Button>
+                  <Button variant="default" size="compact-sm" type="button" disabled={busy || stale} aria-label={`${drafts[p.id] ? 'Resume' : p.keyed || p.locked ? 'Replace' : p.id === 'opencode-go' ? 'Connect' : 'Add'} ${p.name}${p.id === 'opencode-go' && !drafts[p.id] && !p.keyed && !p.locked ? '' : ' key'}`} onClick={() => edit(p.id)}>{drafts[p.id] ? 'Resume key' : p.keyed || p.locked ? 'Replace' : p.id === 'opencode-go' ? 'Connect' : 'Add key'}</Button>
                   {(p.keyed || p.locked) && <Button variant="default" size="compact-sm" type="button" disabled={busy || stale} aria-label={`Remove ${p.name} key`} onClick={() => setRemoving(p.id)}>Remove</Button>}
                 </span>
               )}
