@@ -1,14 +1,10 @@
 // Compose with the verified Pi ownership patch in a private disposable stage.
+import {verifyStage} from './verify-stage.mjs';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
+import { join, sep } from 'node:path';
 
-if (!process.argv[2]) throw new Error('An isolated npm staging directory is required');
-const stage = resolve(process.argv[2]);
-const stageStat = await lstat(stage);
-if (!stageStat.isDirectory() || stageStat.isSymbolicLink() || (stageStat.mode & 0o077) !== 0 ||
-    (typeof process.getuid === 'function' && stageStat.uid !== process.getuid())) throw new Error('Pi staging directory must be private and owned');
-const realStage = await realpath(stage);
+const {stage, realStage} = await verifyStage(process.argv[2]);
 async function safeFile(relative) {
   let current = stage;
   const parts = relative.split('/');
@@ -168,6 +164,7 @@ const mailScopeAfter = `        // Mail settlement is tracked independently of s
             const prior = this._tillerMailScope?.deliveries ?? [];
             this._tillerMailScope = { operationId: this._tillerMailScope?.operationId ?? globalThis.crypto.randomUUID(),
                 deliveries: [...prior, ...mailInputs.map(message => ({key: message.details.key, nonce: message.details.tillerMailNonce}))] };
+            process.emit("tiller:mail-started", this._tillerMailScope);
         }
         let inputIds;
         let revision;`;

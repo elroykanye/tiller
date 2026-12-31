@@ -4,6 +4,10 @@ use tiller_background_tasks::{
 };
 use tokio::{sync::mpsc, time::timeout};
 
+#[cfg(target_os = "macos")]
+#[link(name = "proc")]
+unsafe extern "C" {}
+
 fn request(chat: &str, root: &std::path::Path, script: impl Into<String>) -> LaunchRequest {
     LaunchRequest {
         chat_id: chat.into(),
@@ -12,6 +16,88 @@ fn request(chat: &str, root: &std::path::Path, script: impl Into<String>) -> Lau
     }
 }
 
+fn supervise(manager: TaskManager) -> TaskManager {
+    #[cfg(target_os = "linux")]
+    {
+        manager
+            .with_linux_supervisor(
+                std::env::var("CARGO_BIN_EXE_tiller-background-supervisor").unwrap(),
+                vec![],
+            )
+            .unwrap()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        manager
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn reopening_preserves_completed_history_and_marks_unfinished_work_unknown() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap(),
+    );
+    let task = manager
+        .launch(request("owner", project.path(), "sleep 1; printf finished"))
+        .await
+        .unwrap();
+    let (sender, _events) = mpsc::unbounded_channel();
+    let reopened =
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let row = reopened.list("owner").await.pop().unwrap();
+    assert_eq!(row.task_id, task.task_id);
+    assert_eq!(row.phase, TaskPhase::Unknown);
+    assert!(row.status.is_none());
+    assert!(reopened.list("other").await.is_empty());
+    timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (sender, _events) = mpsc::unbounded_channel();
+    let reopened =
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let row = reopened.list("owner").await.pop().unwrap();
+    assert_eq!(row.phase, TaskPhase::Exited);
+    assert!(row.status.unwrap().success);
+    assert_eq!(fs::read_to_string(row.output_file).unwrap(), "finished");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn missing_supervisor_receipt_does_not_report_a_successful_completion() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender)
+        .unwrap()
+        .with_linux_supervisor("/bin/sh", vec!["-c".into(), "exit 0".into()])
+        .unwrap();
+    let task = manager
+        .launch(request("chat", project.path(), "true"))
+        .await
+        .unwrap();
+    let row = timeout(Duration::from_secs(5), async {
+        loop {
+            let row = manager.list("chat").await.into_iter().next().unwrap();
+            if row.phase == TaskPhase::Unknown {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("missing unknown status");
+    assert!(row.status.is_none());
+    assert!(row.warning.as_deref().unwrap().contains("cannot confirm"));
+    assert!(events.try_recv().is_err());
+    assert!(manager.stop("chat", task.task_id).await.is_err());
+}
+
+#[cfg(target_os = "linux")]
 fn process_is_live(pid: i32) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
@@ -20,6 +106,47 @@ fn process_is_live(pid: i32) -> bool {
                 .and_then(|(_, fields)| fields.chars().next())
         })
         .is_some_and(|state| !matches!(state, 'Z' | 'X'))
+}
+
+#[cfg(target_os = "macos")]
+fn process_is_live(pid: i32) -> bool {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    // SAFETY: info points to writable storage of the stated size.
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<libc::proc_bsdinfo>() as i32,
+        )
+    };
+    if bytes == std::mem::size_of::<libc::proc_bsdinfo>() as i32 {
+        // SAFETY: a full-sized successful result initializes the structure.
+        return unsafe { info.assume_init() }.pbi_status != libc::SZOMB;
+    }
+    // proc_pidinfo can stop reporting an exited child before its zombie PID is
+    // reaped. Ask the system process viewer for the kernel status in that case.
+    let status = std::process::Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("could not query process status");
+    if status.status.success() {
+        let text = std::str::from_utf8(&status.stdout).expect("invalid process status");
+        if let Some(state) = text.trim().chars().next() {
+            return state != 'Z';
+        }
+    }
+    // A failed inspection is not proof of exit unless the kernel says the PID
+    // no longer exists. Permission or other errors must fail the fixture.
+    if unsafe { libc::kill(pid, 0) } == -1 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return false;
+        }
+        panic!("Could not inspect process {pid}: {error}");
+    }
+    panic!("Could not inspect the live process {pid}");
 }
 
 async fn completion_for(
@@ -45,6 +172,7 @@ async fn stopping_one_handle_preserves_another_process_in_the_same_chat() {
     let (sender, mut events) = mpsc::unbounded_channel();
     let manager =
         TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let manager = supervise(manager);
     let mut first = manager
         .launch(request(
             "chat",
@@ -112,6 +240,7 @@ async fn real_process_lifecycle_streams_stops_descendants_and_routes_completion(
     });
     let (event_tx, mut events) = mpsc::unbounded_channel();
     let manager = TaskManager::open(output.path(), permission, event_tx).unwrap();
+    let manager = supervise(manager);
 
     let mut streamed = manager
         .launch(request(
@@ -255,6 +384,7 @@ async fn stopping_a_task_after_the_shell_exits_still_stops_its_child() {
     let (sender, mut events) = mpsc::unbounded_channel();
     let manager =
         TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let manager = supervise(manager);
     let mut task = manager
         .launch(request(
             "chat",
@@ -299,4 +429,66 @@ async fn stopping_a_task_after_the_shell_exits_still_stops_its_child() {
     })
     .await
     .expect("stop did not kill the shell's child");
+}
+
+#[tokio::test]
+async fn child_without_inherited_output_remains_stoppable_after_shell_exits() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager =
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let manager = supervise(manager);
+    let pid_file = project.path().join("child.pid");
+    let task = manager
+        .launch(request(
+            "chat",
+            project.path(),
+            format!(
+                "sleep 5 >/dev/null 2>&1 & echo $! > '{}'; exit 0",
+                pid_file.display()
+            ),
+        ))
+        .await
+        .unwrap();
+    let pid: i32 = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(pid) = fs::read_to_string(&pid_file)
+                .unwrap_or_default()
+                .trim()
+                .parse()
+            {
+                break pid;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("child did not start");
+    assert!(process_is_live(pid));
+    if let Ok(event) = timeout(Duration::from_millis(500), events.recv()).await {
+        // Let this short-lived fixture finish before failing; it may already
+        // have been reparented after the shell exited.
+        let _ = timeout(Duration::from_secs(7), async {
+            while process_is_live(pid) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        panic!("Task completed while its child was still running: {event:?}");
+    }
+    manager.stop("chat", task.task_id).await.unwrap();
+    assert!(
+        completion_for(&mut events, task.task_id)
+            .await
+            .status
+            .stopped
+    );
+    timeout(Duration::from_secs(2), async {
+        while process_is_live(pid) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("stop did not kill the child without inherited output");
 }

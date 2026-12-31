@@ -25,7 +25,6 @@ use tiller_core::{ExchangeStatus, SessionExchange, TaskOffer};
 use tiller_providers::{ChatTools, HarnessSettings, Response, ToolAccess};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
     sync::oneshot,
 };
 
@@ -46,6 +45,9 @@ pub(super) fn enqueue(
     options: &RunOptions,
 ) -> Result<String, String> {
     let chat = &data.chats[index];
+    if chat.imported_interruption.is_some() {
+        return Err("Confirm that the original work has stopped before continuing this imported chat.".into());
+    }
     let id = chat.id.clone();
     if let Some(run) = data.runs.iter().find(|run| {
         run.chat_id == id
@@ -120,20 +122,17 @@ pub(super) fn enqueue(
 }
 
 pub(super) struct Operation {
-    _directory: tempfile::TempDir,
-    listener: UnixListener,
+    transport: super::chat_transport::Listener,
     pub path: PathBuf,
     dispatched: AtomicBool,
 }
 
 impl Operation {
     pub fn open() -> io::Result<Self> {
-        let directory = tempfile::Builder::new().prefix("tiller-chat-").tempdir()?;
-        let path = directory.path().join("workflow.sock");
-        let listener = UnixListener::bind(&path)?;
+        let transport = super::chat_transport::Listener::open()?;
+        let path = transport.path.clone();
         Ok(Self {
-            _directory: directory,
-            listener,
+            transport,
             path,
             dispatched: AtomicBool::new(false),
         })
@@ -196,7 +195,7 @@ enum Request {
     },
 }
 
-async fn read_request(stream: &mut UnixStream) -> Option<Request> {
+async fn read_request(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<Request> {
     let mut payload = String::new();
     tokio::time::timeout(
         Duration::from_secs(2),
@@ -221,7 +220,7 @@ pub(super) async fn serve(
     let mut started = false;
     let mut children = 0;
     for _ in 0..12 {
-        let Ok((mut stream, _)) = operation.listener.accept().await else {
+        let Ok(mut stream) = operation.transport.accept().await else {
             return;
         };
         let output = match read_request(&mut stream).await {
@@ -523,6 +522,7 @@ pub(super) async fn route(
             can_ask: false,
             system_prompt: &settings.router_prompt,
             model: settings.routing_model.as_deref(),
+            require_exact_model: false,
         }),
         |_, _| {},
         |_| {},
@@ -667,6 +667,8 @@ pub(super) struct AgentBrief {
     stable_id: Option<uuid::Uuid>,
     #[serde(skip)]
     team_review: Option<TeamReviewScope>,
+    #[serde(skip)]
+    exact_model: Option<String>,
     #[serde(default)]
     isolated: bool,
     profile: Option<String>,
@@ -691,6 +693,12 @@ pub(super) struct TeamReviewScope {
     pub target_project: String,
     pub reviewer: String,
     pub delivery: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premium_decision: Option<String>,
 }
 
 fn reviewer_goal(brief: &str) -> String {
@@ -701,6 +709,14 @@ fn reviewer_goal(brief: &str) -> String {
 
 /// A team checkpoint gets a deterministic fresh reviewer and delivery. A retry
 /// after a crash can recreate a missing delivery without creating another chat.
+pub(super) fn team_reviewer_id(manager: &str, team_project: &str, team: &str, target_project: &str, task: &str, checkpoint: &str, head: &str) -> uuid::Uuid {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{manager}\0{team_project}\0{team}\0{target_project}\0{task}\0{checkpoint}\0{head}").as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Uuid::from_bytes(bytes)
+}
+
 pub(super) async fn spawn_team_reviewer(
     app: &Arc<App>,
     manager: &str,
@@ -712,18 +728,11 @@ pub(super) async fn spawn_team_reviewer(
     head: &str,
     ticket: &str,
     provider: &str,
+    exact_model: Option<&str>,
     origin_entry: &str,
+    premium_decision: Option<&str>,
 ) -> Result<Value, String> {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(
-        format!(
-            "{manager}\0{team_project}\0{team}\0{target_project}\0{task}\0{checkpoint}\0{head}"
-        )
-        .as_bytes(),
-    );
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    let stable = uuid::Uuid::from_bytes(bytes);
+    let stable = team_reviewer_id(manager, team_project, team, target_project, task, checkpoint, head);
     let reviewer = stable.to_string();
     let scope = TeamReviewScope {
         manager: manager.into(),
@@ -736,6 +745,9 @@ pub(super) async fn spawn_team_reviewer(
         target_project: target_project.into(),
         reviewer: reviewer.clone(),
         delivery: format!("peer:{stable}"),
+        exact_model: exact_model.map(str::to_owned),
+        exact_provider: exact_model.map(|_| provider.to_owned()),
+        premium_decision: premium_decision.map(str::to_owned),
     };
     let registry = app.engine.native_registry();
     let directory = registry.directory(manager).map_err(|e| e.to_string())?;
@@ -763,7 +775,16 @@ pub(super) async fn spawn_team_reviewer(
         {
             return Err("The saved review session no longer matches this task.".into());
         }
-        let saved: TeamReviewScope = serde_json::from_slice(
+        if let Some(expected) = exact_model {
+            let saved_model: (String, String) = serde_json::from_slice(
+                &std::fs::read(registry.directory(&reviewer).map_err(|e| e.to_string())?.join("agent-model.json"))
+                    .map_err(|_| "The saved review model is unavailable")?,
+            ).map_err(|_| "The saved review model is invalid")?;
+            if existing.model != provider || saved_model != (provider.to_owned(), expected.to_owned()) {
+                return Err("The saved review uses a different model. Inspect it before starting another review.".into());
+            }
+        }
+        let mut saved: TeamReviewScope = serde_json::from_slice(
             &std::fs::read(
                 registry
                     .directory(&reviewer)
@@ -773,17 +794,42 @@ pub(super) async fn spawn_team_reviewer(
             .map_err(|_| "Review scope is unavailable")?,
         )
         .map_err(|_| "Invalid review scope")?;
+        // Older exact-model reviews stored the model alongside the scope. Once
+        // that saved model has been checked above, upgrade the scope in place.
+        let upgrade_exact = saved.exact_model.is_none() && saved.exact_provider.is_none() && scope.exact_model.is_some();
+        if upgrade_exact {
+            saved.exact_model = scope.exact_model.clone();
+            saved.exact_provider = scope.exact_provider.clone();
+        }
         if saved != scope {
             return Err("The saved review scope changed.".into());
+        }
+        if upgrade_exact {
+            super::continuity::atomic(&registry.directory(&reviewer).map_err(|e| e.to_string())?.join("team-review.json"),
+                &serde_json::to_vec(&saved).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         }
         let key = format!("peer:{stable}");
         let mail = registry
             .directory(&reviewer)
             .map_err(|e| e.to_string())?
             .join("mail");
-        if !mail.join(format!("{key}.json")).exists()
-            && !mail.join(format!("{key}.received")).exists()
+        if scope.premium_decision.is_some() && mail.parent().is_some_and(|dir| dir.join("premium-dispatch-intent.json").exists()) {
+            use sha2::{Digest, Sha256};
+            let evidence = format!("observed-{:x}.json", Sha256::digest(key.as_bytes()));
+            if !mail.join("recovery").join(evidence).exists() {
+                return Err("This review may still be running or its outcome is unknown. Inspect the reviewer session; no second request was sent.".into());
+            }
+        }
+        if !mail
+            .join(tiller_native_sessions::mail_filename::envelope(&key))
+            .exists()
+            && !mail
+                .join(tiller_native_sessions::mail_filename::receipt(&key))
+                .exists()
         {
+            if matches!(scope.exact_provider.as_deref(), Some("openai-codex" | "claude-code-cli")) {
+                return Err("The previous review delivery is missing. Inspect its session before retrying; no second review was started.".into());
+            }
             registry.enqueue_with(&reviewer,&key,manager,Some(origin_entry),&reviewer_goal(&brief),json!({
                 "assignment":true,"allow_review_edits":false,"role":"reviewer","notify_when_idle":true,
                 "sent_at":super::evidence_now(),"expires_at":super::evidence_now()+86400000
@@ -798,6 +844,7 @@ pub(super) async fn spawn_team_reviewer(
         AgentBrief {
             stable_id: Some(stable),
             team_review: Some(scope),
+            exact_model: exact_model.map(str::to_owned),
             isolated: false,
             profile: None,
             name: format!("Review {}", &reviewer[..8]),
@@ -838,7 +885,9 @@ async fn spawn_agent(
         || brief.name.len() > 80
         || brief.brief.trim().is_empty()
         || brief.brief.len() > 7000
-        || brief.model.as_deref().is_some_and(|m| !model(m))
+        || brief.model.as_deref().is_some_and(|m| !model(m)
+            && !(brief.team_review.is_some() && brief.exact_model.as_deref().is_some_and(tiller_providers::valid_model_id)
+                && (super::team_pulls::is_opencode_go(m) || matches!(m, "openai-codex" | "claude-code-cli"))))
         || tiller_channel::private(&brief.brief)
     {
         return Err(
@@ -902,6 +951,9 @@ async fn spawn_agent(
             "read_memory",
             "notebook_list",
             "inspect_project",
+            "vince_project_context",
+            "vince_task_status",
+            "vince_validate_task",
             "project_roots",
             "background_list",
             "background_output",
@@ -1033,7 +1085,7 @@ async fn spawn_agent(
                 .map_err(|e| e.to_string())?
                 .id
         };
-        if let Some(exact) = profile.as_ref().and_then(|p| p.exact_model.as_ref()) {
+        if let Some(exact) = brief.exact_model.as_ref().or_else(|| profile.as_ref().and_then(|p| p.exact_model.as_ref())) {
             let provider = brief
                 .model
                 .as_deref()
@@ -1093,6 +1145,7 @@ async fn spawn_agent(
         .model
         .or_else(|| profile.as_ref().and_then(|p| p.model.clone()))
         .unwrap_or_else(|| parent.model.clone());
+    child.model_id = brief.exact_model.clone();
     if brief.fork && managed.is_none() {
         child.messages = parent.messages.clone();
         for m in &mut child.messages {
@@ -1156,12 +1209,6 @@ async fn spawn_agent(
         );
         let history = registry.entries(source).map_err(|e| e.to_string())?;
         let entry = history.last().and_then(|e| e["id"].as_str());
-        persist(app, &mut next).map_err(|_| "Could not save the new lane")?;
-        if let Some(checkout) = &mut pending_worktree {
-            checkout.publish();
-        }
-        *data = next;
-        drop(data);
         let mut delivery = json!({"assignment":true,"allow_review_edits":mode=="Build",
             "role":kind,"notify_when_idle":true,"sent_at":super::evidence_now(),"expires_at":super::evidence_now()+86400000});
         if mode == "Build" {
@@ -1169,9 +1216,22 @@ async fn spawn_agent(
             delivery["authority"] =
                 json!({"root":target.cwd,"scope":"reviewed_edits","origin":entry.unwrap_or(&key)});
         }
-        registry
-            .enqueue_with(&id, &key, source, entry, &goal, delivery, false)
-            .map_err(|e| e.to_string())?;
+        // A premium review must have its stable envelope durably recorded
+        // before its chat becomes visible to the wake scheduler. After a
+        // crash, retrying the same key preserves the original envelope.
+        let premium = brief.team_review.as_ref().is_some_and(|scope| scope.premium_decision.is_some());
+        if premium {
+            registry.enqueue_with(&id, &key, source, entry, &goal, delivery.clone(), false).map_err(|e| e.to_string())?;
+        }
+        persist(app, &mut next).map_err(|_| "Could not save the new lane")?;
+        if let Some(checkout) = &mut pending_worktree {
+            checkout.publish();
+        }
+        *data = next;
+        drop(data);
+        if !premium {
+            registry.enqueue_with(&id, &key, source, entry, &goal, delivery, false).map_err(|e| e.to_string())?;
+        }
         app.native_views
             .lock()
             .unwrap()
@@ -1675,6 +1735,9 @@ async fn begin_exchange(
         });
     let waking = native_wake_active(app, target);
     let unresolved_attempt = data.chats[to].pending_attempt.is_some();
+    if data.chats[to].imported_interruption.is_some() {
+        return Err("That imported chat needs its previous work resolved before it can receive another question.".into());
+    }
     let busy = data.chats[to].busy || jobs.contains_key(target) || live_session.is_some() || waking;
     if !busy && (data.chats[to].retry_message.is_some() || data.chats[to].pending_attempt.is_some())
     {
@@ -1863,6 +1926,7 @@ fn launch_exchange(
             reply_limit,
         }),
         None,
+        None,
     );
     answer
 }
@@ -1882,6 +1946,7 @@ pub(super) fn dispatch_queued(
             && !chat.busy
             && chat.retry_message.is_none()
             && chat.pending_attempt.is_none()
+            && chat.imported_interruption.is_none()
     }) else {
         return;
     };
@@ -2116,10 +2181,52 @@ pub(super) fn coordination_notices(data: &Workbench) -> Option<Workbench> {
     next
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod team_review_wake_tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[tokio::test]
+    async fn gateway_reviewer_keeps_the_exact_configured_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let work = temp.path().join("project");
+        fs::create_dir(&work).unwrap();
+        let node = temp.path().join("fake-node");
+        fs::write(&node, "#!/bin/sh\nexec /bin/sleep 4\n").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        let pi = tiller_providers::PiRuntime { node, cli: temp.path().join("pi"), sdk: temp.path().join("sdk"), claude_bridge: temp.path().join("bridge") };
+        let runner = crate::Runner::open_with_pi(&temp.path().join("runtime"), "tiller://app".into(), Some(pi)).unwrap();
+        let app = &runner.app;
+        let registry = app.engine.native_registry();
+        let native = registry.create(&work).unwrap();
+        registry.bind_project(&native.id, "project").unwrap();
+        {
+            let mut data = app.data.lock().await;
+            data.projects.push(serde_json::from_value(json!({"id":"project","name":"Project","root":work})).unwrap());
+            let mut manager = crate::new_chat(native.id.clone(), Some("project".into()));
+            manager.role = tiller_core::SessionRole::Manager;
+            data.chats.push(manager);
+        }
+        let review = spawn_team_reviewer(app, &native.id, "project", "team", "project", "task", "checkpoint", "head", "ticket", "opencode-go", Some("glm-5.3"), "origin", None).await.unwrap();
+        let reviewer = review["chat_id"].as_str().unwrap();
+        let saved: (String, String) = serde_json::from_slice(&fs::read(registry.directory(reviewer).unwrap().join("agent-model.json")).unwrap()).unwrap();
+        assert_eq!(saved, ("opencode-go".into(), "glm-5.3".into()));
+        let data = app.data.lock().await;
+        let child = data.chats.iter().find(|chat| chat.id == reviewer).unwrap();
+        assert_eq!(child.model, "opencode-go");
+        assert_eq!(child.model_id.as_deref(), Some("glm-5.3"));
+        drop(data);
+        assert!(spawn_team_reviewer(app, &native.id, "project", "team", "project", "task", "checkpoint", "head", "ticket", "opencode-go", Some("different"), "origin", None).await.is_err());
+        let premium = spawn_team_reviewer(app, &native.id, "project", "team", "project", "premium-task", "checkpoint", "head", "ticket", "claude-code-cli", Some("approved-claude"), "origin", Some("decision")).await.unwrap();
+        let premium_id = premium["chat_id"].as_str().unwrap();
+        let premium_dir = registry.directory(premium_id).unwrap();
+        let saved: (String, String) = serde_json::from_slice(&fs::read(premium_dir.join("agent-model.json")).unwrap()).unwrap();
+        assert_eq!(saved, ("claude-code-cli".into(), "approved-claude".into()));
+        let scope: TeamReviewScope = serde_json::from_slice(&fs::read(premium_dir.join("team-review.json")).unwrap()).unwrap();
+        assert_eq!(scope.exact_model.as_deref(), Some("approved-claude"));
+        assert_eq!(scope.exact_provider.as_deref(), Some("claude-code-cli"));
+        assert!(spawn_team_reviewer(app, &native.id, "project", "team", "project", "premium-task", "checkpoint", "head", "ticket", "claude-code-cli", Some("different"), "origin", Some("decision")).await.is_err());
+    }
 
     #[tokio::test]
     async fn team_review_acknowledges_durable_work_before_loading_models() {
@@ -2170,7 +2277,9 @@ mod team_review_wake_tests {
                 "head",
                 "ticket",
                 "GPT",
+                None,
                 "origin",
+                None,
             )
         };
         let (first, second) = tokio::time::timeout(Duration::from_secs(2), async {
@@ -2185,7 +2294,9 @@ mod team_review_wake_tests {
         let delivery = first["delivery"].as_str().unwrap();
         let dir = registry.directory(reviewer).unwrap();
         assert!(dir.join("team-review.json").is_file());
-        let mailbox = dir.join("mail").join(format!("{delivery}.json"));
+        let mailbox = dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&delivery));
         let work: Value = serde_json::from_slice(&fs::read(mailbox).unwrap()).unwrap();
         assert_eq!(work["source"], native.id);
         assert_eq!(work["target"], reviewer);
@@ -2196,6 +2307,80 @@ mod team_review_wake_tests {
 mod shown_title_tests {
     use super::super::new_chat;
     use super::*;
+
+    #[tokio::test]
+    async fn imported_interruption_blocks_new_runs_and_peer_delivery_without_losing_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = super::super::Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let mut sender = new_chat("sender".into(), None);
+        let mut recipient = new_chat("recipient".into(), None);
+        recipient.imported_interruption = Some("original-work".into());
+        exchange_message(
+            &mut sender,
+            &recipient,
+            "queued question",
+            "exchange",
+            false,
+            false,
+            ExchangeStatus::Queued,
+            1,
+        );
+        exchange_message(
+            &mut recipient,
+            &sender,
+            "queued question",
+            "exchange",
+            false,
+            true,
+            ExchangeStatus::Queued,
+            1,
+        );
+        {
+            let mut data = app.data.lock().await;
+            data.chats.extend([sender, recipient]);
+            let options = RunOptions {
+                provider: "Claude".into(),
+                mode: "Chat".into(),
+                reviewer: None,
+                delivery: None,
+                references: Vec::new(),
+                reference_context: None,
+            };
+            assert!(
+                enqueue(&mut data, 1, "new task", &options)
+                    .unwrap_err()
+                    .contains("original work")
+            );
+            assert!(data.runs.is_empty());
+            let mut jobs = HashMap::new();
+            dispatch_queued(&app, &mut jobs, &mut data, "recipient");
+            assert!(jobs.is_empty());
+            assert!(data.chats[1].messages.iter().any(|message| {
+                message
+                    .exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.status == ExchangeStatus::Queued)
+            }));
+        }
+        let result = begin_exchange(
+            &app,
+            "sender",
+            "recipient",
+            "new question",
+            &HarnessSettings::default(),
+            None,
+            false,
+            false,
+        )
+        .await;
+        assert!(matches!(result, Err(ref reason) if reason.contains("imported chat")));
+        let data = app.data.lock().await;
+        assert_eq!(
+            data.chats[1].imported_interruption.as_deref(),
+            Some("original-work")
+        );
+    }
 
     #[tokio::test]
     async fn queued_exchange_wakes_on_the_saved_reply() {

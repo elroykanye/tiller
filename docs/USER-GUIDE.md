@@ -64,6 +64,7 @@ The next action depends on what Tiller could establish about that attempt.
 | No reply for two minutes | Check the last tool step. A quiet task can still be running. Use **Stop** to interrupt it, or **Retry** if offered and safe. |
 | **Retry in this chat** | The initial task did not start or finish successfully. This sends its saved request as a chat message. The original run and its verification record stay unchanged. |
 | **Retry reply** | Retry the interrupted follow-up. Tiller keeps the earlier attempt and any partial reply. |
+| **Try another model** | Choose an available GPT or Claude model for this one retry. Review what will be sent and any possible charges, then approve or continue without changing. Your chat's selected model stays the same. |
 | **Continue without replay** | Local work ended, but the outcome is unknown. Check the project first, then choose **Continue** to proceed without sending that request again. Queued messages may still run. |
 | Delivery unconfirmed | Use **Open session history** and check the sender's results. Tiller has not automatically resent the message. |
 
@@ -103,6 +104,10 @@ Pi can read files outside the project. Tiller blocks known credential locations,
 For access beyond the project, inspect **Settings → Project overrides**. Grant **Edit** or **Run** only for the directories that need it. Removing a grant does not prevent ordinary file reads.
 
 ## Teams
+
+With OpenCode Go connected, **Recommended** offers a manager, a Build lane and a separate Review lane using available Go models. Check the displayed models and edit them before creating the team. If a preferred model is missing, Tiller shows the available choice instead. An independent review needs two recognised model vendors and real review evidence. If no configured Go reviewer is available, the team can ask you to approve one available GPT or Claude model for that task's current checkpoint. The decision shows that project context will be sent and charges or plan usage may apply. You can continue without the premium review. Tiller will not switch to a premium model without your choice, and an approval for an older checkpoint cannot authorize a new one.
+
+On Linux, Tiller includes a private Vince helper and Python runtime. Agents can inspect the open project or Tiller's private Vince store without setting up an MCP server. A ledger status is recorded evidence, not proof that a test ran or a review passed.
 
 Use a team when you want separate sessions to build and review a change. The manager coordinates the work. Each lane has a model, permissions and a working copy.
 
@@ -175,6 +180,12 @@ Press **Ctrl+,** and search for a setting by name.
 ### Stay signed in
 
 Tiller uses the Linux desktop keyring for saved provider keys. If it is locked, unlock it and check **Accounts** again. Install only trusted Pi extensions, since they run inside Pi and can access keys in memory. See [provider key protection](../SECURITY.md#provider-keys-what-is-protected-and-what-is-not).
+
+### Connect OpenCode Go
+
+In **Accounts**, find **OpenCode Go** and select **Connect**. Open the linked OpenCode Console, select a workspace with a Go subscription, and create a personal API key from the account menu. Paste the key into Tiller and save it. The key stays in your system keyring; Tiller refreshes Pi's available models after saving. Select an OpenCode Go model in the chat model menu.
+
+The bundled Pi supports an API key for this provider, not a browser-only sign-in. OpenCode's separate setup CLI also imports workspace policies, tools and settings; Tiller does not run it. Go and OpenCode's pay-as-you-go provider are separate choices. Saving a key does not verify its validity or subscription: if a request fails, check the workspace, subscription and key in OpenCode Console. If no Go models appear, refresh the provider list and check your Pi version.
 
 ## Back up a workspace
 

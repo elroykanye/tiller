@@ -1,6 +1,32 @@
 //! Project-adjacent continuity records. Migration never deletes the legacy copy.
 use super::*;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+#[cfg(unix)]
+fn directory_identity(path: &FsPath) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other("Expected a directory"));
+    }
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn directory_identity(path: &FsPath) -> io::Result<(u64, u64)> {
+    let (volume, index) = tiller_native_sessions::windows_private_dir::directory_identity(path)?;
+    Ok((u64::from(volume), index))
+}
+
+#[cfg(unix)]
+fn create_private_directory(path: &FsPath) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(windows)]
+fn create_private_directory(path: &FsPath) -> io::Result<()> {
+    tiller_native_sessions::windows_private_dir::create_new(path).map(drop)
+}
 
 fn key(project: &str) -> String {
     format!("{:x}", Sha256::digest(project.as_bytes()))
@@ -15,22 +41,18 @@ fn pointer(runtime: &FsPath, project: &str) -> PathBuf {
 }
 fn marker(path: &FsPath) -> io::Result<Value> {
     let marker_path = path.join(".tiller-records.json");
-    let metadata = fs::symlink_metadata(&marker_path)?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > 4096 {
-        return Err(io::Error::other("The project records marker is invalid"));
-    }
-    Ok(serde_json::from_slice(&fs::read(marker_path)?)?)
+    let bytes = tiller_native_sessions::read_single_link_limited(&marker_path, 4096)
+        .map_err(|_| io::Error::other("The project records marker is invalid"))?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 pub(super) fn resolve(runtime: &FsPath, project: &str) -> io::Result<PathBuf> {
     let location = pointer(runtime, project);
-    match fs::symlink_metadata(&location) {
-        Ok(meta) if meta.is_file() && meta.nlink() == 1 && meta.len() <= 4096 => {}
-        Ok(_) => return Err(io::Error::other("The records location pointer is invalid")),
+    let bytes = match tiller_native_sessions::read_single_link_limited(&location, 4096) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(legacy(runtime, project)),
-        Err(e) => return Err(e),
-    }
-    let bytes = fs::read(location)?;
+        Err(_) => return Err(io::Error::other("The records location pointer is invalid")),
+    };
     let value: Value = serde_json::from_slice(&bytes)?;
     let path = FsPath::new(
         value["path"]
@@ -38,12 +60,13 @@ pub(super) fn resolve(runtime: &FsPath, project: &str) -> io::Result<PathBuf> {
             .ok_or_else(|| io::Error::other("Invalid record location"))?,
     );
     let meta = fs::symlink_metadata(path)?;
+    let identity = directory_identity(path)?;
     if !path.is_absolute()
         || !meta.is_dir()
         || path.canonicalize()? != path
         || value["project"] != project
-        || value["device"].as_u64() != Some(meta.dev())
-        || value["inode"].as_u64() != Some(meta.ino())
+        || value["device"].as_u64() != Some(identity.0)
+        || value["inode"].as_u64() != Some(identity.1)
     {
         return Err(io::Error::other(
             "The project records folder changed or is unavailable",
@@ -59,13 +82,42 @@ pub(super) fn resolve(runtime: &FsPath, project: &str) -> io::Result<PathBuf> {
 }
 
 fn git_root(path: &FsPath) -> Option<PathBuf> {
-    let out = std::process::Command::new("/usr/bin/git")
-        .args(["-C", path.to_str()?, "rev-parse", "--show-toplevel"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", "/nonexistent")
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = std::process::Command::new("/usr/bin/git");
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", "/nonexistent")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH")?)
+            .filter(|directory| directory.is_absolute())
+            .collect();
+        let git = paths
+            .iter()
+            .map(|directory| directory.join("git.exe"))
+            .find(|candidate| candidate.is_file())?
+            .canonicalize()
+            .ok()?;
+        let mut command = std::process::Command::new(git);
+        command
+            .env_clear()
+            .env("PATH", std::env::join_paths(paths).ok()?)
+            .env("GIT_CONFIG_GLOBAL", "NUL");
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        command
+    };
+    let out = command
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--show-toplevel"])
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stderr(Stdio::null())
         .output()
@@ -76,7 +128,7 @@ fn git_root(path: &FsPath) -> Option<PathBuf> {
     PathBuf::from(
         std::str::from_utf8(&out.stdout)
             .ok()?
-            .trim_end_matches('\n'),
+            .trim_end_matches(['\r', '\n']),
     )
     .canonicalize()
     .ok()
@@ -116,9 +168,8 @@ fn copy_missing(source: &FsPath, destination: &FsPath) -> io::Result<()> {
             && (existing.is_symlink()
                 || (kind.is_dir() && !existing.is_dir())
                 || (kind.is_file()
-                    && (!existing.is_file()
-                        || existing.nlink() != 1
-                        || existing.len() > 16 * 1024 * 1024)))
+                    && tiller_native_sessions::read_single_link_limited(&target, 16 * 1024 * 1024)
+                        .is_err()))
         {
             return Err(io::Error::other(
                 "The destination contains an unexpected file or symlink",
@@ -128,15 +179,14 @@ fn copy_missing(source: &FsPath, destination: &FsPath) -> io::Result<()> {
             fs::create_dir_all(&target)?;
             copy_missing(&source, &target)?;
         } else if kind.is_file() {
-            let meta = fs::symlink_metadata(&source)?;
-            if meta.nlink() != 1 || meta.len() > 16 * 1024 * 1024 {
-                return Err(io::Error::other(
-                    "A legacy record is linked or too large to migrate safely",
-                ));
-            }
-            let bytes = fs::read(&source)?;
+            let bytes = tiller_native_sessions::read_single_link_limited(&source, 16 * 1024 * 1024)
+                .map_err(|_| {
+                    io::Error::other("A legacy record is linked or too large to migrate safely")
+                })?;
             if target.exists() {
-                if fs::read(&target)? != bytes {
+                if tiller_native_sessions::read_single_link_limited(&target, 16 * 1024 * 1024)?
+                    != bytes
+                {
                     return Err(io::Error::other(
                         "Existing project records differ from the legacy copy",
                     ));
@@ -167,7 +217,7 @@ pub(super) fn ensure(runtime: &FsPath, project: &str, root: &FsPath) -> io::Resu
     }
     let folder = parent.join(format!(".tiller-records-{}", &key(project)[..16]));
     if !folder.exists() {
-        fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        create_private_directory(&folder)?;
         let marker = json!({"version":1,"project":project,"id":Uuid::new_v4().to_string()});
         continuity::atomic(
             &folder.join(".tiller-records.json"),
@@ -188,7 +238,8 @@ pub(super) fn ensure(runtime: &FsPath, project: &str, root: &FsPath) -> io::Resu
         ));
     }
     copy_missing(&legacy(runtime, project), &folder)?;
-    let record = json!({"version":1,"project":project,"path":folder,"device":meta.dev(),"inode":meta.ino(),"id":marker["id"]});
+    let (device, inode) = directory_identity(&folder)?;
+    let record = json!({"version":1,"project":project,"path":folder,"device":device,"inode":inode,"id":marker["id"]});
     continuity::atomic(&pointer(runtime, project), &serde_json::to_vec(&record)?)?;
     resolve(runtime, project)
 }
@@ -203,6 +254,7 @@ mod tests {
         let runtime = root.path().join("runtime");
         fs::create_dir(&project).unwrap();
         fs::create_dir(&runtime).unwrap();
+        let project = project.canonicalize().unwrap();
         assert!(
             std::process::Command::new("git")
                 .args(["init", "-q"])
@@ -233,6 +285,8 @@ mod tests {
         fs::create_dir(&parent).unwrap();
         fs::create_dir(&nested).unwrap();
         fs::create_dir(&runtime).unwrap();
+        let parent = parent.canonicalize().unwrap();
+        let nested = nested.canonicalize().unwrap();
         for dir in [&parent, &nested] {
             assert!(
                 std::process::Command::new("git")
@@ -249,6 +303,7 @@ mod tests {
         );
         let standalone = root.path().join("standalone");
         fs::create_dir(&standalone).unwrap();
+        let standalone = standalone.canonicalize().unwrap();
         assert!(
             std::process::Command::new("git")
                 .args(["init", "-q"])

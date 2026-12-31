@@ -379,6 +379,39 @@ test('a mail spool survives owner exit after in-memory admission and is not repl
   }
 });
 
+test('premium review records its provider-owned start before settlement and rejects a different operation',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'tiller-premium-start-'));
+  const dir=join(root,'session'), handlers=new Map(), history=[];
+  const key='peer:00000000-0000-4000-8000-000000000004';
+  const operation='00000000-0000-4000-8000-000000000003';
+  let admitted;
+  const server=createServer(socket=>socket.once('data',()=>socket.end('{"result":{"allowed":true}}\n')));
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(join(root,'service.sock'),resolve));
+  const pi={registerTool(){},registerCommand(){},appendEntry(){},on(name,handler){handlers.set(name,[...(handlers.get(name)??[]),handler]);},
+    async sendMessageAccepted(message){admitted=message;}};
+  const context={isIdle:()=>true,sessionManager:{getSessionId:()=>'session',getEntries:()=>history,getBranch:()=>history,
+    getLeafId:()=>history.at(-1)?.id??'entry',getSessionFile:()=>undefined},ui:{notify(){}}};
+  try{
+    installMail(pi,{dir,epoch:'fixture'});
+    await writeFile(join(dir,'team-review.json'),JSON.stringify({premiumDecision:'decision',delivery:key}));
+    for(const handler of handlers.get('session_start'))handler({},context);
+    const staged=join(dir,'mail','.premium.tmp');
+    await writeFile(staged,JSON.stringify({version:1,key,target:'session',source:'manager',text:'Review'}));
+    await rename(staged,join(dir,'mail',key+'.json'));
+    for(let n=0;n<100&&!admitted;n++)await delay(10);
+    assert.ok(admitted);
+    const item={key,nonce:admitted.details.tillerMailNonce};
+    process.emit('tiller:mail-started',{operationId:operation,deliveries:[item]});
+    const path=join(dir,'mail','recovery',`started-${createHash('sha256').update(key).digest('hex')}.json`);
+    assert.ok(existsSync(path));
+    assert.throws(()=>process.emit('tiller:mail-started',{operationId:'00000000-0000-4000-8000-000000000005',deliveries:[item]}),/identity changed/);
+  }finally{
+    for(const handler of handlers.get('session_shutdown')??[])handler();
+    await new Promise(resolve=>server.close(resolve));
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
 test('a closing headless owner leaves new mail for its successor',async()=>{
   const root=await mkdtemp(join(tmpdir(),'tiller-mail-'));
   const dir=join(root,'session');

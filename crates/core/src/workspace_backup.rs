@@ -134,6 +134,20 @@ fn history_usage(sample: Value) -> Option<Value> {
 }
 
 fn strip_runtime_links(data: &mut Workbench) {
+    let uncertain: HashSet<String> = data
+        .runs
+        .iter()
+        .filter(|run| {
+            matches!(
+                run.status.as_str(),
+                "Queued" | "Running" | "Checking" | "Delivering"
+            ) || run.stop_intent.is_some()
+                || run.initial_retry_stop.is_some()
+                || run.cleanup_unknown
+                || run.supervised_inflight
+        })
+        .map(|run| run.chat_id.clone())
+        .collect();
     for project in &mut data.projects {
         // Filesystem grants are local authority, not portable workspace history.
         project.extra_roots.clear();
@@ -143,10 +157,28 @@ fn strip_runtime_links(data: &mut Workbench) {
         project.routing = Default::default();
     }
     for chat in &mut data.chats {
+        if chat.busy
+            || chat.pending_attempt.is_some()
+            || chat.imported_interruption.is_some()
+            || uncertain.contains(&chat.id)
+        {
+            // Do not export a live session's identifiers or claim its work stopped.
+            chat.imported_interruption = Some("unresolved".into());
+        }
         chat.busy = false;
         chat.reply_session = None;
         chat.retry_message = None;
+        chat.pending_attempt = None;
+        chat.imported_interruption_ack = None;
+        chat.attempt_settlements.clear();
+        chat.completed_attempts.clear();
         for message in &mut chat.messages {
+            message.attempt_id = None;
+            message.native_entry = None;
+            message.native_text_bytes = None;
+            message.turn_permissions = None;
+            message.recovery_of_run = None;
+            message.recovery_run_event_count = None;
             message.request_id = None;
             message.task_offer = None;
             message
@@ -168,6 +200,16 @@ fn strip_runtime_links(data: &mut Workbench) {
         }
     }
     for run in &mut data.runs {
+        run.cleanup_unknown = false;
+        run.supervised_inflight = false;
+        run.initial_generation = None;
+        run.initial_dispatched = false;
+        run.initial_prompt_digest = None;
+        run.initial_terminal = None;
+        run.initial_retry_claim = None;
+        run.initial_retry_stop = None;
+        run.stop_intent = None;
+        run.stop_receipts.clear();
         run.queue_order = None;
         run.references
             .retain(|reference| reference.reviewed_image().is_none());
@@ -214,6 +256,35 @@ mod tests {
         .unwrap();
         let restored = decode(&untrusted).unwrap();
         assert!(restored.projects[0].extra_roots.is_empty());
+    }
+
+    #[test]
+    fn backup_keeps_uncertainty_but_not_old_process_authority() {
+        let live: Workbench = serde_json::from_value(json!({
+            "chats":[{"id":"c","title":"Work","model":"GPT","busy":true,
+                "pending_attempt":{"dispatch_id":"old-dispatch","request_id":"old-request","message_index":0,"transcript_id":"old-session"},
+                "completed_attempts":[{"dispatch_id":"done","request_id":"done-request"}],
+                "messages":[{"speaker":"You","text":"Please edit the file","request_id":"old-request","native_entry":"old-entry","native_text_bytes":20,"attempt_id":"old-dispatch"}]}],
+            "runs":[{"id":"r","chat_id":"c","goal":"Edit","model":"GPT","status":"Running","checks":"","before":"","after":"","events":[],
+                "cleanup_unknown":true,"supervised_inflight":true,"stop_intent":{"generation":"old-generation","operation_id":"old-operation","transcript_id":"old-session"}}]
+        })).unwrap();
+        let bytes = encode(&live).unwrap();
+        let state = decode(&bytes).unwrap();
+        let chat = &state.chats[0];
+        assert_eq!(chat.imported_interruption.as_deref(), Some("unresolved"));
+        assert!(chat.pending_attempt.is_none() && chat.completed_attempts.is_empty());
+        assert_eq!(chat.messages[0].text, "Please edit the file");
+        assert!(chat.messages[0].native_entry.is_none() && chat.messages[0].attempt_id.is_none());
+        assert!(
+            state.runs[0].stop_intent.is_none()
+                && !state.runs[0].cleanup_unknown
+                && !state.runs[0].supervised_inflight
+        );
+        assert!(
+            live.chats[0].pending_attempt.is_some(),
+            "export must not change the active workspace"
+        );
+        assert!(!String::from_utf8(bytes).unwrap().contains("old-session"));
     }
 
     #[test]

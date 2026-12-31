@@ -1,9 +1,17 @@
 // The chats home composer: the folder, model and mode choices and Start chat share one row.
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from './test-render';
+import { fireEvent, render, screen } from './test-render';
 import { ChatsHome } from './chats-home';
 
 describe('the chats home composer row', () => {
+  it('offers review before file edits for a new chat', () => {
+    const onMode = vi.fn();
+    render(<ChatsHome folder="project" where="folder" onWhere={vi.fn()} text="" onText={vi.fn()}
+      models={[]} pick={{ provider: 'openai-codex', id: null }} onPick={vi.fn()}
+      mode="allow_all" onMode={onMode} modeAvailable busy={false} error={null} onStart={vi.fn()} chats={[]} onOpen={vi.fn()} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Ask before edits' }));
+    expect(onMode).toHaveBeenCalledWith('ask_edits');
+  });
   it('draws the model as the composer chip, so Start chat stays on the row (preview 14 Dec)', () => {
     // Preview 3245ba7: the 280px field-style picker pushed Start chat onto a second line of the 760px composer.
     render(<ChatsHome folder="pi-workbench-int" where="folder" onWhere={vi.fn()} text="" onText={vi.fn()}

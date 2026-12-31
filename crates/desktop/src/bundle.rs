@@ -1,6 +1,13 @@
 use flate2::read::GzDecoder;
-use std::{env, fs, io, os::unix::fs::DirBuilderExt, path::Path};
+use std::{env, fs, io, path::Path};
 use tiller_server::PiRuntime;
+
+#[cfg(unix)]
+#[path = "bundle_unix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "bundle_windows.rs"]
+mod platform;
 
 const ID: &str = env!("TILLER_PI_BUNDLE_ID");
 pub static PI_ARCHIVE: &[u8] = include_bytes!(concat!(
@@ -12,10 +19,7 @@ pub static PI_ARCHIVE: &[u8] = include_bytes!(concat!(
 
 pub fn install(state: &Path) -> io::Result<PiRuntime> {
     let cache = state.join("bundles");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&cache)?;
+    let _cache_guard = platform::create_cache(&cache)?;
     let cache = cache.canonicalize()?;
     let root = cache.join(ID);
     let lock = fs::OpenOptions::new()
@@ -25,27 +29,28 @@ pub fn install(state: &Path) -> io::Result<PiRuntime> {
         .open(cache.join("install.lock"))?;
     lock.lock()?;
     if !root.is_dir() {
+        #[cfg(windows)]
+        super::bundle_archive::validate_windows(PI_ARCHIVE)?;
         let stage = cache.join(format!(".{ID}-unpacking"));
-        if stage.is_dir() {
-            fs::remove_dir_all(&stage)?;
+        platform::remove_stale_stage(&stage)?;
+        {
+            let _stage_guard = platform::create_stage(&stage)?;
+            tar::Archive::new(GzDecoder::new(PI_ARCHIVE)).unpack(&stage)?;
         }
-        fs::DirBuilder::new().mode(0o700).create(&stage)?;
-        tar::Archive::new(GzDecoder::new(PI_ARCHIVE)).unpack(&stage)?;
+        // The cache guard and install lock remain held across the rename.
         fs::rename(stage, &root)?;
     }
-    let architecture = match env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        _ => {
-            return Err(io::Error::other(
-                "Bundled Pi supports Linux x86-64 and ARM64.",
-            ));
-        }
-    };
+    let _root_guard = platform::verify_root(&root)?;
     let modules = root.join("node_modules");
+    #[cfg(windows)]
+    if !modules.join("tiller-native-writer/writer.node").is_file() {
+        return Err(io::Error::other(
+            "The bundled Windows session writer is missing.",
+        ));
+    }
     let pi = modules.join("@earendil-works/pi-coding-agent/dist");
     let runtime = PiRuntime {
-        node: modules.join(format!("node-linux-{architecture}/bin/node")),
+        node: super::bundle_layout::node(&modules, env::consts::OS, env::consts::ARCH)?,
         cli: pi.join("bundle/cli.js"),
         sdk: pi.join("index.js"),
         claude_bridge: modules.join("claude-code-pi/src/index.ts"),

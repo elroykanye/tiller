@@ -8,7 +8,7 @@ import { StateSymbol } from './frame-parts';
 import { envLabel, LANE_SYMBOL, laneDisplayState, laneModelName, STATE_LABEL } from './team-model';
 import classes from './frame.module.css';
 
-export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoard, onOpenNeeds, onOpenLane, onAddLane, onNewTeam }: {
+export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoard, onOpenNeeds, onOpenLane, onAddLane, onNewTeam, addingLane = false, addLaneError }: {
   team: Team | null;
   /** Decisions waiting on you across the shown team (the same count the bell uses). */
   decisions: number;
@@ -19,6 +19,8 @@ export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoa
   onOpenLane: (laneId: string) => void;
   onAddLane: () => void;
   onNewTeam: () => void;
+  addingLane?: boolean;
+  addLaneError?: string | null;
 }) {
   if (!team) {
     return (
@@ -57,9 +59,10 @@ export function SideTeam({ team, decisions, onBoard, selectedLaneId, onToggleBoa
           </UnstyledButton>
         );
       })}
-      <UnstyledButton className={`${classes.task} ${classes.addRow}`} onClick={onAddLane}>
-        <span className={classes.taskTitle}><Plus size={16} aria-hidden="true" className={classes.rowIcon} />Add lane</span>
+      <UnstyledButton className={`${classes.task} ${classes.addRow}`} onClick={onAddLane} disabled={addingLane} aria-busy={addingLane}>
+        <span className={classes.taskTitle}><Plus size={16} aria-hidden="true" className={classes.rowIcon} />{addingLane ? 'Adding lane…' : 'Add lane'}</span>
       </UnstyledButton>
+      {addLaneError && <p className="c-chan-err" role="alert">{addLaneError}</p>}
     </section>
   );
 }

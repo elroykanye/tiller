@@ -86,6 +86,13 @@ function claudeBin(): string {
   return process.env.CLAUDE_CODE_PI_BIN?.trim() || "claude";
 }
 
+// Tiller resolves a standard Windows npm shim to its JS entry point. Running
+// it with the bundled Node keeps arguments separate and never invokes cmd.exe.
+function claudeInvocation(args: string[]): [string, string[]] {
+  const script = process.platform === "win32" ? process.env.CLAUDE_CODE_PI_SCRIPT : undefined;
+  return script ? [process.execPath, [script, ...args]] : [claudeBin(), args];
+}
+
 /** Quote a value for the copy-paste commands we print; spawn() itself never goes through a shell. */
 function shellQuote(value: string): string {
   return /^[\w./:+,-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
@@ -591,7 +598,10 @@ function stageSystemPrompt(prompt: string): string {
   const existing = stagedSystemPrompts.get(digest);
   if (existing) return existing;
   if (!systemPromptDirectory) {
-    const directory = mkdtempSync(join(tmpdir(), "tiller-claude-prompt-"));
+    // Tiller supplies a private ACL-protected root on Windows, where mode bits
+    // alone cannot make files in the system temporary directory private.
+    const root = process.platform === "win32" ? process.env.TILLER_CLAUDE_PROMPT_ROOT || tmpdir() : tmpdir();
+    const directory = mkdtempSync(join(root, "tiller-claude-prompt-"));
     systemPromptDirectory = directory;
     process.once("exit", () => {
       try { rmSync(directory, { recursive: true, force: true }); } catch { /* process is already exiting */ }
@@ -690,7 +700,8 @@ function runCapture(
   timeoutMs = STATUS_TIMEOUT_MS,
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(claudeBin(), args, {
+    const [executable, actualArgs] = claudeInvocation(args);
+    const child = spawn(executable, actualArgs, {
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       env: { ...process.env },
     });
@@ -983,7 +994,8 @@ function streamClaudeCode(
       const detached = process.platform !== "win32";
       const args = buildClaudeArgs(model.id, reasoning, useStreamJson);
       args.push("--append-system-prompt-file", stageSystemPrompt(buildSystemPrompt(context)));
-      const child = spawn(claudeBin(), args, {
+      const [executable, actualArgs] = claudeInvocation(args);
+      const child = spawn(executable, actualArgs, {
         stdio: ["pipe", "pipe", "pipe"],
         env: { ...process.env },
         detached,
@@ -1048,13 +1060,19 @@ function streamClaudeCode(
       });
       // A closed leader does not prove that descendants in its group have gone.
       await waitForTurnGroupExit(child);
+      const windowsJob = process.platform === "win32" && process.env.TILLER_CLAUDE_JOB_OWNED === "1";
+      if (stopping && process.platform !== "linux" && !windowsJob) {
+        throw new StopTerminationUnconfirmed("Claude stopped, but this platform could not confirm descendant cleanup.");
+      }
       settled = true;
       if (timer) clearTimeout(timer);
       options?.signal?.removeEventListener("abort", abort);
 
       if (options?.signal?.aborted && stopping) {
         abortedSafely = true;
-        throw new Error("Request aborted after provider process group exited.");
+        throw new Error(windowsJob
+          ? "Request aborted; Windows job cleanup is pending."
+          : "Request aborted after provider process group exited.");
       }
       if (timedOut) throw new Error(`claude -p timed out after ${timeout}ms`);
 

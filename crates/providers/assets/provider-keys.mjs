@@ -1,20 +1,37 @@
-// Provider API keys reach Pi in memory only (16 Dec). Tiller writes them as one JSON object to an inherited pipe on
-// fd 3 and names that fd in TILLER_PROVIDER_KEYS_FD. This module is the preload's first import, so it reads and closes
-// the fd before any other code runs and before Pi can start a child process: no shell, bwrap sandbox or MCP server
-// inherits the fd, and the keys never enter the environment or a file. Pi's credential store then answers from memory.
-import {closeSync, readFileSync} from 'node:fs';
+// This preload reads the keys before Pi can start a child process. Unix uses an inherited fd 3; Windows can use an
+// exact-length frame on stdin and leave the following RPC input untouched. Only the frame length enters the environment;
+// key values stay in the pipe and memory. Pi's credential store then answers from memory.
+import {closeSync, readFileSync, readSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const keys = new Map();
 const marker = process.env.TILLER_PROVIDER_KEYS_FD;
+const stdinMarker = process.env.TILLER_PROVIDER_KEYS_STDIN_BYTES;
 delete process.env.TILLER_PROVIDER_KEYS_FD;
-if (marker !== undefined) {
-  if (marker !== '3') throw Error('Tiller passes provider keys on fd 3 only.');
+delete process.env.TILLER_PROVIDER_KEYS_STDIN_BYTES;
+if (marker !== undefined || stdinMarker !== undefined) {
+  if (marker !== undefined && stdinMarker !== undefined) throw Error('Tiller sent conflicting provider key transports.');
   let text;
-  try {
-    text = readFileSync(3, 'utf8');
-  } finally {
-    try { closeSync(3); } catch {}
+  if (stdinMarker !== undefined) {
+    if (!/^[1-9][0-9]{0,4}$/.test(stdinMarker) || Number(stdinMarker) > 60000) {
+      throw Error('Tiller sent an invalid provider key frame.');
+    }
+    const frame = Buffer.alloc(Number(stdinMarker));
+    let offset = 0;
+    while (offset < frame.length) {
+      const count = readSync(0, frame, offset, frame.length - offset, null);
+      if (count === 0) throw Error('Tiller sent an incomplete provider key frame.');
+      offset += count;
+    }
+    text = frame.toString('utf8');
+    frame.fill(0);
+  } else {
+    if (marker !== '3') throw Error('Tiller passes provider keys on fd 3 only.');
+    try {
+      text = readFileSync(3, 'utf8');
+    } finally {
+      try { closeSync(3); } catch {}
+    }
   }
   const parsed = JSON.parse(text || '{}');
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Tiller sent unreadable provider keys.');

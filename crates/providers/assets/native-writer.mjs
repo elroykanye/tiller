@@ -3,10 +3,46 @@ import {
   closeSync, constants, existsSync, fsyncSync, ftruncateSync, linkSync, mkdirSync, openSync,
   fstatSync, lstatSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import {basename, dirname, join} from 'node:path';
+import {basename, dirname, isAbsolute, join, toNamespacedPath} from 'node:path';
+import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {compactionProviders} from './pi-compaction-usage.mjs';
+
+function processStart(pid) {
+  if (process.platform === 'linux') {
+    const identity = readFileSync('/proc/' + pid + '/stat','utf8').split(') ').at(-1).split(' ')[19];
+    if (!/^\d+$/.test(identity || '')) throw Error('Tiller could not identify the session writer.');
+    return identity;
+  }
+  const helper = process.env.TILLER_NATIVE_IDENTITY_HELPER;
+  if (!helper) throw Error('Tiller could not identify the session writer.');
+  const result = spawnSync(helper, ['--internal-process-identity', String(pid)],
+    {encoding:'utf8', timeout:3000, maxBuffer:1024, windowsHide:true});
+  const identity = result.stdout?.trim();
+  if (result.status !== 0 || !/^(?:macos:\d+:\d+|windows:\d+)$/.test(identity || ''))
+    throw Error('Tiller could not identify the session writer.');
+  return identity;
+}
+
+function lockDescriptor(fd) {
+  if (process.platform === 'linux')
+    return spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',fd]}).status === 0;
+  if (process.platform === 'darwin' && process.env.TILLER_NATIVE_IDENTITY_HELPER)
+    return spawnSync(process.env.TILLER_NATIVE_IDENTITY_HELPER, ['--internal-native-writer-lock'],
+      {stdio:['ignore','ignore','ignore',fd], timeout:3000}).status === 0;
+  throw Error('Tiller could not lock this native session on this platform.');
+}
+
+function sameWindowsDirectory(left,right) {
+  const a=statSync(left,{bigint:true}), b=statSync(right,{bigint:true});
+  if(!a.isDirectory() || !b.isDirectory())return false;
+  if(a.dev!==0n && b.dev!==0n && a.ino!==0n && b.ino!==0n)
+    return a.dev===b.dev && a.ino===b.ino;
+  // Some filesystems do not expose stable file IDs. Exact canonical names
+  // still establish equality without merging case-sensitive paths.
+  return toNamespacedPath(realpathSync(left))===toNamespacedPath(realpathSync(right));
+}
 
 function durableFile(path, bytes, replace) {
   const stage = path + '.tmp-' + randomUUID();
@@ -56,20 +92,51 @@ function recoverTail(path) {
 
 export function installNativeWriter(Manager, dir, surface) {
   dir = realpathSync(dir);
-  const {id, cwd, version} = JSON.parse(readFileSync(join(dir, 'session.json'), 'utf8'));
-  if (version !== 1 || basename(dir) !== id || realpathSync(process.cwd()) !== cwd)
+  const inherited = process.env.TILLER_ADMISSION_FD;
+  const expectedAttempt = process.env.TILLER_ADMISSION_ATTEMPT;
+  let windowsAddon, windowsLease;
+  if (process.platform === 'win32') {
+    if (inherited !== undefined) throw Error('This session reservation cannot be transferred on Windows.');
+    const addonPath = process.env.TILLER_NATIVE_WRITER_ADDON;
+    if (!addonPath || !isAbsolute(addonPath)) throw Error('The Windows session writer is unavailable.');
+    windowsAddon = createRequire(import.meta.url)(addonPath);
+    windowsLease = windowsAddon.lock(dir);
+    // Label operations may discard the returned object; keep the reservation
+    // alive until this Node process exits, including across garbage collection.
+    globalThis[Symbol.for('tiller.native.windows.lease')] = windowsLease;
+  }
+  delete process.env.TILLER_ADMISSION_FD;
+  delete process.env.TILLER_ADMISSION_ATTEMPT;
+  const readMetadata = name => windowsAddon ? windowsAddon.readSession(windowsLease,name) : readFileSync(join(dir,name),'utf8');
+  const pathExists = path => { try { lstatSync(path); return true; } catch (error) { if (error?.code === 'ENOENT') return false; throw error; } };
+  const save = (path, bytes, replace) => {
+    if (!windowsAddon) return durableFile(path, bytes, replace);
+    const parent=dirname(path);
+    let name;
+    if(sameWindowsDirectory(parent,dir))name=basename(path);
+    else if(basename(parent)==='usage-pending' && sameWindowsDirectory(dirname(parent),dir))
+      name=join('usage-pending',basename(path));
+    else throw Error('Open another managed session through Tiller.');
+    return windowsAddon.saveSession(windowsLease,name,bytes,replace);
+  };
+  const {id, cwd, version} = JSON.parse(readMetadata('session.json'));
+  if (version !== 1 || basename(dir) !== id)
+    throw Error('The managed session identity is invalid.');
+  if (process.platform === 'win32') {
+    // Rust can store a verbatim Windows path while Node returns a DOS path.
+    // Compare the actual directories, not their differently formatted names.
+    if(!sameWindowsDirectory(process.cwd(),cwd))
+      throw Error('The managed session belongs to another project.');
+  } else if (realpathSync(process.cwd()) !== cwd) {
     throw Error('The managed session belongs to another project.');
+  }
   // The outer reservation is distinct from Pi's writer.lock. A supervised
   // launch inherits the helper's open file description; every other managed
   // writer obtains its own exclusive reservation before opening Pi history.
   const admissionPath = join(dir, 'admission.lock');
   const unresolvedPath = join(dir, 'admission-unresolved.json');
-  const inherited = process.env.TILLER_ADMISSION_FD;
-  const expectedAttempt = process.env.TILLER_ADMISSION_ATTEMPT;
-  delete process.env.TILLER_ADMISSION_FD;
-  delete process.env.TILLER_ADMISSION_ATTEMPT;
-  let admission;
-  if (inherited !== undefined) {
+  let admission, fd;
+  if (!windowsAddon && inherited !== undefined) {
     if (!/^[0-9]+$/.test(inherited) || !expectedAttempt) throw Error('Invalid session reservation.');
     admission = Number(inherited);
     if (!Number.isSafeInteger(admission) || admission < 4) throw Error('Invalid session reservation.');
@@ -84,11 +151,12 @@ export function installNativeWriter(Manager, dir, surface) {
     if (!held.isFile() || !path.isFile() || held.dev !== path.dev || held.ino !== path.ino
         || intent.version !== 1 || intent.session !== id || intent.attempt !== expectedAttempt)
       throw Error('The session reservation no longer matches this attempt.');
-  } else {
+  } else if (!windowsAddon) {
     admission = openSync(admissionPath, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   }
-  const admitted = spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',admission]});
-  if (admitted.status !== 0) { closeSync(admission); throw Error('This session is still completing earlier work.'); }
+  if (!windowsAddon) {
+  const admitted = lockDescriptor(admission);
+  if (!admitted) { closeSync(admission); throw Error('This session is still completing earlier work.'); }
   if (inherited === undefined) {
     let unresolved = false;
     try { lstatSync(unresolvedPath); unresolved = true; }
@@ -102,43 +170,48 @@ export function installNativeWriter(Manager, dir, surface) {
       throw Error('A lane launch needs recovery before another writer can start.');
     }
   }
-  const fd = openSync(join(dir, 'writer.lock'), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  fd = openSync(join(dir, 'writer.lock'), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   // flock on an inherited descriptor locks the same open file description. Node retains it until exit.
-  const lease = spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',fd]});
-  if (lease.status !== 0) { closeSync(fd); throw Error('This Pi session has another writer. Open it read-only or request takeover.'); }
+  const lease = lockDescriptor(fd);
+  if (!lease) { closeSync(fd); throw Error('This Pi session has another writer. Open it read-only or request takeover.'); }
+  }
   const ownerPath=join(dir,'owner.json');
-  if(existsSync(ownerPath)){
-    const previous=JSON.parse(readFileSync(ownerPath,'utf8'));
+  if(pathExists(ownerPath)){
+    const previous=JSON.parse(readMetadata('owner.json'));
     const request=join(dir,'release-'+previous.epoch);
-    if(existsSync(request)){
-      const claim=JSON.parse(readFileSync(request,'utf8'));
+    if(pathExists(request)){
+      const claim=JSON.parse(readMetadata('release-'+previous.epoch));
       let live=false;
       if(claim.epoch===previous.epoch && Number.isInteger(claim.pid)){
-        try{live=readFileSync('/proc/'+claim.pid+'/stat','utf8').split(') ').at(-1).split(' ')[19]===claim.start;}catch{}
+        try{live=processStart(claim.pid)===claim.start;}catch{}
       }
       const surfaceMatches=surface===claim.target || (surface==='headless' && claim.target==='desktop');
-      if(live && Date.now()-Math.max(statSync(request).mtimeMs,previous.heartbeat_ms)<60000 && (!surfaceMatches || process.ppid!==claim.pid)){
-        closeSync(fd);throw Error('Another client has reserved this session for takeover.');
+      if(live && Date.now()-Math.max(lstatSync(request).mtimeMs,previous.heartbeat_ms)<60000 && (!surfaceMatches || process.ppid!==claim.pid)){
+        if(fd!==undefined)closeSync(fd);throw Error('Another client has reserved this session for takeover.');
       }
     }
   }
   const epoch = randomUUID();
-  const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:process.pid, surface, attempt:inherited===undefined?undefined:expectedAttempt,
-    boot:readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim(),
-    process_start:readFileSync('/proc/self/stat','utf8').split(') ').at(-1).split(' ')[19]};
-  const heartbeat=()=>durableFile(ownerPath,JSON.stringify({...owner,heartbeat_ms:Date.now()}),true);
+  const activeAttempt=inherited!==undefined||windowsAddon?expectedAttempt:undefined;
+  const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:process.pid, surface, attempt:activeAttempt,
+    boot:process.platform==='linux'?readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim():undefined,
+    process_start:processStart(process.pid)};
+  const heartbeat=()=>save(ownerPath,JSON.stringify({...owner,heartbeat_ms:Date.now()}),true);
   heartbeat();
   const pulse=setInterval(heartbeat,5000);
   pulse.unref();
   const suffix='_'+id+'.jsonl';
-  for (const name of readdirSync(dir)) if(name.endsWith(suffix)) recoverTail(join(dir,name));
+  for (const name of readdirSync(dir)) if(name.endsWith(suffix)) {
+    if(windowsAddon)windowsAddon.recoverHistory(windowsLease,name); else recoverTail(join(dir,name));
+  }
 
   const validate = path => {
-    if (dirname(path)!==dir || !basename(path).endsWith(suffix)) throw Error('Open another managed session through Tiller.');
+    const sameDir=windowsAddon ? sameWindowsDirectory(dirname(path),dir) : dirname(path)===dir;
+    if (!sameDir || !basename(path).endsWith(suffix)) throw Error('Open another managed session through Tiller.');
   };
   const proto=Manager.prototype;
   const unqueuedUsage=new Set();
-  const writerLease={epoch,dir,attempt:inherited===undefined?undefined:expectedAttempt,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>existsSync(join(dir,'team-binding.json')),saveContext(value){durableFile(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){durableFile(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
+  const writerLease={epoch,dir,attempt:activeAttempt,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>pathExists(join(dir,'team-binding.json')),saveContext(value){save(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){save(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
   const setFile=proto._setSessionFile;
   proto._setSessionFile=function(path,...args){validate(path); return setFile.call(this,path,...args);};
   const create=proto.newSession;
@@ -152,7 +225,7 @@ export function installNativeWriter(Manager, dir, surface) {
   proto._rewriteFile=function(){
     if(!this.persist||!this.sessionFile)return;
     validate(this.sessionFile);
-    durableFile(this.sessionFile,this.fileEntries.map(entry=>JSON.stringify(entry)+'\n').join(''),true);
+    save(this.sessionFile,this.fileEntries.map(entry=>JSON.stringify(entry)+'\n').join(''),true);
   };
   const persist=proto._persist;
   proto._persist=function(entry){
@@ -164,10 +237,13 @@ export function installNativeWriter(Manager, dir, surface) {
     }
     if(this.flushed){
       // Make an acknowledged record durable before Pi reports it to the caller.
-      const out=openSync(this.sessionFile,constants.O_APPEND|constants.O_WRONLY|constants.O_NOFOLLOW);
-      try{writeFileSync(out,JSON.stringify(entry)+'\n');fsyncSync(out);}finally{closeSync(out);}
+      if(windowsAddon)windowsAddon.appendHistory(windowsLease,basename(this.sessionFile),JSON.stringify(entry)+'\n');
+      else {
+        const out=openSync(this.sessionFile,constants.O_APPEND|constants.O_WRONLY|constants.O_NOFOLLOW);
+        try{writeFileSync(out,JSON.stringify(entry)+'\n');fsyncSync(out);}finally{closeSync(out);}
+      }
     } else if(this._hasConversation() || (entry.type==="custom_message" || (entry.type==="custom" && ["tiller.start","tiller.loop-command"].includes(entry.customType)))){
-      durableFile(this.sessionFile,this.fileEntries.map(e=>JSON.stringify(e)+'\n').join(''),false);
+      save(this.sessionFile,this.fileEntries.map(e=>JSON.stringify(e)+'\n').join(''),false);
       this.flushed=true;
     } else {persist.call(this,entry);}
     if(entry.type==='usage' && entry.kind==='cache_warm' && entry.usage && existsSync(join(dir,'team-binding.json'))){
@@ -176,7 +252,7 @@ export function installNativeWriter(Manager, dir, surface) {
         const queue=join(dir,'usage-pending');
         mkdirSync(queue,{recursive:true,mode:0o700});
         const marker=join(queue,Buffer.from(entry.id).toString('base64url')+'.pending');
-        if(!existsSync(marker))durableFile(marker,'',false);
+        if(!pathExists(marker))save(marker,'',false);
         unqueuedUsage.delete(entry.id);
       } catch { /* The active owner retries the marker before another model request. */ }
       writerLease.onTeamUsage?.(entry.id);

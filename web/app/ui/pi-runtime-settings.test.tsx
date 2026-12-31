@@ -6,9 +6,17 @@ import { choose } from './settings-pick';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';
 afterEach(() => resetTrackedSettingsSavesForTests());
+function runtimeResponses(responses: unknown[], fallback?: unknown) {
+  vi.mocked(request).mockReset().mockImplementation(async (path) => {
+    if (path === 'settings/pi/diagnostics') return {} as never;
+    const value = responses.length ? responses.shift() : fallback;
+    if (value instanceof Error) throw value;
+    return value as never;
+  });
+}
 it('locks a runtime draft after a failed manual check until retry succeeds', async () => {
   const value = { supported: true, overrides: { retry: { maxRetries: 4 } } };
-  vi.mocked(request).mockReset().mockResolvedValueOnce(value).mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce(value);
+  runtimeResponses([value, new Error('Unavailable'), value]);
   render(<PiRuntimeSettings />);
   fireEvent.change(await screen.findByRole('textbox', { name: 'Maximum retries' }), { target: { value: '6' } });
   fireEvent.click(screen.getByRole('button', { name: 'Check current Pi settings' }));
@@ -39,8 +47,7 @@ it('keeps an in-flight runtime save visible after reopening', async () => {
 });
 
 it('writes compaction changes while retaining retry and transport overrides', async () => {
-  vi.mocked(request).mockReset();
-  vi.mocked(request).mockResolvedValueOnce({ supported: true, overrides: { retry: { maxRetries: 4 }, transport: 'sse' } }).mockResolvedValueOnce({ supported: true, overrides: { retry: { maxRetries: 4 }, transport: 'sse', compaction: { enabled: true } } });
+  runtimeResponses([{ supported: true, overrides: { retry: { maxRetries: 4 }, transport: 'sse' } }, { supported: true, overrides: { retry: { maxRetries: 4 }, transport: 'sse', compaction: { enabled: true } } }]);
   render(<PiRuntimeSettings />);
   expect(await screen.findByText(/Compaction summarizes older context/)).toHaveTextContent(/older compactions may be missing/);
   expect(screen.getByText(/Keeps cached context available/)).toHaveTextContent(/extra provider requests/);
@@ -51,9 +58,7 @@ it('writes compaction changes while retaining retry and transport overrides', as
 });
 
 it('saves per-model compaction budgets', async () => {
-  vi.mocked(request).mockReset();
-  vi.mocked(request).mockResolvedValueOnce({ supported: true, overrides: {} })
-    .mockResolvedValueOnce({ supported: true, overrides: { compaction: { modelOverrides: { 'openai-codex/gpt-5': { reserveTokens: 4000 } } } } });
+  runtimeResponses([{ supported: true, overrides: {} }, { supported: true, overrides: { compaction: { modelOverrides: { 'openai-codex/gpt-5': { reserveTokens: 4000 } } } } }]);
   render(<PiRuntimeSettings />);
   fireEvent.change(await screen.findByRole('textbox', { name: 'Provider and model' }), { target: { value: 'openai-codex/gpt-5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
@@ -163,7 +168,7 @@ it('keeps a deliberate choice of the original value after another window changes
 });
 
 it('puts units beside the value, never "(ms)" in a label, and uses no native number spinners (sweep S5, S12)', async () => {
-  vi.mocked(request).mockReset().mockResolvedValueOnce({ supported: true, overrides: { retry: { baseDelayMs: 2500 } } });
+  runtimeResponses([{ supported: true, overrides: { retry: { baseDelayMs: 2500 } } }]);
   render(<PiRuntimeSettings />);
   const region = await screen.findByRole('region', { name: 'Pi runtime settings' });
   expect(region.textContent).not.toMatch(/\(ms\)/);
@@ -172,7 +177,7 @@ it('puts units beside the value, never "(ms)" in a label, and uses no native num
 });
 
 it('can retry an initial read and preserves an unfinished model ID across navigation', async () => {
-  vi.mocked(request).mockReset().mockRejectedValueOnce(new Error('Service unavailable')).mockResolvedValue({ supported: true, overrides: {} });
+  runtimeResponses([new Error('Service unavailable')], { supported: true, overrides: {} });
   const view = render(<PiRuntimeSettings />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Service unavailable');
   fireEvent.click(screen.getByRole('button', { name: 'Retry Pi runtime settings' }));

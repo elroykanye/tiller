@@ -45,6 +45,7 @@ async function evaluateHook(hook, event, data, ctx) {
 export default function lifecycle(pi){
  const pending=[];
  async function run(event,data,ctx){
+   if(process.env.TILLER_NATIVE_RECOVERY_ONLY)return {};
    if(!registry)return {};
    let config;
    try {

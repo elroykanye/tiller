@@ -323,7 +323,9 @@ mod tests {
                 .directory(&session.id)
                 .unwrap()
                 .join("mail")
-                .join(format!("decision:{id}.json"))
+                .join(tiller_native_sessions::mail_filename::envelope(format!(
+                    "decision:{id}"
+                )))
                 .is_file()
         );
         let started = project.path().join("decision-started");

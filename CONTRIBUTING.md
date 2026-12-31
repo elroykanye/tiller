@@ -41,7 +41,7 @@ For a desktop change, also try the flow in the app and say in the pull request w
 
 ## Review a documentation change
 
-Use [the documentation workflow](.github/workflows/docs.yml) for the pinned dependencies and browser setup. It checks local links, anchors, images, selected wording and example syntax. Inspect the uploaded Pages screenshots and the rendered GitHub Markdown. The automated checks cannot establish that a command works, a screenshot is current or an explanation is clear.
+Run `python3 scripts/check-docs.py` for links, anchors, images and example syntax. It needs `beautifulsoup4` and `markdown-it-py`. For layout, run `python3 scripts/check-docs-layout.py <output-directory>` with Playwright and Chromium installed. Inspect the screenshots and the rendered GitHub Markdown; automated checks cannot establish that a command works or an explanation is clear.
 
 For a guide, have a second person follow the steps on the stated version using fictional data. Record the expected outcome of each step, what they saw and any gaps. Include before and after views for visual changes. Check that a reader using a keyboard or a narrow screen can reach the same instruction. See [the local Pages preview](docs/HANDOVER.md#preview-and-verify-github-pages).
 
@@ -51,7 +51,7 @@ For a guide, have a second person follow the steps on the stated version using f
 2. Write commit subjects in the imperative, describing what changes for the user (for example "Keep the chosen model across restarts").
 3. Fill in the pull request template, including what you tested.
 
-CI must be green before a merge. By contributing, you agree that your work is released under the [MIT License](LICENSE).
+Run the relevant checks before a merge and include their results in the pull request. By contributing, you agree that your work is released under the [MIT License](LICENSE).
 
 ## Code of conduct
 

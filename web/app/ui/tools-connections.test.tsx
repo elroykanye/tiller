@@ -33,7 +33,10 @@ it('keeps a tool access save visible and locked across reopening', async () => {
   const row = await screen.findByRole('group', { name: 'atlas' });
   fireEvent.click(within(row).getByRole('button', { name: 'Choose tools' }));
   fireEvent.click(await within(row).findByRole('checkbox', { name: 'search' }));
-  fireEvent.click(within(row).getByRole('button', { name: 'Save general defaults' }));
+  const save = within(row).getByRole('button', { name: 'Save general defaults' });
+  const draftNotice = within(row).getByText('Unsaved tool selection is kept while Tiller is open.');
+  expect(save.compareDocumentPosition(draftNotice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(save);
   await waitFor(() => expect(finish).toBeDefined());
   first.unmount(); render(<ToolsConnections {...props} />);
   const reopened = await screen.findByRole('group', { name: 'atlas' });

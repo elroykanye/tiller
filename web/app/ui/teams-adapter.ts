@@ -6,6 +6,7 @@ import { readSteps } from './steps';
 import { conversationFromNative, parseUnifiedDiff, type ChatEntry, type Conversation } from './conversation';
 import type { CalmTask, CalmWorkspace, TaskState } from './sample';
 import { laneModelName } from './team-model';
+import { gitApprovalTitle, isGitApproval } from './git-approval';
 
 export function formatTokens(n: number): string {
   // Only abbreviate when it preserves the exact count; rounding can make a budget
@@ -28,11 +29,13 @@ function taskView(team: Team, task: Task, edits: EditPrompt[]): CalmTask {
   const laneProject = lane ? (lane.session ?? lane.previousSessions?.at(-1))?.projectId ?? null : null;
   const codeProject = laneProject && laneProject !== team.projectId ? laneProject : null;
   const base = { id: task.id, title: task.title, project: team.projectId, team: team.id, lane: lane?.name ?? null, branch: task.branch ?? null, where: lane?.environment ?? null, checkpointEntry: task.checkpoint?.entryId ?? null, ...(codeProject ? { codeProject } : {}), ...(lane ? { laneModel: laneModelName(lane) } : {}), ...measured };
+  if (team.inbox.some((i) => i.taskId === task.id && i.reviewRecovery))
+    return { ...base, state: 'needs', note: 'Check the interrupted review' };
   const asking = team.inbox.find((i) => i.status === 'pending' && i.taskId === task.id);
   if (asking) return { ...base, state: 'needs', note: asking.title };
   // A lane working on this task that waits on an edit prompt also needs you, until the edit is answered.
   const edit = lane && lane.taskId === task.id ? edits.find((e) => e.teamId === team.id && e.laneId === lane.id) : undefined;
-  if (edit) return { ...base, state: 'needs', note: `Apply edit to ${edit.path}` };
+  if (edit) return { ...base, state: 'needs', note: isGitApproval(edit.tool) ? gitApprovalTitle(edit.tool) : `Apply edit to ${edit.path}` };
   // The task's own progress line first; else the lane's status while it works on this task; else the source reference.
   const laneNote = lane && lane.taskId === task.id && lane.status ? lane.status : null;
   const note = task.progress || laneNote || task.sourceRef || '';
@@ -48,19 +51,31 @@ const SOLO: Record<string, TaskState> = {
 // running or how it ended (audit 4a4824d #6). A patch waiting for a person to apply it is Ready to review (the
 // prototype's group; Manager on tour run 2), whatever the automatic review said.
 // The status is the run's, which stays Completed while its chat works on a follow-up; the chat's own report wins then.
-function soloView(solo: SoloTask, project: string, read?: SoloConversation): CalmTask {
+function ownsSoloApproval(snapshot: Snapshot, solo: SoloTask, read: SoloConversation): boolean {
+  if (read.activeRecoveryRunId) return read.activeRecoveryRunId === solo.id;
+  return [...(snapshot.soloTasks ?? [])].reverse().find((task) => task.chatId === solo.chatId)?.id === solo.id;
+}
+
+function soloView(solo: SoloTask, project: string, read?: SoloConversation, snapshot?: Snapshot): CalmTask {
   if (read && (read.runId !== solo.id || read.chatId !== solo.chatId)) read = undefined;
+  if (solo.importedInterruption || read?.unknownRecovery?.imported) {
+    return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'needs', note: 'Solo · check imported work', project, lane: null, branch: null };
+  }
   const chatBusy = read?.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id);
+  if (read && snapshot && ownsSoloApproval(snapshot, solo, read)
+    && read.nativeApprovals?.some((approval) => approval.session === read.nativeSession?.sessionId)) {
+    return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'needs', note: 'Solo · needs your approval', project, lane: null, branch: null };
+  }
   if (chatBusy && SOLO[solo.status] !== 'running') {
     return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'running', note: 'Solo · working', project, lane: null, branch: null };
   }
-  // A later reply may succeed even though the original run remains blocked. Preserve that history in the note.
+  // A later reply may succeed even though the original run remains blocked or stopped. Preserve that history in the note.
   const events = read?.nativeEvents;
   const latestUser = events ? events.length - 1 - [...events].reverse().findIndex((entry) => entry.role === 'user') : -1;
   const recoveryWasLatest = latestUser >= 0 && !!read?.recoveryEntry && events?.[latestUser]?.entry === read.recoveryEntry;
   const latestAssistant = events?.slice(latestUser + 1).reverse().find((entry) => entry.role === 'assistant');
-  if (!chatBusy && solo.status === 'Blocked' && (read?.recoveryCompleted || (recoveryWasLatest && latestAssistant?.stopReason === 'stop'))) {
-    return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'idle', note: 'Solo · reply completed · original run blocked', project, lane: null, branch: null };
+  if (!chatBusy && (solo.status === 'Blocked' || solo.status === 'Cancelled') && (read?.recoveryCompleted || (recoveryWasLatest && latestAssistant?.stopReason === 'stop'))) {
+    return { id: solo.id, chatId: solo.chatId, title: solo.title, state: 'idle', note: `Solo · reply completed · original run ${solo.status === 'Cancelled' ? 'stopped' : 'blocked'}`, project, lane: null, branch: null };
   }
   const state = SOLO[solo.status] ?? 'blocked';
   const review = solo.reviewPending ? ' · independent review running' : solo.review ? ` · independent review ${solo.review.toLowerCase()}` : '';
@@ -79,10 +94,22 @@ export function soloConversations(snapshot: Snapshot, reads: Record<string, Solo
     const entries: ChatEntry[] = read.messages.map((m, i) => m.speaker === 'You'
       ? { kind: 'you', id: `${solo.id}:${i}`, text: m.text }
       : { kind: 'say', id: `${solo.id}:${i}`, by: m.speaker, text: m.text, ...stepsOf(m.steps) });
+    for (const approval of ownsSoloApproval(snapshot, solo, read) ? read.nativeApprovals ?? [] : []) {
+      if (approval.session !== read.nativeSession?.sessionId) continue;
+      if (approval.tool === 'write' || approval.tool === 'edit') {
+        for (const file of parseUnifiedDiff(approval.patch)) entries.push({ kind: 'ask-edit', id: approval.id, file, answer: null });
+      } else {
+        const command = typeof approval.input?.command === 'string' ? approval.input.command : null;
+        const prefix = command === null ? '' : `Approve ${approval.tool}:\n${command}\n`;
+        const explanation = prefix && approval.patch.startsWith(prefix) ? approval.patch.slice(prefix.length) : '';
+        entries.push({ kind: 'ask-command', id: approval.id, command: command ?? approval.patch,
+          why: explanation || 'This action needs your approval.', answer: null, choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] });
+      }
+    }
     // The exact model Pi reported wins over the subscription the run was started on (Manager on 7f5bbd1: "GPT" alone).
     const shown = read.modelId || read.runModel;
     const model = shown ? (read.fallbackFrom ? `${shown}, handed over from ${read.fallbackFrom}` : shown) : null;
-    out[solo.id] = { running: (read.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id)) || SOLO[read.status] === 'running', unknownRecovery: read.unknownRecovery, initialRetryEligible: read.initialRetryEligible === true, initialRetryIdentity: read.initialRetryIdentity, replyRetryEligible: read.replyRetryEligible === true, replyRetryIdentity: read.replyRetryIdentity, replyRetryNotStarted: read.replyRetryNotStarted === true, initialRetryReason: read.initialRetryReason, mailRecovery: read.mailRecovery, policy: null, contextPercent: read.contextPercent ?? null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
+    out[solo.id] = { running: (read.chatBusy === true && (!read.activeRecoveryRunId || read.activeRecoveryRunId === solo.id)) || SOLO[read.status] === 'running', initialRunActive: ['Queued', 'Running', 'Checking', 'Delivering'].includes(read.status), unknownRecovery: read.unknownRecovery, initialRetryEligible: read.initialRetryEligible === true, initialRetryIdentity: read.initialRetryIdentity, replyRetryEligible: read.replyRetryEligible === true, replyRetryIdentity: read.replyRetryIdentity, replyRetryNotStarted: read.replyRetryNotStarted === true, initialRetryReason: read.initialRetryReason, mailRecovery: read.mailRecovery, policy: null, contextPercent: read.contextPercent ?? null, entries, model, nativeSession: read.nativeSession ?? null, historyChatId: read.nativeSession ? read.chatId : null };
   }
   return out;
 }
@@ -95,9 +122,9 @@ export function soloChanges(snapshot: Snapshot, reads: Record<string, SoloConver
     if (!read || read.runId !== solo.id || read.chatId !== solo.chatId) continue;
     const files: TaskChanges['files'] = parseUnifiedDiff(read.patch)
       .map((d) => ({ path: d.path, status: d.status, added: d.added, removed: d.removed, edits: [d], uncaptured: 0 }));
-    for (const path of read.directEditPaths ?? []) {
+    for (const path of [...(read.directEditPaths ?? []), ...(read.chatEditPaths ?? [])]) {
       if (!files.some((file) => file.path === path)) {
-        files.push({ path, status: 'modified', added: null, removed: null, edits: [], uncaptured: 1 });
+        files.push({ path, status: 'changed', added: null, removed: null, edits: [], uncaptured: 1 });
       }
     }
     out[solo.id] = { files };
@@ -107,7 +134,7 @@ export function soloChanges(snapshot: Snapshot, reads: Record<string, SoloConver
 
 export function workspaceFromSnapshot(snapshot: Snapshot, opts: { project: string; sample: boolean }, solos: Record<string, SoloConversation> = {}): CalmWorkspace {
   const tasks = [...snapshot.teams.flatMap((team) => team.tasks.map((task) => taskView(team, task, snapshot.pendingEdits ?? []))),
-    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project, solos[solo.id]))];
+    ...(snapshot.soloTasks ?? []).map((solo) => soloView(solo, opts.project, solos[solo.id], snapshot))];
   const used = snapshot.teams.reduce((n, t) => n + t.budget.used, 0);
   const hasUncapped = snapshot.teams.some((t) => t.budget.limit === 0);
   const limit = hasUncapped ? 0 : snapshot.teams.reduce((n, t) => n + t.budget.limit, 0);

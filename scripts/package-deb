@@ -28,6 +28,26 @@ if [ -n "${TILLER_RELEASE_TAG:-}" ] && [ "$TILLER_RELEASE_TAG" != "v$version" ];
   printf '%s\n' 'The release tag must match the binary version.' >&2
   exit 1
 fi
+if [ -n "${TILLER_RELEASE_TAG:-}" ]; then
+  source_commit=$(git -C "$repo" rev-parse --verify HEAD)
+  if ! git -C "$repo" diff --quiet || ! git -C "$repo" diff --cached --quiet; then
+    printf '%s\n' 'Release packaging requires a clean tracked source tree.' >&2
+    exit 1
+  fi
+  binary_commit=$(timeout 5 env -u DISPLAY -u WAYLAND_DISPLAY HOME=/nonexistent WORKBENCH_RUNTIME=/nonexistent "$binary" --build-id 2>/dev/null || true)
+  if [ "$binary_commit" != "$source_commit" ]; then
+    printf '%s\n' 'The binary build ID must match the exact source commit for release packaging.' >&2
+    exit 1
+  fi
+  if [ -e "$output/tiller_${version}_${architecture}.deb" ] || [ -e "$output/tiller_${version}_${architecture}.deb.asc" ]; then
+    printf '%s\n' 'A release package or signature already exists at the destination; refusing to replace it.' >&2
+    exit 1
+  fi
+  if [ -e "$output/tiller-release-signing-key.asc" ] && ! cmp -s "$repo/packaging/release-signing-key.asc" "$output/tiller-release-signing-key.asc"; then
+    printf '%s\n' 'A different release public key already exists at the destination.' >&2
+    exit 1
+  fi
+fi
 
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}
 export SOURCE_DATE_EPOCH
@@ -45,6 +65,13 @@ mkdir -p "$stage/DEBIAN" "$docs" "$work/pi"
 "$binary" --print-pi-archive > "$work/pi.tar.gz"
 tar -xzf "$work/pi.tar.gz" -C "$work/pi"
 node "$repo/scripts/dependency-notices.mjs" "$work/pi" > "$docs/copyright"
+printf '\n## Bundled private Python distribution notices\n' >> "$docs/copyright"
+for notice in "$repo"/crates/desktop/python-licenses/LICENSE.*.txt; do
+  printf '\n### %s\n\n' "$(basename "$notice")" >> "$docs/copyright"
+  cat "$notice" >> "$docs/copyright"
+done
+printf '\n## Bundled Vince Gate license\n\n' >> "$docs/copyright"
+python3 -c 'import sys,zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("LICENSE"))' "$repo/crates/desktop/vince/vince-gate-0.15.2.zip" >> "$docs/copyright"
 cat > "$work/debian/control" <<'CONTROL'
 Source: tiller
 Section: devel
@@ -83,5 +110,17 @@ find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 mkdir -p "$output"
 package=$output/tiller_${version}_${architecture}.deb
 dpkg-deb --root-owner-group --threads-max=1 -Zxz -z3 --build "$stage" "$work/package.deb"
+if [ -n "${TILLER_RELEASE_TAG:-}" ]; then
+  python3 "$repo/scripts/release-signing.py" sign "$work/package.deb" "$work/package.deb.asc" >&2
+fi
 mv "$work/package.deb" "$package"
+if [ -n "${TILLER_RELEASE_TAG:-}" ]; then
+  mv "$work/package.deb.asc" "$package.asc"
+  if [ ! -e "$output/tiller-release-signing-key.asc" ]; then
+    install -m 0644 "$repo/packaging/release-signing-key.asc" "$output/tiller-release-signing-key.asc"
+  fi
+  printf 'Signature: %s\n' "$package.asc" >&2
+else
+  printf '%s\n' 'Unsigned local test package; set TILLER_RELEASE_TAG for a signed release package.' >&2
+fi
 printf '%s\n' "$package"

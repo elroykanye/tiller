@@ -12,6 +12,9 @@ pub(super) fn idle(data: &Workbench, id: &str) -> bool {
         c.id == id
             && !c.busy
             && !c.archived
+            && c.pending_attempt.is_none()
+            && c.imported_interruption.is_none()
+            && c.retry_message.is_none()
             && c.project_id.as_ref().is_none_or(|pid| {
                 data.projects
                     .iter()
@@ -352,6 +355,96 @@ mod delivery_tests {
     use tiller_providers::PiRuntime;
     use tokio::time::{Duration, timeout};
 
+    #[test]
+    fn unresolved_chat_is_not_available_for_scheduled_delivery() {
+        let mut chat = new_chat("chat".into(), None);
+        let mut workspace = Workbench::default();
+        workspace.chats.push(chat.clone());
+        assert!(idle(&workspace, "chat"));
+        chat.imported_interruption = Some("original-work".into());
+        workspace.chats[0] = chat.clone();
+        assert!(!idle(&workspace, "chat"));
+        chat.imported_interruption = None;
+        chat.retry_message = Some(0);
+        workspace.chats[0] = chat;
+        assert!(!idle(&workspace, "chat"));
+    }
+
+    #[tokio::test]
+    async fn imported_interruption_defers_native_mail_until_confirmed() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        registry.bind_project(&session.id, "p").unwrap();
+        registry
+            .enqueue(
+                &session.id,
+                "fixture-mail",
+                "sender",
+                None,
+                "queued message",
+            )
+            .unwrap();
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope("fixture-mail"),
+        );
+        let mut chat = new_chat(session.id.clone(), Some("p".into()));
+        chat.imported_interruption = Some("original-work".into());
+        let project_record: Project = serde_json::from_value(
+            json!({"id":"p","name":"fixture","root":project.path(),"check":""}),
+        )
+        .unwrap();
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench {
+                chats: vec![chat],
+                projects: vec![project_record],
+                ..Workbench::default()
+            },
+        )
+        .unwrap();
+        let fake_pi = runtime.path().join("record-pi.sh");
+        fs::write(
+            &fake_pi,
+            super::super::fake_model_and_wake_script("import-wake-started"),
+        )
+        .unwrap();
+        let pi = PiRuntime {
+            node: "/bin/sh".into(),
+            cli: fake_pi.clone(),
+            sdk: fake_pi.clone(),
+            claude_bridge: fake_pi,
+        };
+        let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
+        let app = &runner.app;
+        super::super::native_sessions::start_wake_scheduler(app);
+        super::super::native_sessions::wake_addressed(app, &session.id).await;
+        assert!(mailbox.is_file());
+        assert!(!project.path().join("import-wake-started").exists());
+        assert!(!native_wake_active(app, &session.id));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let _ = reply_action(
+            State(app.clone()),
+            Path(session.id.clone()),
+            headers,
+            Json(ReplyAction::AcknowledgeImportedInterruption {
+                expected_id: "original-work".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(3), async {
+            while !project.path().join("import-wake-started").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("confirmation should re-arm queued native mail");
+    }
+
     #[tokio::test]
     async fn lane_status_wakes_an_unattended_native_manager() {
         let runtime = tempfile::tempdir().unwrap();
@@ -394,11 +487,9 @@ mod delivery_tests {
         };
         let runner = Runner::open_with_pi(runtime.path(), "tiller://app".into(), Some(pi)).unwrap();
         wake_managers(&runner.app).await;
-        let mailbox = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join("assignment:fixture-run:0.json");
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope("assignment:fixture-run:0"),
+        );
         assert!(
             mailbox.is_file(),
             "the status should reach the manager mailbox"

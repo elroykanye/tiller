@@ -788,6 +788,47 @@ fn overdue_clock_collapses_a_repeated_local_hour() {
 }
 
 #[test]
+fn operator_task_keeps_its_own_origin_through_assignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut spec = starter(&store, "project", "two");
+    spec["source"] = json!({"kind":"conversation"});
+    let created = command(
+        &store,
+        "new",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let id = created["teamId"].as_str().unwrap();
+    let lane = store.team("project", id).unwrap()["lanes"][0]["id"].clone();
+    let added = command(
+        &store,
+        "add",
+        Some(id),
+        created["revision"].as_u64(),
+        json!({"kind":"add_task","title":"Task","sourceRef":null}),
+    )
+    .unwrap();
+    let before = store.team("project", id).unwrap();
+    let task = before["tasks"][0]["id"].as_str().unwrap();
+    let origin = format!("team-task:{task}");
+    assert_eq!(before["tasks"][0]["operatorOrigin"], origin);
+    command(
+        &store,
+        "assign",
+        Some(id),
+        added["revision"].as_u64(),
+        json!({"kind":"move_task","taskId":task,"laneId":lane}),
+    )
+    .unwrap();
+    let after = store.team("project", id).unwrap();
+    assert_eq!(after["tasks"][0]["operatorOrigin"], origin);
+    assert_eq!(after["tasks"][0]["state"], "queued");
+}
+
+#[test]
 fn removing_idle_lane_returns_unfinished_work_and_keeps_its_identity() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -1152,6 +1193,79 @@ fn changing_environment_preserves_lane_and_rejects_stale_bindings() {
     assert_eq!(moved["lanes"][0]["projectId"], "other-project");
     assert_eq!(moved["lanes"][0]["previousSessions"][1]["id"], replacement);
     assert!(moved["lanes"][0]["session"].is_null());
+}
+
+#[test]
+fn changing_folder_after_failed_setup_clears_error_only_when_rebound() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut spec = starter(&store, "project", "two");
+    spec["lanes"][0]["environment"] = json!("worktree");
+    let created = command(
+        &store,
+        "create",
+        None,
+        None,
+        json!({"kind":"create","spec":spec}),
+    )
+    .unwrap();
+    let team = created["teamId"].as_str().unwrap();
+    let lane = store.team("project", team).unwrap()["lanes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let failed = store
+        .record(
+            "project",
+            team,
+            "failed",
+            RuntimeEvent::Problem {
+                lane_id: Some(lane.clone()),
+                reason: "The worktree could not start.".into(),
+            },
+            1_800_000_000_000,
+        )
+        .unwrap();
+    command(
+        &store,
+        "change",
+        Some(team),
+        failed["revision"].as_u64(),
+        json!({"kind":"edit_lane","laneId":lane,"changes":{"environment":"project"}}),
+    )
+    .unwrap();
+    let pending = store.team("project", team).unwrap();
+    assert_eq!(
+        pending["lanes"][0]["status"],
+        "The worktree could not start."
+    );
+    let next = pending["lanes"][0]["nextSessionId"].as_str().unwrap();
+    store
+        .record(
+            "project",
+            team,
+            "bound",
+            RuntimeEvent::SessionReady {
+                lane_id: Some(lane),
+                session_id: next.into(),
+                model: Model {
+                    provider: "test".into(),
+                    id: "fixture".into(),
+                },
+                cwd: "/project".into(),
+            },
+            1_800_000_000_000,
+        )
+        .unwrap();
+    let recovered = store.team("project", team).unwrap();
+    assert_eq!(recovered["lanes"][0]["status"], "");
+    assert!(
+        recovered["channel"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["text"] == "The worktree could not start.")
+    );
 }
 
 #[test]

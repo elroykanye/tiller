@@ -30,6 +30,34 @@ pub struct PlanTask {
     rename_all_fields = "camelCase"
 )]
 pub enum RuntimeEvent {
+    PremiumReviewRequested {
+        session_id: String,
+        entry_id: String,
+        task_id: String,
+        checkpoint_entry: String,
+        head: String,
+        checkpoint: Value,
+        ticket: String,
+        models: Vec<Model>,
+    },
+    PremiumReviewAdmitted {
+        session_id: String,
+        decision_id: String,
+        task_id: String,
+        checkpoint_entry: String,
+        head: String,
+        checkpoint: Value,
+        ticket: String,
+        model: Model,
+        reviewer: String,
+    },
+    PremiumReviewReleased {
+        session_id: String,
+        reviewer: String,
+        delivery: String,
+        terminal_entry: String,
+        operation_id: String,
+    },
     TurnMessage {
         session_id: String,
         entry_id: String,
@@ -61,12 +89,21 @@ pub enum RuntimeEvent {
         detail: String,
         received_entry: Option<String>,
     },
+    /// Bind an old, not-yet-delivered operator task to its durable identity.
+    BindClaimOrigin {
+        lane_id: String,
+        session_id: String,
+        task_id: String,
+        claim: String,
+    },
     ClaimOutcomeUnknown {
         lane_id: String,
         session_id: String,
         task_id: String,
         claim: String,
         received_entry: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     ClaimResolvedWithoutReplay {
         lane_id: String,
@@ -559,6 +596,85 @@ pub(crate) fn apply(
 ) -> Result<(&'static str, String)> {
     refresh_days(team, ms)?;
     match event {
+        RuntimeEvent::PremiumReviewAdmitted { session_id, decision_id, task_id, checkpoint_entry, head, checkpoint, ticket, model, reviewer } => {
+            if team["manager"]["id"] != session_id {
+                return Err(Error::Forbidden("Decision has the wrong manager".into()));
+            }
+            if !team["tasks"].as_array().into_iter().flatten().any(|task| {
+                task["id"] == task_id && task["state"] == "ready_for_review"
+                    && task["checkpoint"]["entryId"] == checkpoint_entry
+                    && task["checkpoint"]["commit"] == head
+                    && task["checkpoint"] == checkpoint
+                    && task["sourceRef"].as_str().filter(|value| !value.is_empty()).unwrap_or(&task_id) == ticket
+            }) {
+                return Err(Error::Conflict("The review checkpoint changed".into()));
+            }
+            let item = find(team, "inbox", &decision_id)?;
+            if item["kind"] != "premium_review" || item["status"] != "answered"
+                || item["sessionId"] != session_id || item["taskId"] != task_id
+                || item["checkpointEntryId"] != checkpoint_entry || item["reviewHead"] != head
+                || item["checkpointSnapshot"] != checkpoint || item["reviewTicket"] != ticket
+            {
+                return Err(Error::Conflict("The review approval changed".into()));
+            }
+            let index = item["answer"].as_str().and_then(|answer| answer.strip_prefix("model-"))
+                .and_then(|index| index.parse::<usize>().ok())
+                .ok_or_else(|| Error::Conflict("The review was not approved".into()))?;
+            if item["premiumModels"][index] != serde_json::to_value(&model)? || !item["admission"].is_null() {
+                return Err(Error::Conflict("The approved review model changed or was already admitted".into()));
+            }
+            if uuid::Uuid::parse_str(&reviewer).is_err() { return Err(Error::Invalid("Invalid reviewer identity".into())); }
+            item["admission"] = json!({"state":"active","taskId":task_id,"checkpointEntryId":checkpoint_entry,"head":head,"checkpoint":checkpoint,"ticket":ticket,"model":model,"reviewer":reviewer,"delivery":format!("peer:{reviewer}")});
+            Ok(("inbox", decision_id))
+        }
+        RuntimeEvent::PremiumReviewReleased { session_id, reviewer, delivery, terminal_entry, operation_id } => {
+            if team["manager"]["id"] != session_id || delivery != format!("peer:{reviewer}")
+                || !text(&terminal_entry, 128) || !text(&operation_id, 128) {
+                return Err(Error::Conflict("Invalid review settlement".into()));
+            }
+            let item = team["inbox"].as_array_mut().ok_or_else(|| Error::Conflict("Missing review decision".into()))?
+                .iter_mut().find(|item| item["kind"] == "premium_review" && item["sessionId"] == session_id
+                    && item["admission"]["state"] == "active" && item["admission"]["reviewer"] == reviewer
+                    && item["admission"]["delivery"] == delivery)
+                .ok_or_else(|| Error::Conflict("Review admission changed".into()))?;
+            item["admission"]["state"] = json!("settled");
+            item["admission"]["terminalEntry"] = json!(terminal_entry);
+            item["admission"]["operationId"] = json!(operation_id);
+            Ok(("inbox", item["id"].as_str().unwrap_or("").into()))
+        }
+        RuntimeEvent::PremiumReviewRequested { session_id, entry_id, task_id, checkpoint_entry, head, checkpoint, ticket, models } => {
+            if team["manager"]["id"] != session_id {
+                return Err(Error::Forbidden("Decision has the wrong manager".into()));
+            }
+            let task = team["tasks"].as_array().into_iter().flatten().find(|task| {
+                task["id"] == task_id && task["state"] == "ready_for_review"
+                    && task["checkpoint"]["entryId"] == checkpoint_entry
+                    && task["checkpoint"]["commit"] == head
+                    && task["checkpoint"] == checkpoint
+                    && task["sourceRef"].as_str().filter(|value| !value.is_empty()).unwrap_or(&task_id) == ticket
+            }).ok_or_else(|| Error::Conflict("The review checkpoint changed".into()))?;
+            if models.is_empty() || models.len() > 50 || models.iter().any(|model| {
+                !matches!(model.provider.as_str(), "openai-codex" | "claude-code-cli") || !text(&model.id, 256)
+            }) {
+                return Err(Error::Invalid("Choose available premium models".into()));
+            }
+            let title = format!("Use a premium model to review {}?", task["title"].as_str().unwrap_or(&task_id));
+            let mut choices: Vec<Value> = models.iter().enumerate().map(|(i, model)| json!({
+                "id": format!("model-{i}"), "label": format!("Approve {} / {}", model.provider, model.id)
+            })).collect();
+            choices.push(json!({"id":"decline","label":"Continue without premium review"}));
+            let key = id();
+            team["inbox"].as_array_mut().unwrap().push(json!({
+                "id":key,"kind":"premium_review","status":"pending","at":at,"sessionId":session_id,
+                "entryId":entry_id,"taskId":task_id,"laneId":null,"checkpointEntryId":checkpoint_entry,
+                "reviewHead":head,"checkpointSnapshot":checkpoint,"reviewTicket":ticket,"premiumModels":models,"title":title,
+                "proposed":"An independent OpenCode Go reviewer is unavailable. The chosen provider receives the task, checkpoint and project context, and may use your allowance or incur charges. This approval covers this review only.",
+                "tried":"No configured independent OpenCode Go review model is available.",
+                "recommendation":"Choose a model for this review or continue without it.",
+                "choices":choices,"answer":null
+            }));
+            Ok(("inbox", key))
+        }
         RuntimeEvent::TurnMessage {
             session_id,
             entry_id,
@@ -727,12 +843,44 @@ pub(crate) fn apply(
             );
             Ok(("task", task_id))
         }
+        RuntimeEvent::BindClaimOrigin {
+            lane_id,
+            session_id,
+            task_id,
+            claim,
+        } => {
+            if team["state"] != "active" || team["plan"]["entryId"].is_string() {
+                return Err(conflict("The task origin has changed"));
+            }
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["session"]["id"] != session_id
+                || lane["taskId"] != task_id
+                || lane["state"] != "running"
+                || lane["stopRequested"].is_string()
+            {
+                return Err(conflict("The lane claim has changed"));
+            }
+            let task = find(team, "tasks", &task_id)?;
+            if task["state"] != "running"
+                || task["laneId"] != lane_id
+                || task["claim"] != claim
+                || task["claimProtocol"] != "supervised-v1"
+                || task["planEntryId"].is_string()
+                || task["operatorOrigin"].is_string()
+                || task["unknownClaim"].is_string()
+            {
+                return Err(conflict("The task claim or origin has changed"));
+            }
+            task["operatorOrigin"] = json!(format!("team-task:{task_id}"));
+            Ok(("task", task_id))
+        }
         RuntimeEvent::ClaimOutcomeUnknown {
             lane_id,
             session_id,
             task_id,
             claim,
             received_entry,
+            reason,
         } => {
             let lane = find(team, "lanes", &lane_id)?;
             if !matches!(lane["state"].as_str(), Some("running" | "pausing"))
@@ -745,7 +893,7 @@ pub(crate) fn apply(
             if task["state"] != "running" || task["claim"] != claim {
                 return Err(conflict("This unknown outcome belongs to an older claim"));
             }
-            let detail = "The lane stopped unexpectedly. Its previous work may still be running or may have changed the project. Inspect the session; Tiller has not resent the assignment.";
+            let detail = reason.as_deref().unwrap_or("The lane stopped unexpectedly. Its previous work may still be running or may have changed the project. Inspect the session; Tiller has not resent the assignment.");
             task["state"] = json!("blocked");
             task["claim"] = Value::Null;
             task["interruptedClaim"] = json!(claim);
@@ -1028,7 +1176,14 @@ pub(crate) fn apply(
                 if lane["nextSessionId"].is_string() && lane["nextSessionId"] != session_id {
                     return Err(conflict("Lane environment changed during setup"));
                 }
+                if !lane["session"].is_null() && lane["session"]["id"] != session_id {
+                    return Err(conflict("Session binding already exists"));
+                }
                 lane["rebind"] = json!(false);
+                if lane["setupError"].is_string() && lane["status"] == lane["setupError"] {
+                    lane["status"] = json!("");
+                }
+                lane["setupError"] = Value::Null;
                 &mut lane["session"]
             } else {
                 &mut team["manager"]
@@ -1571,6 +1726,7 @@ pub(crate) fn apply(
                 let l = find(team, "lanes", id)?;
                 l["state"] = json!("interrupted");
                 l["status"] = json!(reason);
+                l["setupError"] = json!(reason);
                 l["session"]["lastError"] = json!(reason);
             } else {
                 team["manager"]["lastError"] = json!(reason);
@@ -1818,6 +1974,7 @@ pub(crate) fn apply(
             if let Some(key) = &lane_id {
                 let l = find(team, "lanes", key)?;
                 l["status"] = json!(reason);
+                l["setupError"] = json!(reason);
                 l["state"] = json!("interrupted");
             }
             let entry = note(team, "service", "team", &reason, at, None);
@@ -1828,8 +1985,146 @@ pub(crate) fn apply(
 }
 
 #[cfg(test)]
+mod premium_review_tests {
+    use super::*;
+
+    fn board() -> Value {
+        json!({"id":"team","state":"active","manager":{"id":"manager"},
+            "limits":{"timezone":"UTC"},"budget":{},"lanes":[],"inbox":[],
+            "tasks":[{"id":"task","title":"Fix","state":"ready_for_review",
+                "checkpoint":{"entryId":"entry","commit":"head"}}]})
+    }
+
+    fn request() -> RuntimeEvent {
+        RuntimeEvent::PremiumReviewRequested { session_id:"manager".into(), entry_id:"origin".into(),
+            task_id:"task".into(), checkpoint_entry:"entry".into(), head:"head".into(),
+            checkpoint:json!({"entryId":"entry","commit":"head"}), ticket:"task".into(),
+            models:vec![Model { provider:"claude-code-cli".into(), id:"fixture".into() }] }
+    }
+
+    #[test]
+    fn approval_is_bound_to_the_checkpoint_and_cannot_be_answered_twice() {
+        let mut team = board();
+        let (_, decision) = apply(&mut team, request(), 0, "now").unwrap();
+        assert_eq!(team["inbox"][0]["status"], "pending");
+        assert_eq!(team["inbox"][0]["premiumModels"][0]["id"], "fixture");
+        let answer = json!({"kind":"answer","itemId":decision,"choiceId":"model-0"});
+        let mut changed = team.clone();
+        changed["tasks"][0]["checkpoint"]["commit"] = json!("new-head");
+        assert!(crate::commands::apply(&mut changed, &answer, 0, "now").is_err());
+        assert_eq!(changed["inbox"][0]["status"], "pending");
+        crate::commands::apply(&mut team, &answer, 0, "now").unwrap();
+        assert!(crate::commands::apply(&mut team, &answer, 0, "now").is_err());
+        assert_eq!(team["inbox"][0]["answer"], "model-0");
+    }
+
+    #[test]
+    fn declining_never_approves_a_model() {
+        let mut team = board();
+        let (_, decision) = apply(&mut team, request(), 0, "now").unwrap();
+        crate::commands::apply(&mut team, &json!({"kind":"answer","itemId":decision,"choiceId":"decline"}), 0, "now").unwrap();
+        assert_eq!(team["inbox"][0]["answer"], "decline");
+        assert_eq!(team["tasks"][0]["state"], "ready_for_review");
+        assert!(apply(&mut team, admit(&decision, "fixture"), 0, "now").is_err());
+    }
+
+    fn admit(decision: &str, model: &str) -> RuntimeEvent {
+        RuntimeEvent::PremiumReviewAdmitted { session_id:"manager".into(), decision_id:decision.into(),
+            task_id:"task".into(), checkpoint_entry:"entry".into(), head:"head".into(),
+            checkpoint:json!({"entryId":"entry","commit":"head"}), ticket:"task".into(),
+            model:Model { provider:"claude-code-cli".into(), id:model.into() }, reviewer:"00000000-0000-0000-0000-000000000001".into() }
+    }
+
+    #[test]
+    fn admission_serializes_checkpoint_and_consumes_exact_approval() {
+        let mut approved = board();
+        let (_, decision) = apply(&mut approved, request(), 0, "now").unwrap();
+        crate::commands::apply(&mut approved, &json!({"kind":"answer","itemId":decision,"choiceId":"model-0"}), 0, "now").unwrap();
+        let mut mutation_wins = approved.clone();
+        mutation_wins["tasks"][0]["checkpoint"]["commit"] = json!("new-head");
+        assert!(apply(&mut mutation_wins, admit(&decision, "fixture"), 0, "now").is_err());
+        assert!(mutation_wins["inbox"][0]["admission"].is_null());
+        assert!(apply(&mut approved, admit(&decision, "wrong"), 0, "now").is_err());
+        apply(&mut approved, admit(&decision, "fixture"), 0, "now").unwrap();
+        assert_eq!(approved["inbox"][0]["admission"]["head"], "head");
+        assert_eq!(approved["inbox"][0]["admission"]["model"]["id"], "fixture");
+        assert!(apply(&mut approved, admit(&decision, "fixture"), 0, "now").is_err());
+        approved["tasks"][0]["checkpoint"]["commit"] = json!("new-head");
+        assert_eq!(approved["inbox"][0]["admission"]["head"], "head");
+    }
+}
+
+#[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn successful_matching_setup_clears_only_its_own_old_error() {
+        let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},
+            "budget":{"day":"1970-01-01","used":0,"limit":0},"channel":[],
+            "lanes":[{"id":"lane","state":"idle","taskId":null,"session":null,
+                "nextSessionId":"new","budget":{"day":"1970-01-01","used":0,"limit":0}}]});
+        apply(
+            &mut team,
+            RuntimeEvent::Problem {
+                lane_id: Some("lane".into()),
+                reason: "old setup error".into(),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        let ready = |session: &str| RuntimeEvent::SessionReady {
+            lane_id: Some("lane".into()),
+            session_id: session.into(),
+            model: Model {
+                provider: "fixture".into(),
+                id: "model".into(),
+            },
+            cwd: "/project".into(),
+        };
+        let before = team.clone();
+        assert!(apply(&mut team, ready("stale"), 0, "now").is_err());
+        assert_eq!(team, before);
+        let mut newer = team.clone();
+        newer["lanes"][0]["status"] = json!("new progress");
+        apply(&mut newer, ready("new"), 0, "now").unwrap();
+        assert_eq!(newer["lanes"][0]["status"], "new progress");
+        apply(&mut team, ready("new"), 0, "now").unwrap();
+        assert_eq!(team["lanes"][0]["status"], "");
+        assert_eq!(team["channel"][0]["text"], "old setup error");
+    }
+
+    #[test]
+    fn unknown_claim_event_without_reason_keeps_its_existing_receipt_shape() {
+        let legacy = json!({"kind":"claim_outcome_unknown","laneId":"lane","sessionId":"pi",
+            "taskId":"task","claim":"claim","receivedEntry":null});
+        let event: RuntimeEvent = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(event).unwrap(), legacy);
+    }
+
+    #[test]
+    fn legacy_origin_binding_requires_the_exact_current_claim() {
+        let team = json!({"id":"team","state":"active","plan":null,"limits":{"timezone":"UTC"},"budget":{"day":"1970-01-01"},
+            "lanes":[{"id":"lane","state":"running","taskId":"task","session":{"id":"pi"},"budget":{"day":"1970-01-01"}}],
+            "tasks":[{"id":"task","state":"running","laneId":"lane","claim":"claim","claimProtocol":"supervised-v1"}]});
+        let event = |claim: &str| RuntimeEvent::BindClaimOrigin {
+            lane_id: "lane".into(),
+            session_id: "pi".into(),
+            task_id: "task".into(),
+            claim: claim.into(),
+        };
+        let mut stale = team.clone();
+        assert!(apply(&mut stale, event("old"), 0, "now").is_err());
+        assert_eq!(stale, team);
+        let mut planned = team.clone();
+        planned["plan"] = json!({"entryId":"plan"});
+        assert!(apply(&mut planned, event("claim"), 0, "now").is_err());
+        let mut current = team.clone();
+        apply(&mut current, event("claim"), 0, "now").unwrap();
+        assert_eq!(current["tasks"][0]["operatorOrigin"], "team-task:task");
+        assert!(apply(&mut current, event("claim"), 0, "now").is_err());
+    }
 
     #[test]
     fn unknown_claim_cannot_be_requeued_by_handover_retry_or_claim() {
@@ -1846,6 +2141,7 @@ mod fallback_tests {
                 task_id: "task".into(),
                 claim: "old-claim".into(),
                 received_entry: Some("entry".into()),
+                reason: None,
             },
             0,
             "now",

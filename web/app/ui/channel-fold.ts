@@ -4,7 +4,7 @@ import type { Letter, Team } from '../../lib/teams-api';
 
 export type ChannelRow = { kind: 'letter'; letter: Letter } | { kind: 'fold'; id: string; letters: Letter[] };
 
-const isLane = (team: Team, id: string) => team.lanes.some((l) => l.id === id) || !!team.removedLanes?.some((l) => l.id === id);
+const isLane = (team: Team, id: string) => team.lanes.some((l) => l.id === id || l.session?.id === id) || !!team.removedLanes?.some((l) => l.id === id);
 
 /** Traffic between the manager (or Tiller's own timer) and the lanes: a letter to or from a lane that is not to or from you. */
 export function isTeamTraffic(team: Team, letter: Letter): boolean {

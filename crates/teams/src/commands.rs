@@ -235,6 +235,19 @@ fn pause(l: &mut Value) {
         l["state"] = json!(if has_work(l) { "pausing" } else { "paused" })
     }
 }
+fn remember_unbound_setup_error(l: &mut Value) {
+    if l["state"] == "interrupted"
+        && l["session"].is_null()
+        && l["taskId"].is_null()
+        && l["mailSlot"].is_null()
+        && l["setupError"].is_null()
+        && l["status"]
+            .as_str()
+            .is_some_and(|status| !status.is_empty())
+    {
+        l["setupError"] = l["status"].clone();
+    }
+}
 fn resume(l: &mut Value) -> Result<()> {
     if crate::budget_exhausted(&l["budget"]) {
         return Err(conflict("Lane token budget exhausted"));
@@ -242,6 +255,7 @@ fn resume(l: &mut Value) -> Result<()> {
     if l["state"] == "needs_you" {
         return Err(conflict("Resolve the outstanding decision first"));
     }
+    remember_unbound_setup_error(l);
     l["state"] = json!(if l["taskId"].is_null() {
         "idle"
     } else {
@@ -421,6 +435,9 @@ pub(crate) fn apply(
                             .get(*key)
                             .is_some_and(|value| value != &l[*key])
                     }) {
+                        // Older records did not separately identify a setup failure.
+                        // Preserve its text until the replacement session really binds.
+                        remember_unbound_setup_error(l);
                         if !l["session"].is_null() {
                             let previous = l["session"].take();
                             l.as_object_mut()
@@ -582,7 +599,7 @@ pub(crate) fn apply(
             {
                 return Err(conflict("Task source is already in this team"));
             }
-            team["tasks"].as_array_mut().unwrap().push(json!({"id":key,"title":title,"sourceRef":c["sourceRef"],"visualEvidenceRequired":c["visualEvidenceRequired"].as_bool().unwrap_or(false),"laneId":null,"state":"backlog","checkpoint":null}));
+            team["tasks"].as_array_mut().unwrap().push(json!({"id":key,"operatorOrigin":format!("team-task:{key}"),"title":title,"sourceRef":c["sourceRef"],"visualEvidenceRequired":c["visualEvidenceRequired"].as_bool().unwrap_or(false),"laneId":null,"state":"backlog","checkpoint":null}));
             Ok(("task", key))
         }
         "review_task" => {
@@ -738,6 +755,7 @@ pub(crate) fn apply(
             } else if !c["laneId"].is_null() {
                 return Err(invalid("Invalid destination lane"));
             }
+            let has_team_plan = team["plan"]["entryId"].is_string();
             let task = find(team, "tasks", key)?;
             if task["unknownClaim"].is_string() {
                 return Err(conflict(
@@ -755,6 +773,15 @@ pub(crate) fn apply(
                     return Err(conflict(
                         "Resolve the outstanding decision before reassigning this task",
                     ));
+                }
+                // Older operator-created tasks have no plan entry. Bind their
+                // first authorized assignment to their durable task identity.
+                if !c["laneId"].is_null()
+                    && !has_team_plan
+                    && !task["planEntryId"].is_string()
+                    && !task["operatorOrigin"].is_string()
+                {
+                    task["operatorOrigin"] = json!(format!("team-task:{key}"));
                 }
                 task["laneId"] = c["laneId"].clone();
                 task["state"] = json!(if c["laneId"].is_null() {
@@ -851,6 +878,19 @@ pub(crate) fn apply(
         "answer" => {
             let key = field(c, "itemId", 128)?;
             let choice = field(c, "choiceId", 128)?;
+            if let Some(item) = team["inbox"].as_array().into_iter().flatten()
+                .find(|item| item["id"] == key && item["kind"] == "premium_review")
+            {
+                let current = team["tasks"].as_array().into_iter().flatten().any(|task| {
+                    task["id"] == item["taskId"] && task["state"] == "ready_for_review"
+                        && task["checkpoint"]["entryId"] == item["checkpointEntryId"]
+                        && task["checkpoint"]["commit"] == item["reviewHead"]
+                        && task["checkpoint"] == item["checkpointSnapshot"]
+                        && task["sourceRef"].as_str().filter(|value| !value.is_empty())
+                            .unwrap_or_else(|| task["id"].as_str().unwrap_or("")) == item["reviewTicket"].as_str().unwrap_or("")
+                });
+                if !current { return Err(conflict("The review checkpoint changed. Request a new decision.")); }
+            }
             let budget_change = {
                 let item = team["inbox"]
                     .as_array()
@@ -916,6 +956,9 @@ pub(crate) fn apply(
                 return Err(invalid("Invalid decision note"));
             }
             item["answerNote"] = c["note"].clone();
+            if item["kind"] == "premium_review" {
+                return Ok(("inbox", key.into()));
+            }
             let is_budget = item["kind"] == "budget";
             if let Some((lane_id, limit)) = budget_change {
                 if let Some(lane_id) = lane_id {
@@ -1069,6 +1112,47 @@ fn request_stop(l: &mut Value, handover: bool) {
 #[cfg(test)]
 mod decision_tests {
     use super::*;
+
+    #[test]
+    fn resuming_an_old_unbound_setup_keeps_the_error_until_binding() {
+        let mut lane = json!({"state":"interrupted","session":null,"taskId":null,"mailSlot":null,
+            "status":"Setup failed.","budget":{"used":0,"limit":0}});
+        resume(&mut lane).unwrap();
+        assert_eq!(lane["state"], "idle");
+        assert_eq!(lane["status"], "Setup failed.");
+        assert_eq!(lane["setupError"], "Setup failed.");
+        let mut active = json!({"state":"interrupted","session":{"id":"old"},"taskId":null,
+            "status":"Existing session needs review.","budget":{"used":0,"limit":0}});
+        remember_unbound_setup_error(&mut active);
+        assert!(active["setupError"].is_null());
+    }
+
+    #[test]
+    fn assigning_a_legacy_operator_task_records_a_stable_origin() {
+        let mut team = json!({"id":"team","state":"active","plan":null,
+            "lanes":[{"id":"lane","state":"idle"}],
+            "tasks":[{"id":"legacy","laneId":null,"state":"backlog"}]});
+        apply(
+            &mut team,
+            &json!({"kind":"move_task","taskId":"legacy","laneId":"lane"}),
+            0,
+            "now",
+        )
+        .unwrap();
+        assert_eq!(team["tasks"][0]["operatorOrigin"], "team-task:legacy");
+        assert_eq!(team["tasks"][0]["state"], "queued");
+        let mut planned = json!({"id":"team","state":"active","plan":{"entryId":"plan"},
+            "lanes":[{"id":"lane","state":"idle"}],
+            "tasks":[{"id":"planned","laneId":null,"state":"backlog"}]});
+        apply(
+            &mut planned,
+            &json!({"kind":"move_task","taskId":"planned","laneId":"lane"}),
+            0,
+            "now",
+        )
+        .unwrap();
+        assert!(planned["tasks"][0]["operatorOrigin"].is_null());
+    }
 
     #[test]
     fn task_retry_keeps_assignment_and_requires_the_current_checkpoint() {

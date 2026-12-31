@@ -44,7 +44,7 @@ echo "check-native-tour: writing to $out" >&2
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 
 # Build before any display or recording starts, so the video holds the walk and not the compile.
-cargo test --locked -p tiller-desktop --test native-tour --no-run
+cargo test --locked -p tiller-desktop --no-default-features --features legacy-shell --test native-tour --no-run
 
 # The prototype's own screens, measured fresh from the file; the committed spec is what parity is checked against.
 node scripts/tour/prototype-spec.mjs "$prototype" "$out/prototype"
@@ -107,7 +107,7 @@ for theme in $themes; do
     XDG_CONFIG_HOME="$scratch/$theme/home/.config" XDG_DATA_HOME="$scratch/$theme/home/.local/share" XDG_CACHE_HOME="$scratch/$theme/home/.cache" \
     DISPLAY="$display" GDK_BACKEND=x11 GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 \
     TILLER_TOUR=1 TILLER_TOUR_OUT="$run" TOUR_THEME="$theme" \
-    dbus-run-session --config-file="$scratch/bus.conf" -- cargo test --locked -p tiller-desktop --test native-tour \
+    dbus-run-session --config-file="$scratch/bus.conf" -- cargo test --locked -p tiller-desktop --no-default-features --features legacy-shell --test native-tour \
     >"$run/harness.log" 2>&1 || status=$?
   stop_children
   [ -s "$out/tour-$theme.mp4" ] || { echo "check-native-tour: no recording for $theme:" >&2; cat "$scratch/ffmpeg-$theme.log" >&2; failed=1; }

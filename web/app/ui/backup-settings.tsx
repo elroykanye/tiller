@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { request } from '../../lib/runner';
+import { request, type Project } from '../../lib/runner';
+import { isNativeDesktop } from '../../lib/desktop-origin';
 import { Button } from '@mantine/core';
 import { Actions } from './settings-parts';
 import { counted } from './words';
@@ -28,7 +29,10 @@ export function resetBackupSettingsForTests() { backupState = initialState; list
 
 export function BackupSettings() {
   const [native, setNative] = useState(false);
-  useEffect(() => setNative(window.location.protocol === 'tiller:'), []);
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const [folders, setFolders] = useState<Record<string, string>>({});
+  const [links, setLinks] = useState<Record<string, string>>({});
+  useEffect(() => setNative(isNativeDesktop()), []);
   const { preview, busy, error, result } = useSyncExternalStore(subscribe, () => backupState, () => initialState);
   const setPreview = (value: Preview | null) => updateBackup({ preview: value });
   const setResult = (value: string | null) => updateBackup({ result: value });
@@ -81,7 +85,24 @@ export function BackupSettings() {
     }
     catch (problem) { throw new Error(`${problem instanceof Error ? problem.message : String(problem)} If the response was interrupted, retry this preview; before choosing the backup again, check your chats and runs to avoid duplicates.`); }
     setPreview(null);
-    setResult(response.unlocated === 0 ? 'Import finished. All project folders are already known.' : `Import finished. ${response.unlocated} project ${response.unlocated === 1 ? 'folder needs' : 'folders need'} to be located.`);
+    setProjects(null);
+    setResult(response.unlocated === 0 ? 'Import finished. All project folders are already known.' : `Import finished. ${response.unlocated} project ${response.unlocated === 1 ? 'folder needs' : 'folders need'} to be located. Choose Find imported projects below.`);
+  });
+  const findProjects = () => void run('Finding imported projects…', async () => {
+    const state = await request<{ projects: Project[] }>('state');
+    if (!Array.isArray(state.projects)) throw new Error('Could not read imported projects.');
+    setProjects(state.projects);
+  });
+  const browseProject = (id: string) => void run('Choosing project folder…', async () => {
+    const picked = await request<{ path?: string }>('desktop/pick-folder', {}, { 'x-tiller-desktop': 'pick-folder' });
+    if (picked.path) setFolders((current) => ({ ...current, [id]: picked.path! }));
+  });
+  const reconnect = (id: string, action: { action: 'relocate'; path: string } | { action: 'link_backup'; project_id: string }) => void run('Connecting project…', async () => {
+    const response = await request<{ projects: Project[] }>(`projects/${encodeURIComponent(id)}`, action);
+    if (!Array.isArray(response.projects)) throw new Error('The project response was incomplete. Find imported projects again to check its status.');
+    setProjects(response.projects);
+    window.dispatchEvent(new Event('tiller:projects-changed'));
+    setResult('Project connected. Its imported chats and runs are available in that project.');
   });
   return <section aria-label="Workspace backup">
     <p className="c-meta">Includes project records, chat messages and run history. Project folders must exist on this computer or be located after import.</p>
@@ -97,6 +118,21 @@ export function BackupSettings() {
       <p className="c-meta">Import adds new copies of chats and runs; importing the same backup again creates more copies. Existing projects with matching folders are reused. Other projects must be located before use.</p>
       <Actions><Button variant="filled" type="button" disabled={!!busy} onClick={confirm}>Import backup</Button>
       <Button variant="default" type="button" disabled={!!busy} onClick={() => setPreview(null)}>Cancel</Button></Actions></div>}
+    <div>
+      <h3>Imported projects</h3>
+      <p className="c-meta">Connect imported history to its project folder, or to a project already open in Tiller.</p>
+      <Button variant="default" type="button" disabled={!!busy} onClick={findProjects}>Find imported projects</Button>
+      {projects && !projects.some((project) => project.backup_folder != null) && <p className="c-meta">No imported projects need a folder.</p>}
+      {projects?.filter((project) => project.backup_folder != null).map((project) => <section key={project.id} aria-label={`Connect ${project.name}`}>
+        <h4>{project.name}</h4>
+        <p className="c-meta">Original folder: {project.backup_folder || 'not recorded'}</p>
+        <label className="c-fld">Project folder<input className="c-field" value={folders[project.id] ?? ''} onChange={(event) => setFolders((current) => ({ ...current, [project.id]: event.target.value }))} placeholder="Choose or enter a folder" /></label>
+        <Actions>{native && <Button variant="default" type="button" disabled={!!busy} onClick={() => browseProject(project.id)}>Browse</Button>}
+          <Button variant="default" type="button" disabled={!!busy || !folders[project.id]?.trim()} onClick={() => reconnect(project.id, { action: 'relocate', path: folders[project.id].trim() })}>Connect folder</Button></Actions>
+        {projects.some((item) => !item.archived && item.backup_folder == null) && <><label className="c-fld">Or connect to an existing project<select className="c-field" value={links[project.id] ?? ''} onChange={(event) => setLinks((current) => ({ ...current, [project.id]: event.target.value }))}><option value="">Choose a project</option>{projects.filter((item) => !item.archived && item.backup_folder == null).map((item) => <option key={item.id} value={item.id}>{item.name} · {item.root}</option>)}</select></label>
+          <Button variant="default" type="button" disabled={!!busy || !links[project.id]} onClick={() => reconnect(project.id, { action: 'link_backup', project_id: links[project.id] })}>Connect history</Button></>}
+      </section>)}
+    </div>
     {busy && <p role="status">{busy}</p>}
     {error && <p role="alert" className="c-meta">{error}</p>}{result && <p role="status" className="c-meta">{result}</p>}
   </section>;

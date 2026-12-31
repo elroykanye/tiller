@@ -305,6 +305,7 @@ pub(super) async fn edit(
                         action: "cancel".into(),
                         model: None,
                         guarded_solo_stop: false,
+                        expected_initial_generation: None,
                     }),
                 )
                 .await;

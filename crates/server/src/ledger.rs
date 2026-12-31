@@ -1,17 +1,13 @@
 //! Local, content-free activity history. No prompts, tool input, or command output are copied.
 use super::*;
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 
 pub(super) fn append(root: &FsPath, records: &[Value]) -> io::Result<()> {
     if records.is_empty() {
         return Ok(());
     }
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(root.join("activity.jsonl"))?;
+    let mut file =
+        tiller_native_sessions::open_private_append_no_follow(&root.join("activity.jsonl"))?;
     file.lock()?;
     let mut batch = Vec::new();
     for record in records {

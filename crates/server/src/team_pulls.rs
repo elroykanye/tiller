@@ -67,22 +67,72 @@ fn checkpoint<'a>(
     Ok(task)
 }
 
-fn opposite_vendor(author: &str, reviewer: &str) -> bool {
-    let vendor = |provider: &str| match provider {
+fn known_vendor(provider: &str, model: Option<&str>) -> Option<&'static str> {
+    if is_opencode_go(provider) {
+        return match model?.rsplit('/').next()?.to_ascii_lowercase().as_str() {
+            "deepseek-v4.1-flash" => Some("deepseek"),
+            "glm-5.3" => Some("zhipu"),
+            _ => None,
+        };
+    }
+    match provider {
         "openai-codex" | "GPT" => Some("openai"),
         "claude-code-cli" | "Claude" => Some("anthropic"),
         _ => None,
-    };
-    vendor(author)
-        .zip(vendor(reviewer))
+    }
+}
+
+pub(super) fn is_opencode_go(provider: &str) -> bool {
+    matches!(
+        provider.to_ascii_lowercase().as_str(),
+        "opencode-go" | "opencode_go" | "opencodego"
+    )
+}
+
+pub(super) fn opposite_vendor(
+    author: (&str, Option<&str>),
+    reviewer: (&str, Option<&str>),
+) -> bool {
+    known_vendor(author.0, author.1)
+        .zip(known_vendor(reviewer.0, reviewer.1))
         .is_some_and(|(a, b)| a != b)
+}
+
+// For a gateway, bind the author's configured model to the actual assistant
+// message on this checkpoint's parent chain. Never infer a vendor from a label.
+pub(super) fn checkpoint_model(entries: &[Value], point: &Value) -> Option<String> {
+    let expected_provider = point["model"]["provider"].as_str()?;
+    let expected_model = point["model"]["id"].as_str()?;
+    let mut cursor = point["entryId"].as_str();
+    for row in entries.iter().rev() {
+        if row["id"].as_str() != cursor {
+            continue;
+        }
+        if row["type"] == "message" {
+            if row["message"]["role"] == "user" {
+                return None;
+            }
+            if row["message"]["role"] == "assistant" {
+                let message = &row["message"];
+                return (message["provider"] == expected_provider
+                    && message["model"] == expected_model)
+                    .then(|| expected_model.to_owned());
+            }
+        }
+        cursor = row["parentId"].as_str();
+        if cursor.is_none() {
+            return None;
+        }
+    }
+    None
 }
 
 fn reviewer_signoff(
     receipts: &[Value],
     author: &str,
     author_provider: &str,
-    provider_for: impl Fn(&str, &str) -> Option<String>,
+    author_model: Option<&str>,
+    provider_for: impl Fn(&str, &str) -> Option<(String, Option<String>)>,
 ) -> Option<Value> {
     let latest = receipts.iter().filter_map(|r| r["at"].as_u64()).max()?;
     let mut signoff = None;
@@ -90,8 +140,14 @@ fn reviewer_signoff(
         if row["stage"] != "result"
             || row["verdict"] != "PASS"
             || row["session"].as_str()? == author
-            || !provider_for(row["session"].as_str()?, row["entry"].as_str()?)
-                .is_some_and(|provider| opposite_vendor(author_provider, &provider))
+            || !provider_for(row["session"].as_str()?, row["entry"].as_str()?).is_some_and(
+                |(provider, model)| {
+                    opposite_vendor(
+                        (author_provider, author_model),
+                        (&provider, model.as_deref()),
+                    )
+                },
+            )
         {
             return None;
         }
@@ -223,13 +279,26 @@ pub(super) async fn verify_task_acceptance(
     }
     let rows = reviewer_receipts::list(app, &project, ticket, commit).map_err(conflict)?;
     let provider = point["model"]["provider"].as_str().unwrap_or("");
-    let review = reviewer_signoff(&rows, session, provider, |reviewer, entry| {
-        registry.entries(reviewer).ok()?.into_iter().find(|row| {
-            row["id"] == entry && row["type"] == "message" && row["message"]["role"] == "assistant"
-        })?["message"]["provider"]
-            .as_str()
-            .map(str::to_owned)
-    });
+    let author_model = is_opencode_go(provider)
+        .then(|| checkpoint_model(&registry.entries(session).ok()?, point))
+        .flatten();
+    let review = reviewer_signoff(
+        &rows,
+        session,
+        provider,
+        author_model.as_deref(),
+        |reviewer, entry| {
+            let row = registry.entries(reviewer).ok()?.into_iter().find(|row| {
+                row["id"] == entry
+                    && row["type"] == "message"
+                    && row["message"]["role"] == "assistant"
+            })?;
+            Some((
+                row["message"]["provider"].as_str()?.to_owned(),
+                row["message"]["model"].as_str().map(str::to_owned),
+            ))
+        },
+    );
     if review.is_none() {
         return Err(conflict(
             "A fresh reviewer on the other vendor must PASS this exact commit before acceptance.",
@@ -323,18 +392,29 @@ async fn execute(
     }
     let passed = passing_verdict(&app, &project_id, &input.ticket, &head, &root).await?;
     let author_provider = point["model"]["provider"].as_str().unwrap_or("");
+    let author_model = is_opencode_go(author_provider)
+        .then(|| checkpoint_model(&registry.entries(session).ok()?, point))
+        .flatten();
     let signoff = || {
         reviewer_receipts::list(&app, &project_id, &input.ticket, &head)
             .map(|rows| {
-                reviewer_signoff(&rows, session, author_provider, |reviewer, entry| {
-                    registry.entries(reviewer).ok()?.into_iter().find(|row| {
-                        row["id"] == entry
-                            && row["type"] == "message"
-                            && row["message"]["role"] == "assistant"
-                    })?["message"]["provider"]
-                        .as_str()
-                        .map(str::to_owned)
-                })
+                reviewer_signoff(
+                    &rows,
+                    session,
+                    author_provider,
+                    author_model.as_deref(),
+                    |reviewer, entry| {
+                        let row = registry.entries(reviewer).ok()?.into_iter().find(|row| {
+                            row["id"] == entry
+                                && row["type"] == "message"
+                                && row["message"]["role"] == "assistant"
+                        })?;
+                        Some((
+                            row["message"]["provider"].as_str()?.to_owned(),
+                            row["message"]["model"].as_str().map(str::to_owned),
+                        ))
+                    },
+                )
             })
             .map_err(conflict)
     };
@@ -621,23 +701,96 @@ mod tests {
 
     #[test]
     fn independent_review_must_be_on_a_known_other_vendor() {
-        assert!(!opposite_vendor("openai-codex", "GPT"));
-        assert!(!opposite_vendor("claude-code-cli", "Claude"));
-        assert!(!opposite_vendor("openai-codex", "unknown"));
-        assert!(opposite_vendor("openai-codex", "claude-code-cli"));
-        assert!(opposite_vendor("claude-code-cli", "openai-codex"));
+        assert!(!opposite_vendor(("openai-codex", None), ("GPT", None)));
+        assert!(!opposite_vendor(
+            ("claude-code-cli", None),
+            ("Claude", None)
+        ));
+        assert!(!opposite_vendor(("openai-codex", None), ("unknown", None)));
+        assert!(opposite_vendor(
+            ("openai-codex", None),
+            ("claude-code-cli", None)
+        ));
+        assert!(opposite_vendor(
+            ("claude-code-cli", None),
+            ("openai-codex", None)
+        ));
+        assert!(opposite_vendor(
+            ("opencode-go", Some("deepseek-v4.1-flash")),
+            ("opencode-go", Some("glm-5.3"))
+        ));
+        assert!(!opposite_vendor(
+            ("opencode-go", Some("deepseek-v4.1-flash")),
+            ("opencode-go", Some("deepseek-v4.1-flash"))
+        ));
+        assert!(!opposite_vendor(
+            ("opencode-go", None),
+            ("opencode-go", Some("glm-5.3"))
+        ));
+        assert!(!opposite_vendor(
+            ("opencode-go", Some("unknown")),
+            ("opencode-go", Some("glm-5.3"))
+        ));
+        assert!(opposite_vendor(
+            ("opencode_go", Some("deepseek/deepseek-v4.1-flash")),
+            ("opencodego", Some("glm-5.3"))
+        ));
+        assert!(!opposite_vendor(
+            ("opencode.go", Some("deepseek-v4.1-flash")),
+            ("opencode-go", Some("glm-5.3"))
+        ));
+    }
+
+    #[test]
+    fn gateway_review_requires_the_actual_checkpoint_model_and_separate_receipt() {
+        let entries = vec![
+            json!({"id":"u","type":"message","parentId":null,"message":{"role":"user"}}),
+            json!({"id":"a","type":"message","parentId":"u","message":{"role":"assistant","provider":"opencode-go","model":"deepseek-v4.1-flash"}}),
+            json!({"id":"leaf","type":"custom","parentId":"a"}),
+            json!({"id":"unrelated","type":"message","parentId":"u","message":{"role":"assistant","provider":"opencode-go","model":"glm-5.3"}}),
+        ];
+        let mut point =
+            json!({"entryId":"leaf","model":{"provider":"opencode-go","id":"deepseek-v4.1-flash"}});
+        let model = checkpoint_model(&entries, &point);
+        assert_eq!(model.as_deref(), Some("deepseek-v4.1-flash"));
+        let pass = json!({"at":1,"stage":"result","verdict":"PASS","session":"reviewer","entry":"review","head":"h"});
+        let glm = |_: &str, _: &str| Some(("opencode-go".into(), Some("glm-5.3".into())));
+        assert!(
+            reviewer_signoff(
+                std::slice::from_ref(&pass),
+                "worker",
+                "opencode-go",
+                model.as_deref(),
+                glm
+            )
+            .is_some()
+        );
+        assert!(
+            reviewer_signoff(
+                std::slice::from_ref(&pass),
+                "reviewer",
+                "opencode-go",
+                model.as_deref(),
+                glm
+            )
+            .is_none()
+        );
+        point["model"]["id"] = json!("glm-5.3");
+        assert!(checkpoint_model(&entries, &point).is_none());
+        assert!(reviewer_signoff(&[pass], "worker", "opencode-go", None, glm).is_none());
     }
 
     #[test]
     fn a_new_review_or_failure_invalidates_an_old_pass_and_authors_cannot_sign_off() {
         let pass = json!({"at":1,"stage":"result","verdict":"PASS","session":"reviewer","entry":"leaf","head":"h"});
-        let claude = |_: &str, _: &str| Some("claude-code-cli".to_owned());
-        let gpt = |_: &str, _: &str| Some("openai-codex".to_owned());
+        let claude = |_: &str, _: &str| Some(("claude-code-cli".to_owned(), None));
+        let gpt = |_: &str, _: &str| Some(("openai-codex".to_owned(), None));
         assert!(
             reviewer_signoff(
                 std::slice::from_ref(&pass),
                 "worker",
                 "openai-codex",
+                None,
                 claude
             )
             .is_some()
@@ -647,18 +800,27 @@ mod tests {
                 std::slice::from_ref(&pass),
                 "reviewer",
                 "openai-codex",
+                None,
                 claude
             )
             .is_none()
-        );
-        assert!(
-            reviewer_signoff(std::slice::from_ref(&pass), "worker", "openai-codex", gpt).is_none()
         );
         assert!(
             reviewer_signoff(
                 std::slice::from_ref(&pass),
                 "worker",
                 "openai-codex",
+                None,
+                gpt
+            )
+            .is_none()
+        );
+        assert!(
+            reviewer_signoff(
+                std::slice::from_ref(&pass),
+                "worker",
+                "openai-codex",
+                None,
                 |_, _| None
             )
             .is_none()
@@ -668,8 +830,14 @@ mod tests {
             json!({"at":2,"stage":"result","verdict":"FAIL"}),
         ] {
             assert!(
-                reviewer_signoff(&[pass.clone(), later], "worker", "openai-codex", claude)
-                    .is_none()
+                reviewer_signoff(
+                    &[pass.clone(), later],
+                    "worker",
+                    "openai-codex",
+                    None,
+                    claude
+                )
+                .is_none()
             );
         }
     }

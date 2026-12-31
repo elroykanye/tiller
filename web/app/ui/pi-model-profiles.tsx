@@ -54,7 +54,7 @@ export function PiModelProfiles({ catalog }: { catalog?: Catalog } = {}) {
     {roles.map((role) => {
       const title = role[0].toUpperCase() + role.slice(1);
       const profile = settings.profiles[role];
-      return <div key={role} className="c-srow" role="group" aria-label={title}>
+      return <div key={role} className="c-srow c-profile-row" role="group" aria-label={title}>
         <b className="c-srow-l">{title}</b>
         {(['gpt', 'claude'] as const).map((family) => {
           const name = providerName(family);

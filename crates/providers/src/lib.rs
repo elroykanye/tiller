@@ -1,4 +1,5 @@
 pub mod attempt_supervisor;
+mod file_stamp;
 mod harness_settings;
 pub mod live_steps;
 pub use harness_settings::{HarnessSettings, RoutingMode};
@@ -11,16 +12,26 @@ pub use pi_runtime_controls::{
 
 mod pi_settings;
 mod pi_worker;
+mod project_config_paths;
+#[cfg(windows)]
+mod solo_windows;
 pub use pi_settings::{PiModelProfile, PiModelProfiles, PiSettings, Thinking};
+
+/// Metadata revision for change detection on Windows, including the filesystem change time.
+#[cfg(windows)]
+pub fn filesystem_change_stamp(path: &std::path::Path) -> Option<String> {
+    file_stamp::FileStamp::read(path).map(|stamp| format!("{stamp:?}"))
+}
 
 use pi_worker::{PiWorker, WORKFLOW_FILE, WorkerKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
     io::{BufRead, Read},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -33,12 +44,27 @@ use tokio::{
 /// How long a model catalog read from Pi is reused before it is read again.
 const MODEL_CATALOG_FRESH: Duration = Duration::from_secs(60);
 
+fn node_import_specifier(path: &Path) -> Result<std::ffi::OsString, String> {
+    #[cfg(unix)]
+    {
+        Ok(path.as_os_str().to_owned())
+    }
+    #[cfg(windows)]
+    {
+        url::Url::from_file_path(path)
+            .map(|url| url.as_str().into())
+            .map_err(|_| "Could not resolve the Pi preload path.".into())
+    }
+}
+
 #[cfg(all(feature = "test-supervisor", not(debug_assertions)))]
 compile_error!("The test supervisor feature requires debug assertions");
 
 pub struct Engine {
     sessions: PathBuf,
     assets: PathBuf,
+    #[cfg(windows)]
+    _assets_guard: Vec<std::os::windows::io::OwnedHandle>,
     pub claude: PathBuf,
     pub claude_bridge: PathBuf,
     pi: Option<PiRuntime>,
@@ -157,6 +183,30 @@ pub struct ChatTools<'a> {
     pub can_ask: bool,
     pub system_prompt: &'a str,
     pub model: Option<&'a str>,
+    pub require_exact_model: bool,
+}
+
+fn enforce_requested_model(
+    requested: Option<&str>,
+    selected: &str,
+    required: bool,
+) -> Result<(), TurnError> {
+    if required && requested != Some(selected) {
+        return Err(TurnError::NotStarted {
+            message: "The approved model is no longer available. No reply was started.".into(),
+        });
+    }
+    Ok(())
+}
+
+#[test]
+fn approved_model_never_silently_falls_back() {
+    assert!(enforce_requested_model(Some("approved"), "approved", true).is_ok());
+    assert!(matches!(
+        enforce_requested_model(Some("approved"), "other", true),
+        Err(TurnError::NotStarted { .. })
+    ));
+    assert!(enforce_requested_model(Some("preferred"), "other", false).is_ok());
 }
 
 pub struct McpSession<'a> {
@@ -489,7 +539,8 @@ impl ToolEvent {
     }
 }
 
-fn display_path(root: &Path, raw: &str) -> Option<String> {
+/// Return a safe, project-relative path for displaying a Pi file operation.
+pub fn display_path(root: &Path, raw: &str) -> Option<String> {
     if raw.len() > 4096
         || raw.chars().any(char::is_control)
         || raw.starts_with(['~', '@'])
@@ -565,6 +616,34 @@ fn agent_model(directory: &Path, provider: &str) -> Result<Option<String>, Strin
     Ok(Some(model))
 }
 
+fn review_model(directory: &Path, provider: &str, saved: Option<&str>) -> Result<bool, String> {
+    let bytes = match std::fs::read(directory.join("team-review.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let scope: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid review scope")?;
+    if let Some(expected) = scope.get("exactModel").filter(|value| !value.is_null()) {
+        let expected = expected.as_str().filter(|value| valid_model_id(value)).ok_or("Invalid approved review model")?;
+        if scope["exactProvider"] != provider || saved != Some(expected) { return Err("The approved review model is unavailable. No reply was started.".into()); }
+        return Ok(true);
+    }
+    Ok(matches!(provider.to_ascii_lowercase().as_str(), "opencode-go" | "opencode_go" | "opencodego"))
+}
+
+#[test]
+fn approved_team_review_cannot_fall_back_or_lose_its_model() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("team-review.json"), r#"{"exactModel":"approved","exactProvider":"claude-code-cli"}"#).unwrap();
+    assert_eq!(review_model(temp.path(), "claude-code-cli", Some("approved")), Ok(true));
+    assert!(review_model(temp.path(), "claude-code-cli", Some("different")).is_err());
+    assert!(review_model(temp.path(), "claude-code-cli", None).is_err());
+    assert!(review_model(temp.path(), "openai-codex", Some("approved")).is_err());
+    assert!(enforce_requested_model(Some("approved"), "fallback", true).is_err());
+    std::fs::write(temp.path().join("team-review.json"), "{}").unwrap();
+    assert_eq!(review_model(temp.path(), "Claude", None), Ok(false));
+}
+
 const SESSION_READ_TOOLS: &[&str] = &[
     "script_list",
     "pa_status",
@@ -602,6 +681,77 @@ const SESSION_READ_TOOLS: &[&str] = &[
     "cluster_inventory",
 ];
 pub const PROJECT_MOUNTS: &str = include_str!("../assets/project_mounts.py");
+
+/// Resolve the standard npm-installed Windows shim without running a batch file.
+#[cfg(windows)]
+pub fn windows_claude_npm_script(shim: &Path) -> Option<PathBuf> {
+    if !shim
+        .file_name()?
+        .to_str()?
+        .eq_ignore_ascii_case("claude.cmd")
+    {
+        return None;
+    }
+    let shim = if shim.is_file() {
+        shim.to_path_buf()
+    } else if shim.components().count() == 1 {
+        env::split_paths(&env::var_os("PATH")?)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(shim))
+            .find(|path| path.is_file())?
+    } else {
+        return None;
+    };
+    let script = shim
+        .parent()?
+        .join("node_modules")
+        .join("@anthropic-ai")
+        .join("claude-code")
+        .join("cli.js");
+    if !script.is_file() {
+        return None;
+    }
+    // Pi starts in the project directory, which may differ from Tiller's cwd.
+    script.canonicalize().ok()
+}
+
+fn configure_claude_bridge(
+    command: &mut Command,
+    assets: &Path,
+    bridge: &Path,
+    claude: &Path,
+    warm: bool,
+) {
+    // Linux's wrapper ties Claude to its worker and is part of the verified
+    // supervisor lifecycle. Other hosts launch their native executable directly.
+    #[cfg(target_os = "linux")]
+    if warm {
+        command
+            .arg("--extension")
+            .arg(assets.join("claude-warm.mjs"));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (assets, warm);
+    command
+        .arg("--extension")
+        .arg(bridge)
+        .env_remove("CLAUDE_CODE_PI_SCRIPT");
+    #[cfg(target_os = "linux")]
+    command
+        .env("CLAUDE_CODE_PI_BIN", assets.join("claude-child.sh"))
+        .env("WORKBENCH_CLAUDE_EXEC", claude);
+    #[cfg(not(target_os = "linux"))]
+    command.env("CLAUDE_CODE_PI_BIN", claude);
+    #[cfg(windows)]
+    {
+        // Windows ignores Unix mode bits; this directory has an inherited
+        // user-only ACL established by Engine::new.
+        command.env("TILLER_CLAUDE_PROMPT_ROOT", assets);
+        if let Some(script) = windows_claude_npm_script(claude) {
+            command.env("CLAUDE_CODE_PI_SCRIPT", script);
+        }
+    }
+}
 
 const SESSION_PROJECT_TOOLS: &[&str] = &[
     "script_run",
@@ -685,11 +835,15 @@ impl Engine {
 
     /// Prepare bundled helpers in a caller-owned private state directory.
     pub fn new(state: PathBuf, claude: PathBuf, claude_bridge: PathBuf) -> std::io::Result<Self> {
-        use std::{fs, os::unix::fs::PermissionsExt};
         let state = state.canonicalize()?;
         let assets = state.join("provider-assets");
-        fs::create_dir_all(&assets)?;
-        fs::set_permissions(&assets, fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(&assets)?;
+            fs::set_permissions(&assets, fs::Permissions::from_mode(0o700))?;
+        }
+        #[cfg(windows)]
+        let assets_guard = tiller_native_sessions::windows_private_dir::ensure_tree(&assets)?;
         fs::create_dir_all(assets.join("workflows"))?;
         for (name, source) in [
             (
@@ -701,6 +855,7 @@ impl Engine {
                 include_str!("../assets/native-owner.mjs"),
             ),
             ("native-mail.mjs", include_str!("../assets/native-mail.mjs")),
+            ("native-pipe.mjs", include_str!("../assets/native-pipe.mjs")),
             (
                 "pi-compaction-usage.mjs",
                 include_str!("../assets/pi-compaction-usage.mjs"),
@@ -708,6 +863,10 @@ impl Engine {
             (
                 "native-shell.mjs",
                 include_str!("../assets/native-shell.mjs"),
+            ),
+            (
+                "native-shell-linux.mjs",
+                include_str!("../assets/native-shell-linux.mjs"),
             ),
             ("project_mounts.py", PROJECT_MOUNTS),
             ("docker_lane.py", include_str!("../assets/docker_lane.py")),
@@ -778,6 +937,7 @@ impl Engine {
             if fs::read_to_string(&output).as_deref().ok() != Some(source) {
                 let mut temporary = tempfile::NamedTempFile::new_in(&assets)?;
                 std::io::Write::write_all(&mut temporary, source.as_bytes())?;
+                #[cfg(unix)]
                 if name == "claude-child.sh" {
                     temporary
                         .as_file()
@@ -787,12 +947,15 @@ impl Engine {
                 temporary.persist(&output)?;
             }
         }
+        #[cfg(unix)]
         fs::set_permissions(
             assets.join("claude-child.sh"),
             fs::Permissions::from_mode(0o700),
         )?;
         Ok(Self {
             sessions: state.join("pi-sessions"),
+            #[cfg(windows)]
+            _assets_guard: assets_guard,
             settings: pi_settings::load(&assets)?,
             runtime_options: std::sync::Mutex::new(pi_runtime_controls::load(&assets)?),
             pi_inventories: std::sync::Arc::new(std::sync::Mutex::new(
@@ -889,10 +1052,12 @@ impl Engine {
     }
 
     pub fn claude_installation_problem(&self) -> Option<&'static str> {
+        #[cfg(unix)]
         let executable = |path: &Path| {
             path.metadata()
                 .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
         };
+        #[cfg(unix)]
         let available = if self.claude.as_os_str().as_encoded_bytes().contains(&b'/') {
             executable(&self.claude)
         } else {
@@ -900,28 +1065,58 @@ impl Engine {
                 env::split_paths(&path).any(|folder| executable(&folder.join(&self.claude)))
             })
         };
+        #[cfg(windows)]
+        let available = {
+            let executable = |path: &Path| {
+                windows_claude_npm_script(path).is_some()
+                    || (path.is_file()
+                        && path
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .is_some_and(|extension| {
+                                ["exe", "com"]
+                                    .iter()
+                                    .any(|kind| extension.eq_ignore_ascii_case(kind))
+                            }))
+                    || path.extension().is_none() && path.with_extension("exe").is_file()
+            };
+            if self.claude.components().count() > 1 || self.claude.is_absolute() {
+                executable(&self.claude)
+            } else {
+                env::var_os("PATH").is_some_and(|path| {
+                    env::split_paths(&path).any(|folder| executable(&folder.join(&self.claude)))
+                })
+            }
+        };
         (!available).then_some(
             "Claude Code is unavailable. Install Claude Code or enable its VS Code extension, then restart Tiller.",
         )
     }
 
     fn model_query(&self) -> Result<Command, String> {
+        self.model_query_for_keys(self.has_provider_keys())
+    }
+
+    fn model_query_for_keys(&self, has_keys: bool) -> Result<Command, String> {
         let mut command = match &self.pi {
             // The catalog sees provider keys only through the key module, loaded before Pi's own code.
-            Some(pi) if self.has_provider_keys() => {
+            Some(pi) if has_keys => {
                 let mut command = self.command(&pi.node);
                 command
                     .arg("--import")
-                    .arg(self.assets.join("provider-keys.mjs"))
+                    .arg(node_import_specifier(
+                        &self.assets.join("provider-keys.mjs"),
+                    )?)
                     // The CLI beside the SDK, as chats use: the bundled cli.js carries its own copy of Pi's
                     // credential store, which the key module cannot reach.
                     .arg(pi.sdk.with_file_name("cli.js"))
                     .env("WORKBENCH_PI_SDK", &pi.sdk);
                 command
             }
-            None if self.has_provider_keys() => return Err(KEYS_NEED_BUNDLED_PI.into()),
+            None if has_keys => return Err(KEYS_NEED_BUNDLED_PI.into()),
             _ => self.pi_command(),
         };
+        #[cfg(unix)]
         self.attach_provider_keys(&mut command)?;
         command
             .current_dir(&self.assets)
@@ -935,6 +1130,19 @@ impl Engine {
             }
         }
         Ok(command)
+    }
+
+    fn spawn_model_rpc(&self) -> Result<PiRpc, String> {
+        #[cfg(unix)]
+        {
+            PiRpc::spawn(self.model_query()?)
+        }
+        #[cfg(windows)]
+        {
+            let frame = self.provider_key_frame()?;
+            let command = self.model_query_for_keys(frame.is_some())?;
+            PiRpc::spawn_with_frame(command, frame)
+        }
     }
 
     /// Replace the provider keys Pi launches receive, then drop the model catalog so it is read with them.
@@ -998,6 +1206,7 @@ impl Engine {
     fn provider_query(&self) -> Result<Command, String> {
         let pi = self.pi.as_ref().ok_or(KEYS_NEED_BUNDLED_PI)?;
         let mut command = self.command(&pi.node);
+        #[cfg(unix)]
         self.attach_provider_keys(&mut command)?;
         command
             .arg(self.assets.join("provider-list.mjs"))
@@ -1013,10 +1222,34 @@ impl Engine {
     /// Every provider in Pi's registry, signed in or not, with how many models it has and how many are usable now.
     pub async fn pi_providers(&self) -> Result<Vec<PiProvider>, String> {
         const UNREADABLE: &str = "Pi could not list its providers.";
+        #[cfg(unix)]
         let output = tokio::time::timeout(Duration::from_secs(20), self.provider_query()?.output())
             .await
             .map_err(|_| "Pi took too long to list its providers.")?
             .map_err(|_| UNREADABLE)?;
+        #[cfg(windows)]
+        let output = {
+            use tokio::io::AsyncWriteExt;
+            let mut command = self.provider_query()?;
+            let mut frame = self.provider_key_frame()?;
+            if let Some(bytes) = &frame {
+                command.env("TILLER_PROVIDER_KEYS_STDIN_BYTES", bytes.len().to_string());
+                command.stdin(Stdio::piped());
+            }
+            let mut child = command.spawn().map_err(|_| UNREADABLE)?;
+            tokio::time::timeout(Duration::from_secs(20), async {
+                if let Some(mut bytes) = frame.take() {
+                    let mut stdin = child.stdin.take().ok_or(KEYS_NOT_PASSED)?;
+                    let result = stdin.write_all(&bytes).await;
+                    bytes.fill(0);
+                    result.map_err(|_| KEYS_NOT_PASSED)?;
+                    drop(stdin);
+                }
+                child.wait_with_output().await.map_err(|_| UNREADABLE)
+            })
+            .await
+            .map_err(|_| "Pi took too long to list its providers.")??
+        };
         if !output.status.success() {
             return Err(UNREADABLE.into());
         }
@@ -1031,10 +1264,25 @@ impl Engine {
             .is_empty()
     }
 
+    #[cfg(windows)]
+    fn provider_key_frame(&self) -> Result<Option<Vec<u8>>, String> {
+        let keys = self
+            .provider_keys
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        serde_json::to_vec(&*keys)
+            .map(Some)
+            .map_err(|_| KEYS_NOT_PASSED.into())
+    }
+
     /// Give a Pi launch the provider keys on fd 3. The pipe's ends are close-on-exec, and only the forked child dups
     /// the read end to fd 3, so no other process Tiller starts can inherit it. The environment carries only the fd
     /// number; the key module reads and closes the fd before Pi's own code runs. An error means the keys could not be
     /// passed: the caller must not start Pi, which would otherwise run as if no key had been saved.
+    #[cfg(unix)]
     pub fn attach_provider_keys(&self, command: &mut Command) -> Result<(), String> {
         let json = {
             let keys = self.provider_keys.lock().unwrap_or_else(|e| e.into_inner());
@@ -1078,6 +1326,17 @@ impl Engine {
         Ok(())
     }
 
+    // Interactive and RPC launches need to send the same frame before their own input.
+    // Until their launch paths do that, never start them while silently dropping keys.
+    #[cfg(windows)]
+    pub fn attach_provider_keys(&self, _command: &mut Command) -> Result<(), String> {
+        if self.has_provider_keys() {
+            Err(KEYS_NOT_PASSED.into())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Drop the cached model catalog, so the next read asks Pi again (after a sign-in or a settings change).
     pub fn forget_models(&self) {
         let mut cache = self.model_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -1113,8 +1372,7 @@ impl Engine {
         let generation = self
             .model_generation
             .load(std::sync::atomic::Ordering::SeqCst);
-        let command = self.model_query()?;
-        let mut rpc = PiRpc::spawn(command)?;
+        let mut rpc = self.spawn_model_rpc()?;
         let response = rpc
             .request(
                 "get_available_models",
@@ -1223,8 +1481,7 @@ impl Engine {
     /// Resolve a new chat's default from Pi's current model and available catalog.
     pub async fn default_pi_model(&self) -> Result<(String, String), String> {
         let models = self.subscription_models().await?;
-        let command = self.model_query()?;
-        let state = match PiRpc::spawn(command) {
+        let state = match self.spawn_model_rpc() {
             Ok(mut rpc) => rpc
                 .request("get_state", serde_json::json!({}), Duration::from_secs(5))
                 .await
@@ -1354,6 +1611,24 @@ impl Engine {
                 cmd.env(key, value);
             }
         }
+        #[cfg(windows)]
+        for key in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "COMSPEC",
+            "PATHEXT",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         if let Some(node_bin) = self.bundled_node().and_then(Path::parent) {
             let inherited = env::var_os("PATH").unwrap_or_default();
             if let Ok(path) = env::join_paths(
@@ -1387,11 +1662,61 @@ impl Engine {
         Ok(Some(dir))
     }
 
-    fn bind_managed(&self, command: &mut Command, directory: &Path, surface: &str) {
+    fn bind_managed(
+        &self,
+        command: &mut Command,
+        directory: &Path,
+        surface: &str,
+    ) -> Result<(), String> {
         command
             .env("TILLER_NATIVE_SESSION_DIR", directory)
             .env("TILLER_NATIVE_SURFACE", surface)
             .arg("--no-extensions");
+        self.bind_native_writer_environment(command)?;
+        #[cfg(windows)]
+        {
+            use tiller_native_sessions::windows_private_dir::{NativeEndpoint, native_endpoint};
+            let profile = self
+                .assets
+                .parent()
+                .ok_or("The native profile is unavailable.")?;
+            command.env(
+                "TILLER_NATIVE_SERVICE_PIPE",
+                native_endpoint(profile, NativeEndpoint::Service)
+                    .map_err(|_| "The native service endpoint is unavailable.")?,
+            );
+            command.env(
+                "TILLER_NATIVE_LIVE_PIPE",
+                native_endpoint(profile, NativeEndpoint::Live)
+                    .map_err(|_| "The native live endpoint is unavailable.")?,
+            );
+        }
+        Ok(())
+    }
+
+    fn bind_native_writer_environment(&self, command: &mut Command) -> Result<(), String> {
+        #[cfg(any(target_os = "macos", windows))]
+        command.env(
+            "TILLER_NATIVE_IDENTITY_HELPER",
+            std::env::current_exe().map_err(|_| "Tiller's native helper is unavailable.")?,
+        );
+        #[cfg(windows)]
+        {
+            let pi = self.pi.as_ref().ok_or("Bundled Pi is unavailable.")?;
+            let modules = pi
+                .sdk
+                .ancestors()
+                .nth(4)
+                .ok_or("The bundled Pi path is invalid.")?;
+            let addon = modules.join("tiller-native-writer/writer.node");
+            if !addon.is_file() {
+                return Err("The bundled Windows session writer is missing.".into());
+            }
+            command.env("TILLER_NATIVE_WRITER_ADDON", addon);
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = command;
+        Ok(())
     }
 
     pub fn terminal_session(
@@ -1402,7 +1727,16 @@ impl Engine {
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
     ) -> Result<Command, String> {
-        self.terminal_session_with_model(cwd, id, provider, allow_edits, connectors, None, None)
+        self.terminal_session_with_model(
+            cwd,
+            id,
+            provider,
+            allow_edits,
+            connectors,
+            None,
+            None,
+            None,
+        )
     }
 
     pub async fn terminal_session_resolved(
@@ -1412,6 +1746,43 @@ impl Engine {
         provider: &str,
         allow_edits: bool,
         connectors: Option<McpSession<'_>>,
+    ) -> Result<Command, String> {
+        self.terminal_session_resolved_inner(cwd, id, provider, allow_edits, connectors, None)
+            .await
+    }
+
+    /// Prepare a managed Windows process together with the frame its caller must write first.
+    #[cfg(windows)]
+    pub async fn terminal_session_resolved_framed(
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+    ) -> Result<(Command, Option<Vec<u8>>), String> {
+        let frame = self.provider_key_frame()?;
+        let command = self
+            .terminal_session_resolved_inner(
+                cwd,
+                id,
+                provider,
+                allow_edits,
+                connectors,
+                frame.as_deref(),
+            )
+            .await?;
+        Ok((command, frame))
+    }
+
+    async fn terminal_session_resolved_inner(
+        &self,
+        cwd: &Path,
+        id: &str,
+        provider: &str,
+        allow_edits: bool,
+        connectors: Option<McpSession<'_>>,
+        key_frame: Option<&[u8]>,
     ) -> Result<Command, String> {
         let directory = self
             .managed_directory(id, cwd)?
@@ -1438,6 +1809,8 @@ impl Engine {
                 profile.or(general),
             )
             .await?;
+        enforce_requested_model(exact.as_deref(), &model, review_model(&directory, provider, exact.as_deref())?)
+            .map_err(|error| error.to_string())?;
         self.terminal_session_with_model(
             cwd,
             id,
@@ -1446,6 +1819,7 @@ impl Engine {
             connectors,
             Some(&model),
             None,
+            key_frame,
         )
     }
 
@@ -1484,6 +1858,8 @@ impl Engine {
                 profile.or(general),
             )
             .await?;
+        enforce_requested_model(exact.as_deref(), &model, review_model(&directory, provider, exact.as_deref())?)
+            .map_err(|error| error.to_string())?;
         let mut command = self.terminal_session_with_model(
             cwd,
             id,
@@ -1492,6 +1868,7 @@ impl Engine {
             connectors,
             Some(&model),
             Some(attempt),
+            None,
         )?;
         let receipt = attempt_supervisor::attach_receipt(&mut command, attempt)
             .map_err(|_| "Could not prepare the claim supervisor channel.")?;
@@ -1507,16 +1884,18 @@ impl Engine {
         connectors: Option<McpSession<'_>>,
         resolved: Option<&str>,
         attempt: Option<&str>,
+        key_frame: Option<&[u8]>,
     ) -> Result<Command, String> {
         let directory = self
             .managed_directory(id, cwd)?
             .ok_or("Unknown managed session")?;
-        let mut command = self.prepare_runtime_for_attempt(
+        let mut command = self.prepare_runtime_for_attempt_framed(
             false,
             &self.runtime_options(),
             attempt.map(|attempt| (attempt, directory.as_path())),
+            key_frame,
         )?;
-        self.bind_managed(&mut command, &directory, "terminal");
+        self.bind_managed(&mut command, &directory, "terminal")?;
         let settings = self.settings();
         if let Some(flag) = self.project_resource_flag(cwd, settings.project_resources) {
             command.arg(flag);
@@ -1536,13 +1915,13 @@ impl Engine {
         let namespace = match provider {
             "GPT" | "openai-codex" => "openai-codex",
             "Claude" | "claude-code-cli" => {
-                command
-                    .arg("--extension")
-                    .arg(self.assets.join("claude-warm.mjs"))
-                    .arg("--extension")
-                    .arg(&self.claude_bridge)
-                    .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
-                    .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
+                configure_claude_bridge(
+                    &mut command,
+                    &self.assets,
+                    &self.claude_bridge,
+                    &self.claude,
+                    true,
+                );
                 "claude-code-cli"
             }
             other
@@ -1576,9 +1955,11 @@ impl Engine {
         let exact = agent_model(&directory, provider)?;
         let model = resolved
             .map(str::to_owned)
-            .or(exact)
+            .or_else(|| exact.clone())
             .or(configured)
             .ok_or("Resolve this session's model from Pi before starting the terminal.")?;
+        enforce_requested_model(exact.as_deref(), &model, review_model(&directory, provider, exact.as_deref())?)
+            .map_err(|error| error.to_string())?;
         command
             .env("TILLER_SELECTED_MODEL", &model)
             .env("TILLER_SELECTED_PROVIDER", namespace);
@@ -1600,6 +1981,8 @@ impl Engine {
         if projectless_pa {
             tools =
                 "pa_status,pa_team_details,pa_message,pa_team_templates,pa_recommend_team".into();
+        } else if cfg!(target_os = "linux") && self.supervisor_executable().is_some() {
+            tools.push_str(",vince_project_context,vince_task_status,vince_validate_task");
         }
         if let Some(mcp) = connectors {
             self.mcp_environment(&mut command, mcp);
@@ -1639,6 +2022,12 @@ impl Engine {
                 "TILLER_PRIVATE_STATE",
                 self.assets.parent().expect("profile"),
             );
+        command.env_remove("TILLER_VINCE_HELPER");
+        if cfg!(target_os = "linux")
+            && let Some(helper) = self.supervisor_executable()
+        {
+            command.env("TILLER_VINCE_HELPER", helper);
+        }
         command
             .arg("--extension")
             .arg(self.assets.join("native-owner.mjs"));
@@ -1988,7 +2377,9 @@ impl Engine {
         delta: impl FnMut(Option<&str>),
     ) -> Result<Response, TurnError> {
         if supervise {
-            if !cfg!(target_os = "linux") || self.supervisor_executable().is_none() {
+            if !(cfg!(windows)
+                || (cfg!(target_os = "linux") && self.supervisor_executable().is_some()))
+            {
                 return Err(TurnError::NotStarted { message: "This session cannot verify local cleanup on this installation. No reply was started.".into() });
             }
             tokio::time::timeout(
@@ -2216,7 +2607,15 @@ impl Engine {
                     && self.supervisor_executable().is_some()
                     && matches!(self.native_registry().owner(transcript), Ok(None))
             });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        let supervised_attempt = turn_id
+            .filter(|id| supervised_start.is_some() && uuid::Uuid::parse_str(id).is_ok())
+            .filter(|_| {
+                use_rpc
+                    && managed.is_some()
+                    && matches!(self.native_registry().owner(transcript), Ok(None))
+            });
+        #[cfg(not(any(target_os = "linux", windows)))]
         let supervised_attempt: Option<&str> = None;
         if supervised_start.is_some() && supervised_attempt.is_none() {
             return Err(TurnError::CleanupUnknown {
@@ -2230,6 +2629,16 @@ impl Engine {
         let idle_warming = inventory
             && keep_worker
             && runtime_options.cache_warming == Some(pi_runtime_controls::CacheWarming::Idle);
+        #[cfg(windows)]
+        let mut key_frame = self.provider_key_frame()?;
+        #[cfg(windows)]
+        let mut command = self.prepare_runtime_for_attempt_framed(
+            inventory || keep_worker,
+            &runtime_options,
+            None,
+            key_frame.as_deref(),
+        )?;
+        #[cfg(unix)]
         let mut command = self.prepare_runtime_for_attempt(
             inventory || keep_worker,
             &runtime_options,
@@ -2241,7 +2650,7 @@ impl Engine {
             .transpose()
             .map_err(|_| "Could not prepare the attempt supervisor channel.")?;
         if let Some(directory) = managed.as_ref() {
-            self.bind_managed(&mut command, directory, "desktop");
+            self.bind_managed(&mut command, directory, "desktop")?;
         }
         if !idle_warming {
             command.env("TILLER_CLI_TURN", "1");
@@ -2268,13 +2677,13 @@ impl Engine {
             }
         });
         let (namespace, general_model) = if provider == "Claude" || provider == "claude-code-cli" {
-            command
-                .arg("--extension")
-                .arg(self.assets.join("claude-warm.mjs"));
-            command.arg("--extension").arg(&self.claude_bridge);
-            command
-                .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
-                .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
+            configure_claude_bridge(
+                &mut command,
+                &self.assets,
+                &self.claude_bridge,
+                &self.claude,
+                true,
+            );
             ("claude-code-cli", settings.claude_model.as_deref())
         } else if provider == "GPT" || provider == "openai-codex" {
             ("openai-codex", settings.gpt_model.as_deref())
@@ -2286,6 +2695,13 @@ impl Engine {
             .map(|directory| agent_model(directory, provider))
             .transpose()?
             .flatten();
+        let review_requires_exact = managed.as_ref().map(|directory| review_model(directory, provider, exact.as_deref())).transpose()? == Some(true);
+        if review_requires_exact && exact.is_none() {
+            return Err(TurnError::NotStarted { message: "The approved review model is unavailable. No reply was started.".into() });
+        }
+        if review_requires_exact && model_override.is_some_and(|model| Some(model) != exact.as_deref()) {
+            return Err(TurnError::NotStarted { message: "The approved review model changed. No reply was started.".into() });
+        }
         let requested = model_override
             .or(exact.as_deref())
             .or(profile_model)
@@ -2293,6 +2709,14 @@ impl Engine {
         let selected_model = self
             .resolve_subscription_model(provider, requested, profile_model.or(general_model))
             .await?;
+        enforce_requested_model(
+            requested,
+            &selected_model,
+            chat_tools
+                .as_ref()
+                .is_some_and(|tools| tools.require_exact_model)
+                || review_requires_exact,
+        )?;
         if let Some(requested) = requested.filter(|requested| *requested != selected_model) {
             let note = format!(
                 "Pi could not use {requested}; using {selected_model} from its available models."
@@ -2416,6 +2840,22 @@ impl Engine {
             )
         {
             tools.extend_from_slice(SESSION_READ_TOOLS);
+            if cfg!(target_os = "linux")
+                && self.supervisor_executable().is_some()
+                && matches!(
+                    access,
+                    ToolAccess::Project
+                        | ToolAccess::IndependentReview
+                        | ToolAccess::ReadOnly
+                        | ToolAccess::Proposal
+                )
+            {
+                tools.extend([
+                    "vince_project_context",
+                    "vince_task_status",
+                    "vince_validate_task",
+                ]);
+            }
             if matches!(access, ToolAccess::Project) {
                 tools.extend_from_slice(SESSION_PROJECT_TOOLS);
             }
@@ -2571,6 +3011,12 @@ impl Engine {
             }
         }
         if managed.is_some() {
+            command.env_remove("TILLER_VINCE_HELPER");
+            if cfg!(target_os = "linux")
+                && let Some(helper) = self.supervisor_executable()
+            {
+                command.env("TILLER_VINCE_HELPER", helper);
+            }
             command
                 .arg("--extension")
                 .arg(self.assets.join("native-owner.mjs"));
@@ -2595,6 +3041,10 @@ impl Engine {
         } else {
             command.arg("--").arg(prompt.as_ref()).stdin(Stdio::null());
         }
+        #[cfg(windows)]
+        if key_frame.is_some() {
+            command.stdin(Stdio::piped());
+        }
         if let Some(socket) = workflow_socket.filter(|_| !keep_worker) {
             command.env("TILLER_CHAT_WORKFLOW", socket);
         }
@@ -2617,6 +3067,8 @@ impl Engine {
             })?
         };
         let reused = parked.is_some();
+        #[cfg(windows)]
+        let mut supervised_job = None;
         let (
             mut child,
             stdout,
@@ -2627,6 +3079,10 @@ impl Engine {
             loaded_sources,
             mail_fence,
         ) = if let Some(mut worker) = parked {
+            #[cfg(windows)]
+            if let Some(mut frame) = key_frame.take() {
+                frame.fill(0);
+            }
             if let (Some(snapshot), Some(path)) = (&mut worker.inventory, &activity_root) {
                 snapshot.cache_owner = Some(lease.epoch.number);
                 self.store_pi_inventory(path.clone(), snapshot.clone());
@@ -2653,6 +3109,23 @@ impl Engine {
             if let Some(file) = &binding {
                 command.env(WORKFLOW_FILE, file.path());
             }
+            #[cfg(windows)]
+            let mut child = if let Some(attempt) = supervised_attempt {
+                let (child, tracked) = solo_windows::spawn(
+                    &mut command,
+                    &self.native_registry(),
+                    transcript,
+                    attempt,
+                    supervised_start,
+                )?;
+                supervised_job = Some(tracked);
+                child
+            } else {
+                command.spawn().map_err(|e| TurnError::NotStarted {
+                    message: format!("Provider process could not start ({:?}).", e.kind()),
+                })?
+            };
+            #[cfg(unix)]
             let mut child = command.spawn().map_err(|e| TurnError::NotStarted {
                 message: format!("Provider process could not start ({:?}).", e.kind()),
             })?;
@@ -2668,7 +3141,33 @@ impl Engine {
                     .ok_or("Could not read Pi diagnostics.")?,
             )
             .lines();
+            #[cfg(unix)]
             let stdin = child.stdin.take();
+            #[cfg(windows)]
+            let stdin = {
+                let mut stdin = child.stdin.take();
+                if let Some(mut frame) = key_frame.take() {
+                    let sent = match stdin.as_mut() {
+                        Some(input) => matches!(
+                            tokio::time::timeout(Duration::from_secs(10), input.write_all(&frame))
+                                .await,
+                            Ok(Ok(()))
+                        ),
+                        None => false,
+                    };
+                    frame.fill(0);
+                    if !sent {
+                        let _ = child.start_kill();
+                        return Err(TurnError::CleanupUnknown {
+                            metered_tokens: None,
+                        });
+                    }
+                    if !use_rpc && !framed_stdin {
+                        stdin = None;
+                    }
+                }
+                stdin
+            };
             (child, stdout, stderr, stdin, binding, None, None, None)
         };
         drop(command);
@@ -2684,6 +3183,22 @@ impl Engine {
                 receipt.validate().await
             })
         });
+        #[cfg(windows)]
+        let (mut cleanup_start, mut supervisor_observer) = if let Some(tracked) = supervised_job {
+            let helper = child.take().expect("supervised process exists");
+            let (start, observer) = solo_windows::observe(
+                tracked,
+                helper,
+                self.native_registry(),
+                transcript.to_owned(),
+                supervised_attempt
+                    .expect("supervised attempt exists")
+                    .to_owned(),
+            );
+            (Some(start), Some(observer))
+        } else {
+            (None, None)
+        };
         let (live_registration, mut live_inputs) = if use_rpc {
             let (registration, inputs) = self.register_live_pi(session, turn_id);
             (Some(registration), Some(inputs))
@@ -2702,6 +3217,9 @@ impl Engine {
         let live_steps = live_registration
             .as_ref()
             .map(|registration| registration.steps.clone());
+        let live_text = live_registration
+            .as_ref()
+            .map(|registration| registration.text.clone());
         let _live_registration = &live_registration;
         let prompt_id = format!("tiller-turn-{}", lease.epoch.number);
         let input_prefix = format!("tiller-live-{}-", lease.epoch.number);
@@ -2907,8 +3425,24 @@ impl Engine {
                                 .record(&value);
                         }
                         if let Some(text) = assistant_delta(&value) {
+                            if let Some(live_text) = &live_text {
+                                let mut saved =
+                                    live_text.lock().unwrap_or_else(|error| error.into_inner());
+                                let mut end =
+                                    32_000usize.saturating_sub(saved.len()).min(text.len());
+                                while !text.is_char_boundary(end) {
+                                    end -= 1;
+                                }
+                                saved.push_str(&text[..end]);
+                            }
                             delta(Some(text));
                         } else if value["type"] == "agent_end" && value["willRetry"] == true {
+                            if let Some(live_text) = &live_text {
+                                live_text
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner())
+                                    .clear();
+                            }
                             delta(None);
                         }
                         match value["type"].as_str() {
@@ -3323,6 +3857,10 @@ impl Engine {
                 ),
                 sent,
             ) = tokio::join!(read_turn, read_context, send_prompt);
+            #[cfg(windows)]
+            if let Some(start) = cleanup_start.take() {
+                let _ = start.send(());
+            }
             if let Some(context) = &mut context {
                 context.worker_reused = reused;
             }
@@ -3338,7 +3876,7 @@ impl Engine {
             let (mut turn, success, stdout) = match turn {
                 Ok(turn) => turn,
                 Err(problem) => {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", windows))]
                     if let Some(mut observer) = supervisor_observer.take() {
                         let mut diagnostics = stderr;
                         tokio::spawn(async move {
@@ -3386,10 +3924,10 @@ impl Engine {
             } else {
                 turn.finish(success, context)
             };
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if let Some(mut observer) = supervisor_observer.take() {
-                // Keep draining the provider output while the independently
-                // owned helper waits for all adopted descendants.
+                // Keep draining output while the owned process boundary
+                // waits for cleanup.
                 if let Some(mut output) = stdout {
                     tokio::spawn(
                         async move { while let Ok(Some(_)) = output.next_line().await {} },
@@ -3513,11 +4051,7 @@ fn private_transcript_entries(sessions: &Path, dir: &Path, session: &str) -> Opt
     if matches.next().is_some() {
         return None;
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
+    let file = tiller_native_sessions::open_evidence_no_follow(&path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > LIMIT {
         return None;
@@ -3694,6 +4228,7 @@ struct PiEvents {
     failure_entry: Option<(String, String)>,
     verified_failure: bool,
     network_failure: bool,
+    codex_usage_limit_notice: bool,
     key_refusal: Option<&'static str>,
     claude_safety_rejection: bool,
     output_truncated: bool,
@@ -3758,6 +4293,13 @@ impl PiEvents {
                                 && error.contains("safeguards flagged this message")
                         });
                     self.output_truncated = message["stopReason"] == "length";
+                    self.codex_usage_limit_notice = message["stopReason"] == "error"
+                        && message["provider"] == "openai-codex"
+                        && message["errorMessage"].as_str().is_some_and(|error| {
+                            error.trim().eq_ignore_ascii_case(
+                                "Codex error: The usage limit has been reached",
+                            )
+                        });
                     self.usage_limit =
                         message["stopReason"] == "error" && provider_usage_limit(message);
                     self.response_usage = ResponseUsage::parse(message);
@@ -3947,6 +4489,8 @@ impl PiEvents {
         if !success || !self.settled || self.provider_failure {
             let message = if self.network_failure {
                 "Tiller could not reach the provider. Check your network connection and retry from this chat."
+            } else if self.codex_usage_limit_notice {
+                "ChatGPT reported a usage limit. Try again after it resets."
             } else if let Some(refusal) = self.key_refusal {
                 refusal
             } else if self.claude_safety_rejection {
@@ -4021,6 +4565,89 @@ mod tests {
     };
     use std::path::Path;
 
+    #[test]
+    fn claude_bridge_uses_a_host_compatible_executable() {
+        let assets = Path::new("assets");
+        let bridge = Path::new("bridge.mjs");
+        let claude = Path::new("claude-executable");
+        for warm in [false, true] {
+            let mut command = tokio::process::Command::new("pi");
+            super::configure_claude_bridge(&mut command, assets, bridge, claude, warm);
+            let configured = command.as_std();
+            let args: Vec<_> = configured.get_args().collect();
+            let env: std::collections::HashMap<_, _> = configured.get_envs().collect();
+            let configured_bin = env
+                .get(std::ffi::OsStr::new("CLAUDE_CODE_PI_BIN"))
+                .unwrap()
+                .unwrap();
+            assert!(args.contains(&bridge.as_os_str()));
+            #[cfg(target_os = "linux")]
+            {
+                assert_eq!(configured_bin, assets.join("claude-child.sh").as_os_str());
+                assert_eq!(
+                    env.get(std::ffi::OsStr::new("WORKBENCH_CLAUDE_EXEC"))
+                        .unwrap()
+                        .unwrap(),
+                    claude.as_os_str()
+                );
+                assert_eq!(
+                    args.contains(&assets.join("claude-warm.mjs").as_os_str()),
+                    warm
+                );
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                assert_eq!(configured_bin, claude.as_os_str());
+                assert!(!args.contains(&assets.join("claude-warm.mjs").as_os_str()));
+                assert!(!env.contains_key(std::ffi::OsStr::new("WORKBENCH_CLAUDE_EXEC")));
+            }
+            #[cfg(windows)]
+            assert_eq!(
+                env.get(std::ffi::OsStr::new("TILLER_CLAUDE_PROMPT_ROOT"))
+                    .unwrap()
+                    .unwrap(),
+                assets.as_os_str()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_claude_npm_shim_resolves_only_the_expected_script() {
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("claude.cmd");
+        std::fs::write(&shim, "fixture shim must not be executed").unwrap();
+        assert!(super::windows_claude_npm_script(&shim).is_none());
+        let script = root
+            .path()
+            .join("node_modules/@anthropic-ai/claude-code/cli.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "fixture").unwrap();
+        let script = script.canonicalize().unwrap();
+        assert_eq!(
+            super::windows_claude_npm_script(&shim),
+            Some(script.clone())
+        );
+        let mut command = tokio::process::Command::new("pi");
+        super::configure_claude_bridge(
+            &mut command,
+            root.path(),
+            Path::new("bridge.mjs"),
+            &shim,
+            true,
+        );
+        let env: std::collections::HashMap<_, _> = command.as_std().get_envs().collect();
+        assert_eq!(
+            env.get(std::ffi::OsStr::new("CLAUDE_CODE_PI_SCRIPT"))
+                .unwrap()
+                .unwrap(),
+            script.as_os_str()
+        );
+        let other = root.path().join("other.cmd");
+        std::fs::write(&other, "fixture").unwrap();
+        assert!(super::windows_claude_npm_script(&other).is_none());
+    }
+
     #[cfg(feature = "test-supervisor")]
     #[test]
     fn test_supervisor_is_never_selected_without_explicit_configuration() {
@@ -4042,6 +4669,7 @@ mod tests {
     // section that asked. The catalog is now read once and shared until it is cleared or goes stale.
     // Provider keys reach Pi on fd 3 only (16 Dec): the child reads them there; its environment carries just the fd
     // marker, and a second, unrelated child started meanwhile inherits nothing.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn provider_keys_reach_a_launch_on_fd_3_and_never_its_environment() {
         let state = tempfile::tempdir().unwrap();
@@ -4098,6 +4726,7 @@ mod tests {
     }
 
     // ChatGPT review of dafc9f4: when keys are configured but cannot be passed, Pi must not start without them.
+    #[cfg(unix)]
     #[tokio::test]
     async fn pi_does_not_start_when_its_provider_keys_cannot_be_passed() {
         let failures: [(
@@ -4245,6 +4874,7 @@ printf '%s\n' '{{"type":"response","id":"1","command":"get_available_models","su
     }
 
     // A pipe smaller than the keys has no reader yet: fail at once instead of hanging.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_pipe_too_small_for_the_keys_is_an_error_not_a_hang() {
         use std::os::fd::AsRawFd;
@@ -4699,6 +5329,9 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
             r#"["custom","custom-model"]"#,
         )
         .unwrap();
+        std::fs::write(directory.join("team-review.json"), r#"{"exactProvider":"custom","exactModel":"custom-model"}"#).unwrap();
+        assert!(engine.terminal_session(state.path(), &session.id, "custom", false, None).is_ok());
+        assert!(engine.terminal_session(state.path(), &session.id, "GPT", false, None).is_err());
         assert_eq!(
             engine
                 .compaction_model("custom", Some(&directory))
@@ -4785,6 +5418,7 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
         assert!(saved_tool_activity(&lines[..], Path::new("/tmp/other"), "one").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn private_abort_history_requires_one_regular_matching_transcript() {
         use std::os::unix::fs::symlink;
@@ -4835,6 +5469,18 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
                 "You have hit your ChatGPT usage limit (plus plan). Try again in ~15 min.",
                 true,
             ),
+            (
+                "openai-codex",
+                "error",
+                "Codex error: The usage limit has been reached",
+                false,
+            ),
+            (
+                "openai-codex",
+                "error",
+                "Codex error: The usage limit has been reached but another failure occurred",
+                false,
+            ),
             ("openai-codex", "error", "HTTP 429 Too Many Requests", true),
             (
                 "claude-code-cli",
@@ -4881,6 +5527,34 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
                 is_limit,
                 "{provider}: {message}"
             );
+        }
+    }
+
+    #[test]
+    fn codex_limit_notice_preserves_the_verified_failure_receipt() {
+        let mut events = PiEvents::default();
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{
+            "role":"assistant","provider":"openai-codex","stopReason":"error",
+            "errorMessage":"Codex error: The usage limit has been reached"
+        }]}));
+        events.record(&serde_json::json!({"type":"agent_settled"}));
+        events.failure_entry = Some(("operation".into(), "entry".into()));
+        events.verified_failure = true;
+        match events.finish(true, None) {
+            Err(TurnError::TerminalFailure {
+                message,
+                operation_id,
+                entry_id,
+                ..
+            }) => {
+                assert_eq!(
+                    message,
+                    "ChatGPT reported a usage limit. Try again after it resets."
+                );
+                assert_eq!(operation_id, "operation");
+                assert_eq!(entry_id, "entry");
+            }
+            _ => panic!("Expected a verified failure receipt"),
         }
     }
 

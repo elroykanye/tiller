@@ -4,11 +4,18 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(unix)]
+#[path = "scripts_unix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "scripts_windows.rs"]
+mod platform;
+
 pub const ATLASSIAN_NAME: &str = "atlassian";
+#[cfg(unix)]
 const ATLASSIAN_INTERPRETER: &str = "/usr/bin/python3";
 const ATLASSIAN_SOURCE: &[u8] = include_bytes!("../assets/atlassian.py");
 const ATLASSIAN_KEYS: &[&str] = &["ATLASSIAN_SITE", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"];
@@ -20,18 +27,46 @@ pub fn reserved_name(name: &str) -> bool {
 /// The bundled Atlassian integration is listed alongside user scripts but is never stored in the
 /// user script catalog. Its code bytes are compiled into this crate and executed from stdin.
 pub fn builtin_atlassian() -> Script {
-    builtin_with(ATLASSIAN_INTERPRETER)
+    #[cfg(unix)]
+    {
+        builtin_with(ATLASSIAN_INTERPRETER)
+    }
+    #[cfg(windows)]
+    {
+        let interpreter = std::env::var_os("PATH").and_then(|value| {
+            std::env::split_paths(&value)
+                .filter(|directory| directory.is_absolute())
+                .flat_map(|directory| [directory.join("python3.exe"), directory.join("python.exe")])
+                .find(|path| tiller_native_sessions::open_single_link_read(path).is_ok())
+        });
+        match interpreter.and_then(|path| path.to_str().map(str::to_owned)) {
+            Some(path) => builtin_with(&path),
+            None => Script {
+                name: ATLASSIAN_NAME.into(),
+                command: String::new(),
+                keys: ATLASSIAN_KEYS.iter().map(|key| (*key).to_owned()).collect(),
+                builtin: true,
+                unavailable: Some("Needs Python 3 on PATH, which was not found.".into()),
+            },
+        }
+    }
 }
 
 /// Without Python the connector is still listed, with the reason it cannot run, and nothing else is affected.
 fn builtin_with(interpreter: &str) -> Script {
     let found = fs::canonicalize(interpreter).ok();
+    let display = found
+        .as_deref()
+        .unwrap_or(Path::new(interpreter))
+        .display()
+        .to_string();
+    #[cfg(unix)]
+    let executable = shell_words::quote(&display).to_string();
+    #[cfg(windows)]
+    let executable = format!("\"{display}\"");
     Script {
         name: ATLASSIAN_NAME.into(),
-        command: format!(
-            "{} -I -B -",
-            found.as_deref().unwrap_or(Path::new(interpreter)).display()
-        ),
+        command: format!("{executable} -I -B -"),
         keys: ATLASSIAN_KEYS.iter().map(|key| (*key).to_owned()).collect(),
         builtin: true,
         unavailable: found
@@ -78,6 +113,13 @@ pub struct Pin {
 
 fn key_name(name: &str) -> bool {
     let b = name.as_bytes();
+    #[cfg(windows)]
+    if matches!(
+        name,
+        "SYSTEMROOT" | "WINDIR" | "COMSPEC" | "PATHEXT" | "USERPROFILE" | "TEMP" | "TMP"
+    ) {
+        return false;
+    }
     !b.is_empty()
         && b.len() <= 64
         && (b[0].is_ascii_uppercase() || b[0] == b'_')
@@ -155,8 +197,7 @@ impl Script {
                 "Use a valid script name, credential-free command and distinct key names.".into(),
             );
         }
-        let args = shell_words::split(&self.command)
-            .map_err(|_| "The script command has invalid quoting.")?;
+        let args = platform::split(&self.command)?;
         if args.is_empty()
             || args.len() > 64
             || !Path::new(&args[0]).is_absolute()
@@ -173,58 +214,15 @@ impl Script {
     pub fn pin(&self) -> Result<Pin, String> {
         let args = self.arguments()?;
         let path = Path::new(&args[0]);
-        let meta =
-            fs::symlink_metadata(path).map_err(|_| "The script executable is unavailable.")?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.mode() & 0o111 == 0
-            || meta.len() > 64 * 1024 * 1024
-            || path.canonicalize().ok().as_deref() != Some(path)
-        {
-            return Err("Choose a real, executable script file under 64 MiB.".into());
-        }
-        let mut file = fs::File::open(path).map_err(|_| "Could not read the script executable.")?;
-        let opened = file
-            .metadata()
-            .map_err(|_| "Could not inspect the script executable.")?;
-        if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
-            return Err("The script executable changed.".into());
-        }
-        let mut hash = Sha256::new();
-        let mut buffer = [0; 65536];
-        let mut total = 0u64;
-        loop {
-            let count = file
-                .read(&mut buffer)
-                .map_err(|_| "Could not read the script executable.")?;
-            if count == 0 {
-                break;
-            }
-            total += count as u64;
-            if total > 64 * 1024 * 1024 {
-                return Err("The script executable is too large.".into());
-            }
-            hash.update(&buffer[..count]);
-        }
-        let after = file
-            .metadata()
-            .map_err(|_| "Could not inspect the script executable.")?;
-        if after.dev() != opened.dev()
-            || after.ino() != opened.ino()
-            || after.len() != opened.len()
-            || after.mtime() != opened.mtime()
-            || after.mtime_nsec() != opened.mtime_nsec()
-        {
-            return Err("The script executable changed while it was checked.".into());
-        }
+        let (device, inode, digest) = platform::fingerprint(path)?;
         Ok(Pin {
             name: self.name.clone(),
             command: self.command.clone(),
             keys: self.keys.clone(),
             executable: args[0].clone(),
-            device: meta.dev(),
-            inode: meta.ino(),
-            sha256: format!("{:x}", hash.finalize()),
+            device,
+            inode,
+            sha256: digest,
             asset_sha256: reserved_name(&self.name).then(|| sha256(ATLASSIAN_SOURCE)),
             files: if self.builtin {
                 Vec::new()
@@ -241,6 +239,10 @@ fn named_files(args: &[String]) -> Result<Vec<(String, String)>, String> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
+    #[cfg(windows)]
+    let program_owned = program.to_ascii_lowercase();
+    #[cfg(windows)]
+    let program = program_owned.strip_suffix(".exe").unwrap_or(&program_owned);
     let interpreter = [
         "python", "node", "bash", "dash", "sh", "zsh", "ruby", "perl", "deno", "bun", "php",
     ]
@@ -285,13 +287,12 @@ impl Catalog {
     }
     pub fn list(&self) -> io::Result<Vec<Script>> {
         let path = self.root.join("scripts.json");
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() && meta.nlink() == 1 && meta.len() <= 1024 * 1024 => {}
+        let bytes = match tiller_native_sessions::read_single_link_limited(&path, 1024 * 1024) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Ok(_) => return Err(io::Error::other("The script catalog is invalid.")),
-            Err(e) => return Err(e),
-        }
-        let scripts: Vec<Script> = serde_json::from_slice(&fs::read(path)?)?;
+            Err(_) => return Err(io::Error::other("The script catalog is invalid.")),
+        };
+        let scripts: Vec<Script> = serde_json::from_slice(&bytes)?;
         if scripts.len() > 128
             || scripts.iter().any(|script| script.arguments().is_err())
             || scripts.iter().any(|script| reserved_name(&script.name))
@@ -361,7 +362,7 @@ impl Catalog {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -611,15 +612,21 @@ fn safe_output(captured: (Vec<u8>, bool), values: &[(String, String)]) -> String
 
 /// Execute the exact pinned script with only its declared secrets and a bounded runtime.
 /// The host must authorize the precise invocation before calling this function.
+#[cfg(unix)]
 struct ScriptProcessGroup(Option<i32>);
+#[cfg(windows)]
+struct ScriptProcessGroup(Option<tiller_native_sessions::windows_job::ProcessJob>);
 
 impl ScriptProcessGroup {
     fn stop(&mut self) {
-        if let Some(pid) = self.0.take() {
+        if let Some(process) = self.0.take() {
+            #[cfg(unix)]
             // Each script starts in its own freshly-created process group.
             unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+                libc::kill(-process, libc::SIGKILL);
             }
+            #[cfg(windows)]
+            let _ = process.terminate();
         }
     }
 }
@@ -687,10 +694,22 @@ pub async fn execute(
         .args(&args[1..])
         .args(extra)
         .current_dir(cwd)
-        .env_clear()
+        .env_clear();
+    #[cfg(unix)]
+    command
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", "/nonexistent")
         .env("LANG", "C.UTF-8");
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("Windows system directory is unavailable.")?;
+        command
+            .env("PATH", root.join("System32"))
+            .env("SystemRoot", root);
+    }
     for (name, value) in values {
         command.env(name, value);
     }
@@ -702,14 +721,39 @@ pub async fn execute(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x0000_0004); // CREATE_SUSPENDED; attach the job before execution.
     let started = std::time::Instant::now();
     let mut child = command
         .spawn()
         .map_err(|_| "Could not start the approved script.")?;
+    #[cfg(unix)]
     let pid = child.id().ok_or("Could not identify the script process.")? as i32;
+    #[cfg(unix)]
     let mut group = ScriptProcessGroup(Some(pid));
+    #[cfg(windows)]
+    let mut group = {
+        use std::os::windows::io::BorrowedHandle;
+        let raw = child
+            .raw_handle()
+            .ok_or("Could not identify the script process.")?;
+        // SAFETY: this child was created suspended and is kept alive through attachment.
+        match unsafe {
+            tiller_native_sessions::windows_job::ProcessJob::attach_and_resume_suspended(
+                BorrowedHandle::borrow_raw(raw),
+            )
+        } {
+            Ok(job) => ScriptProcessGroup(Some(job)),
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err("Could not safely contain the approved script.".into());
+            }
+        }
+    };
     if let Some(source) = builtin_source {
         let mut stdin = child
             .stdin
@@ -758,7 +802,7 @@ pub async fn execute(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod execution_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

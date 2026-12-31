@@ -68,3 +68,10 @@ describe('the Pi version in the live app', () => {
     expect(within(nav).getByRole('note', { name: 'Task totals' })).not.toHaveTextContent(/Pi/);
   });
 });
+
+it('does not present tasks from the first engine read as new notifications', async () => {
+  render(<LiveCalm project="pi-workbench" client={client()} pollMs={0} />);
+  const nav = await screen.findByRole('navigation', { name: 'Tasks' });
+  expect(await within(nav).findByRole('button', { name: /Fix session restore/ })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Notifications' })).not.toBeInTheDocument();
+});

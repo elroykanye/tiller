@@ -185,7 +185,7 @@ impl Cache {
             file.flush()?;
             file.as_file().sync_all()?;
             file.persist(&self.index)?;
-            fs::File::open(directory)?.sync_all()?;
+            super::sync_directory(directory)?;
             Ok(())
         };
         write().map_err(|_| "Could not save the PDF review. Try again.")?;
@@ -408,6 +408,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_pdf_symlink_cannot_escape_the_project() {
         let folder = tempfile::tempdir().unwrap();
         let project = folder.path().join("project");

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import {copyFile,mkdir,mkdtemp,readFile,rename,rm,stat,symlink,writeFile} from 'node:fs/promises';
+import {copyFile,link,mkdir,mkdtemp,readFile,rename,rm,stat,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import * as sdk from '../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
-import {Agent} from '../crates/desktop/pi/node_modules/@earendil-works/pi-agent-core/dist/index.js';
-import {createAssistantMessageEventStream} from '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/index.js';
+const sdk=await import(process.env.TILLER_TEST_PI_SDK ?? '../crates/desktop/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js');
+const {Agent}=await import(process.env.TILLER_TEST_PI_CORE ?? '../crates/desktop/pi/node_modules/@earendil-works/pi-agent-core/dist/index.js');
+const {createAssistantMessageEventStream}=await import(process.env.TILLER_TEST_PI_AI ?? '../crates/desktop/pi/node_modules/@earendil-works/pi-ai/dist/index.js');
 import {registerProjectShell} from '../crates/providers/assets/native-shell.mjs';
 
 test('Git inspection hides tracked secrets and Bash cannot open the object store',async t=>{
@@ -80,6 +80,94 @@ test('Git inspection hides tracked secrets and Bash cannot open the object store
   assert.equal(ungranted.structuredContent.exit_code,0,ungranted.content[0].text);
   const ungrantedGit=await tools.get('git_inspect').execute('ungranted',{view:'status'},undefined,undefined,{});
   assert.notEqual(ungrantedGit.structuredContent.exit_code,0);
+});
+
+test('Git inspection stays inside a nested project in a repository',async t=>{
+  const fixture=await mkdtemp(join(tmpdir(),'tiller-pi-git-nested-'));
+  t.after(()=>rm(fixture,{recursive:true,force:true}));
+  const repository=join(fixture,'repository');
+  const project=join(repository,'project');
+  const state=join(fixture,'private');
+  await mkdir(project,{recursive:true});
+  await mkdir(state);
+  const git=(...args)=>execFileSync('/usr/bin/git',['-C',repository,...args],{
+    env:{PATH:'/usr/bin:/bin',HOME:fixture,GIT_CONFIG_NOSYSTEM:'1'},stdio:'pipe',
+  }).toString();
+  git('init','--quiet');
+  await writeFile(join(project,'visible.txt'),'original\n');
+  await writeFile(join(project,'.env'),'nested secret before\n');
+  await writeFile(join(repository,'sibling.txt'),'outside original\n');
+  git('add','.');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial fixture');
+  await writeFile(join(project,'visible.txt'),'inside change\n');
+  await writeFile(join(project,'.env'),'nested secret after\n');
+  await writeFile(join(repository,'sibling.txt'),'outside private change\n');
+  const tools=new Map();
+  registerProjectShell({registerTool(tool){tools.set(tool.name,tool);}},sdk,project,state,undefined,
+    {commandCache:join(state,'command-cache')});
+  for(const view of ['status','diff','log']) {
+    const result=await tools.get('git_inspect').execute(view,{view},undefined,undefined,{});
+    assert.equal(result.structuredContent.exit_code,0,result.content[0].text);
+    assert.match(result.content[0].text,view==='log'?/Initial fixture/:/visible\.txt/);
+    assert.doesNotMatch(result.content[0].text,/sibling|outside private|\.env|nested secret/);
+  }
+  const escape=await tools.get('git_inspect').execute('escape',
+    {view:'diff',paths:['../sibling.txt']},undefined,undefined,{});
+  assert.notEqual(escape.structuredContent.exit_code,0);
+  const stage=tools.get('git_stage');
+  const rejected=await stage.execute('escape',{paths:['../sibling.txt']},undefined,undefined,{});
+  assert.notEqual(rejected.structuredContent.exit_code,0);
+  const result=await stage.execute('stage',{paths:['visible.txt']},undefined,undefined,{});
+  assert.equal(result.structuredContent.exit_code,0,result.content[0].text);
+  assert.equal(git('diff','--cached','--name-only'),'project/visible.txt\n');
+  const args={paths:['visible.txt'],message:'Nested change',author_name:'Fixture',
+    author_email:'fixture@example.invalid'};
+  git('add','sibling.txt');
+  const commit=tools.get('git_commit');
+  const mixed=await commit.execute('mixed',args,undefined,undefined,{});
+  assert.notEqual(mixed.structuredContent.exit_code,0);
+  git('restore','--staged','sibling.txt');
+  const committed=await commit.execute('commit',args,undefined,undefined,{});
+  assert.equal(committed.structuredContent.exit_code,0,committed.content[0].text);
+  assert.equal(git('show','--format=','--name-only','HEAD'),'project/visible.txt\n');
+  assert.match(git('diff','--name-only'),/sibling\.txt/);
+  const linked=join(fixture,'linked');
+  git('worktree','add','-b','nested-lane',linked,'HEAD');
+  await writeFile(join(linked,'project/visible.txt'),'linked change\n');
+  const source=await stat(repository,{bigint:true});
+  const grant={id:'0123456789abcdef0123456789abcdef',path:repository,
+    device:String(source.dev),inode:String(source.ino),command:true,edit:true};
+  registerProjectShell({registerTool(tool){tools.set(tool.name,tool);}},sdk,join(linked,'project'),state,
+    undefined,{commandCache:join(state,'command-cache')});
+  const missingGrant=await tools.get('git_inspect').execute('ungranted',{view:'diff'},undefined,undefined,{});
+  assert.notEqual(missingGrant.structuredContent.exit_code,0);
+  const wrongSource=join(fixture,'other-repository');
+  await mkdir(wrongSource);
+  execFileSync('/usr/bin/git',['init','--quiet',wrongSource],{stdio:'pipe'});
+  registerProjectShell({registerTool(tool){tools.set(tool.name,tool);}},sdk,join(linked,'project'),state,
+    ()=>({roots:[],gitSource:wrongSource}),{commandCache:join(state,'command-cache')});
+  const mismatch=await tools.get('git_inspect').execute('mismatch',{view:'diff'},undefined,undefined,{});
+  assert.notEqual(mismatch.structuredContent.exit_code,0);
+  registerProjectShell({registerTool(tool){tools.set(tool.name,tool);}},sdk,join(linked,'project'),state,
+    ()=>({roots:[],gitSource:project}),{commandCache:join(state,'command-cache')});
+  const managed=await tools.get('git_inspect').execute('managed',{view:'diff'},undefined,undefined,{});
+  assert.equal(managed.structuredContent.exit_code,0,managed.content[0].text);
+  assert.match(managed.content[0].text,/\+linked change/);
+  const shell=await tools.get('bash').execute('shell',
+    {command:`test ! -e '${repository}' && test ! -e /tiller-git-objects`},undefined,undefined,{});
+  assert.equal(shell.structuredContent.exit_code,0,shell.content[0].text);
+  registerProjectShell({registerTool(tool){tools.set(tool.name,tool);}},sdk,join(linked,'project'),state,
+    ()=>[grant],{commandCache:join(state,'command-cache')});
+  const linkedDiff=await tools.get('git_inspect').execute('linked',{view:'diff'},undefined,undefined,{});
+  assert.equal(linkedDiff.structuredContent.exit_code,0,linkedDiff.content[0].text);
+  assert.match(linkedDiff.content[0].text,/\+linked change/);
+  registerProjectShell({registerTool(tool){tools.set(tool.name,tool);}},sdk,join(linked,'project'),state,
+    ()=>({roots:[],gitSource:project}),{commandCache:join(state,'command-cache')});
+  const linkedStage=await tools.get('git_stage').execute('linked',{paths:['visible.txt']},undefined,undefined,{});
+  assert.equal(linkedStage.structuredContent.exit_code,0,linkedStage.content[0].text);
+  const linkedCommit=await tools.get('git_commit').execute('linked',args,undefined,undefined,{});
+  assert.equal(linkedCommit.structuredContent.exit_code,0,linkedCommit.content[0].text);
+  assert.equal(git('-C',linked,'show','--format=','--name-only','HEAD'),'project/visible.txt\n');
 });
 
 test('Git tools stage and commit the selected paths in real repositories and worktrees',async t=>{
@@ -187,7 +275,7 @@ test('offline npm installs into a managed command cache shared by later Bash cal
   await writeFile(join(project,'package/index.cjs'),"module.exports = 'loaded offline';\n");
   await writeFile(join(project,'package.json'),JSON.stringify({name:'fixture',version:'1.0.0',private:true}));
   let tool;
-  const npmRoot=fileURLToPath(new URL('../crates/desktop/pi/node_modules/npm',import.meta.url));
+  const npmRoot=process.env.TILLER_TEST_NPM_ROOT ?? fileURLToPath(new URL('../crates/desktop/pi/node_modules/npm',import.meta.url));
   registerProjectShell({registerTool(value){tool=value;}},sdk,project,state,undefined,{commandCache,npmRoot});
   const run=command=>tool.execute('fixture',{command},undefined,undefined,{});
   const installed=await run('npm install --offline --no-audit --ignore-scripts --install-links --no-save ./package');
@@ -227,7 +315,7 @@ test('npm ci installs a locked registry package from an authorized local downloa
   await mkdir(batchDir);
   await rename(artifact,join(batchDir,'fixture.tgz'));
   let tool;
-  const npmRoot=fileURLToPath(new URL('../crates/desktop/pi/node_modules/npm',import.meta.url));
+  const npmRoot=process.env.TILLER_TEST_NPM_ROOT ?? fileURLToPath(new URL('../crates/desktop/pi/node_modules/npm',import.meta.url));
   registerProjectShell({registerTool(value){tool=value;}},sdk,project,state,undefined,
     {commandCache:join(state,'command-cache'),npmRoot,npmDownloads:seed});
   const run=command=>tool.execute('fixture',{command},undefined,undefined,{});
@@ -269,6 +357,7 @@ test('Pi Bash returns a failed test and observes the next edit without exposing 
   await writeFile(join(privateRoot,'hidden'),'private value');
   await writeFile(join(project,'.env'),'fixture secret');
   await symlink(join(privateRoot,'hidden'),join(project,'shortcut'));
+  await link(join(privateRoot,'hidden'),join(project,'hardlinked-secret'));
   await writeFile(join(project,'answer'),'wrong');
   let tool;
   registerProjectShell({registerTool(value){tool=value;}},sdk,project,privateRoot);
@@ -277,7 +366,7 @@ test('Pi Bash returns a failed test and observes the next edit without exposing 
   assert.notEqual((await run("printf 'outside write' > answer")).structuredContent.exit_code,0);
   assert.equal(await readFile(join(project,'answer'),'utf8'),'wrong');
   await writeFile(join(project,'answer'),'correct\n');
-  const result=await run('grep -qx correct answer && test ! -e .env && test ! -e private && test ! -e shortcut && printf verified');
+  const result=await run('grep -qx correct answer && test ! -e .env && test ! -e private && test ! -e shortcut && test ! -e hardlinked-secret && printf verified');
   assert.equal(result.structuredContent.exit_code,0);
   assert.match(result.content[0].text,/verified/);
 });
@@ -338,4 +427,29 @@ test('Pi streams foreground command output before canceling it',{timeout:4000},a
     if(update.content.some(part=>part.type==='text'&&part.text.includes('ready')))controller.abort();
   },{});
   await assert.rejects(stopped,/aborted/i);
+});
+
+test('a command blocked by the read-only project explains how to proceed',async t=>{
+  const fixture=await mkdtemp(join(tmpdir(),'tiller-pi-command-feedback-'));
+  t.after(()=>rm(fixture,{recursive:true,force:true}));
+  const project=join(fixture,'project'), state=join(fixture,'private');
+  await mkdir(project); await mkdir(state);
+  let bash;
+  registerProjectShell({registerTool(tool){if(tool.name==='bash')bash=tool;}},sdk,project,state,undefined,
+    {commandCache:join(state,'command-cache')});
+  await writeFile(join(project,'existing.txt'),'original');
+  const denied=await bash.execute('write',{command:'printf changed > created.txt'},undefined,undefined,{});
+  assert.notEqual(denied.structuredContent.exit_code,0);
+  assert.match(denied.content[0].text,/project.*read.only/i);
+  assert.match(denied.content[0].text,/file.*edit/i);
+  await assert.rejects(stat(join(project,'created.txt')),{code:'ENOENT'});
+  const existing=await bash.execute('existing',{command:'printf changed > existing.txt'},undefined,undefined,{});
+  assert.notEqual(existing.structuredContent.exit_code,0);
+  assert.equal(await readFile(join(project,'existing.txt'),'utf8'),'original');
+  const success=await bash.execute('success',{command:"printf 'Read-only file system'"},undefined,undefined,{});
+  assert.equal(success.structuredContent.exit_code,0);
+  assert.doesNotMatch(success.content[0].text,/project.*read.only/i);
+  const ordinary=await bash.execute('failure',{command:'printf ordinary-error >&2; exit 7'},undefined,undefined,{});
+  assert.equal(ordinary.structuredContent.exit_code,7);
+  assert.doesNotMatch(ordinary.content[0].text,/project.*read.only/i);
 });

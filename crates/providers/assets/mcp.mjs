@@ -1,4 +1,4 @@
-import { accessSync, constants, mkdirSync, realpathSync } from "node:fs";
+import { accessSync, constants, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
@@ -81,6 +81,30 @@ function commandFiles(exe) {
   return [exe];
 }
 
+// An interpreter needs its explicitly named script as well as the executable.
+// Do not infer mounts from arbitrary arguments or expose the script's parent.
+function scriptArgument(exe, argv) {
+  const command = basename(exe);
+  const python = /^python(?:3(?:\.\d+)?)?$/.test(command);
+  const node = /^(?:node|nodejs)$/.test(command);
+  if (!python && !node) return null;
+  const options = python ? new Set(['-u', '-B', '-I', '-S', '-E']) : new Set(['--no-warnings']);
+  let index = 0;
+  while (options.has(argv[index])) index++;
+  if (argv[index] === '--') index++;
+  const value = argv[index];
+  if (typeof value !== 'string' || !(isAbsolute(value) || value.startsWith('~/'))) return null;
+  return {index, path:resolve(expandHome(value))};
+}
+
+function privateScriptPath(path) {
+  return path.split(sep).some(part => {
+    const name = part.toLowerCase();
+    return ['.secrets', '.elivo-secrets', '.credentials', '.ssh', '.gnupg', '.aws', '.kube', '.pi', '.env', '.netrc', '.npmrc', '.gitconfig', 'auth.json', 'credentials.json', 'credentials.db', '.credentials.json'].includes(name)
+      || name.startsWith('.env.') || ['.key', '.pem', '.pfx', '.p12'].some(suffix => name.endsWith(suffix));
+  });
+}
+
 // Keep local connector code outside the agent's approval and credential directories.
 export function sandboxStdio(name, config, root, mounts = []) {
   if (!config.command) return config;
@@ -103,6 +127,7 @@ export function sandboxStdio(name, config, root, mounts = []) {
   ];
   const exe = findExecutable(config.command);
   const node = realpathSync(process.execPath);
+  const argv = [...(config.args ?? [])];
   const files = exe === node ? [] : commandFiles(exe);
   if (files.some(path => blocked.some(directory => inside(path, directory) || inside(directory, path)))) {
     throw new Error("Local connector executables must be outside credential and private state directories.");
@@ -124,11 +149,25 @@ export function sandboxStdio(name, config, root, mounts = []) {
     }
     args.push("--ro-bind", source, target);
   }
+  const script = scriptArgument(exe, argv);
+  if (script) {
+    let source, info;
+    try { source = realpathSync(script.path); info = statSync(source); }
+    catch { throw new Error("The local MCP script could not be found."); }
+    if ([source, script.path].some(path => privateScriptPath(path) || blocked.some(directory => inside(path, directory) || inside(directory, path)))
+      || !info.isFile() || info.nlink !== 1 || info.size > 64 * 1024 * 1024) {
+      throw new Error("The local MCP script must be a regular file outside credential and private state directories.");
+    }
+    if (!systemPaths.some(directory => inside(script.path, directory) && inside(source, directory))) {
+      args.push("--ro-bind", source, script.path);
+    }
+    argv[script.index] = script.path;
+  }
   args.push(
     "--bind", storage, work, "--chdir", work, "--setenv", "HOME", work, "--setenv", "TMPDIR", "/tmp",
     "--setenv", "PATH", dirname(node) + ":/usr/local/bin:/usr/bin:/bin",
     "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
-    "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "TILLER_PRIVATE_STATE", "--", exe, ...(config.args ?? []),
+    "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "TILLER_PRIVATE_STATE", "--", exe, ...argv,
   );
   return { ...config, command: "/usr/bin/bwrap", args, cwd: "/" };
 }

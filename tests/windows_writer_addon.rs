@@ -1,0 +1,171 @@
+//! Hosted feasibility fixture: keep a Windows file lock in the Node process.
+#![cfg(windows)]
+use std::{
+    ffi::{OsString, c_char, c_void},
+    fs::{File, OpenOptions},
+    mem,
+    os::windows::ffi::OsStringExt,
+    path::PathBuf,
+    ptr,
+};
+
+// Use the same final-component and hard-link checks as native session locks.
+// The remaining directory-ownership boundary must be implemented before this
+// fixture can be used by the product.
+#[path = "../crates/native-sessions/src/secure_file.rs"]
+mod secure_file;
+
+type Env = *mut c_void;
+type Value = *mut c_void;
+type Info = *mut c_void;
+type Callback = unsafe extern "C" fn(Env, Info) -> Value;
+type Finalizer = unsafe extern "C" fn(Env, *mut c_void, *mut c_void);
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+}
+
+unsafe fn symbol(name: &'static [u8]) -> *mut c_void {
+    unsafe { GetProcAddress(GetModuleHandleW(ptr::null()), name.as_ptr()) }
+}
+
+unsafe extern "C" fn finalize(_env: Env, data: *mut c_void, _hint: *mut c_void) {
+    if !data.is_null() {
+        unsafe { drop(Box::from_raw(data.cast::<File>())) };
+    }
+}
+
+unsafe extern "C" fn lock(env: Env, info: Info) -> Value {
+    type GetArgs = unsafe extern "C" fn(
+        Env,
+        Info,
+        *mut usize,
+        *mut Value,
+        *mut Value,
+        *mut *mut c_void,
+    ) -> i32;
+    type GetString = unsafe extern "C" fn(Env, Value, *mut u16, usize, *mut usize) -> i32;
+    type External =
+        unsafe extern "C" fn(Env, *mut c_void, Option<Finalizer>, *mut c_void, *mut Value) -> i32;
+    type Throw = unsafe extern "C" fn(Env, *const c_char, *const c_char) -> i32;
+    let (args, string, external, throw) = unsafe {
+        (
+            symbol(b"napi_get_cb_info\0"),
+            symbol(b"napi_get_value_string_utf16\0"),
+            symbol(b"napi_create_external\0"),
+            symbol(b"napi_throw_error\0"),
+        )
+    };
+    if args.is_null() || string.is_null() || external.is_null() || throw.is_null() {
+        return ptr::null_mut();
+    }
+    let args: GetArgs = unsafe { mem::transmute(args) };
+    let string: GetString = unsafe { mem::transmute(string) };
+    let external: External = unsafe { mem::transmute(external) };
+    let throw: Throw = unsafe { mem::transmute(throw) };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, ()> {
+        let mut count = 1;
+        let mut value = ptr::null_mut();
+        if unsafe {
+            args(
+                env,
+                info,
+                &mut count,
+                &mut value,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        } != 0
+            || count != 1
+        {
+            return Err(());
+        }
+        let mut len = 0;
+        if unsafe { string(env, value, ptr::null_mut(), 0, &mut len) } != 0
+            || len == 0
+            || len > 32767
+        {
+            return Err(());
+        }
+        let mut buf = vec![0u16; len + 1];
+        let mut written = 0;
+        if unsafe { string(env, value, buf.as_mut_ptr(), buf.len(), &mut written) } != 0
+            || written != len
+            || buf[..len].contains(&0)
+        {
+            return Err(());
+        }
+        let path = PathBuf::from(OsString::from_wide(&buf[..len]));
+        if !path.is_absolute() {
+            return Err(());
+        }
+        let file = secure_file::open_no_follow(
+            OpenOptions::new().read(true).write(true).create(true),
+            &path,
+        )
+        .map_err(|_| ())?;
+        file.try_lock().map_err(|_| ())?;
+        let data = Box::into_raw(Box::new(file)).cast::<c_void>();
+        let mut result = ptr::null_mut();
+        if unsafe { external(env, data, Some(finalize), ptr::null_mut(), &mut result) } != 0 {
+            unsafe { drop(Box::from_raw(data.cast::<File>())) };
+            return Err(());
+        }
+        Ok(result)
+    }));
+    match result {
+        Ok(Ok(value)) => value,
+        _ => {
+            unsafe {
+                throw(
+                    env,
+                    ptr::null(),
+                    c"Unable to acquire the fixture lock".as_ptr(),
+                )
+            };
+            ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Value {
+    type Create = unsafe extern "C" fn(
+        Env,
+        *const c_char,
+        usize,
+        Option<Callback>,
+        *mut c_void,
+        *mut Value,
+    ) -> i32;
+    type Set = unsafe extern "C" fn(Env, Value, *const c_char, Value) -> i32;
+    let (create, set) = unsafe {
+        (
+            symbol(b"napi_create_function\0"),
+            symbol(b"napi_set_named_property\0"),
+        )
+    };
+    if create.is_null() || set.is_null() {
+        return ptr::null_mut();
+    }
+    let create: Create = unsafe { mem::transmute(create) };
+    let set: Set = unsafe { mem::transmute(set) };
+    let mut function = ptr::null_mut();
+    if unsafe {
+        create(
+            env,
+            c"lock".as_ptr(),
+            4,
+            Some(lock),
+            ptr::null_mut(),
+            &mut function,
+        )
+    } != 0
+        || unsafe { set(env, exports, c"lock".as_ptr(), function) } != 0
+    {
+        return ptr::null_mut();
+    }
+    exports
+}

@@ -97,6 +97,22 @@ describe('the bell', () => {
     });
   });
 
+  it('opens the team board for an interrupted premium review even when its task exists', async () => {
+    const user = userEvent.setup();
+    const t = structuredClone(mockSnapshot.teams[0]);
+    const task = t.tasks[0];
+    t.inbox = [{ id:'premium-unknown', laneId:null, taskId:task.id, kind:'premium_review', title:'Premium review',
+      proposed:'', tried:'', recommendation:'', choices:[], status:'answered', answer:'model-0',
+      reviewRecovery:{reviewer:'reviewer-1',projectId:t.projectId} }];
+    const snapshot = { ...mockSnapshot, teams:[t], pendingEdits:[] };
+    const workspace = workspaceFromSnapshot(snapshot, { project:t.projectId, sample:false });
+    render(<CalmFrame workspace={workspace} team={{ ...snapshot, models:piModels }} />);
+    await user.click(screen.getByRole('button', {name:'1 need you'}));
+    await user.click(within(screen.getByRole('dialog', {name:'Needs you'})).getByRole('button', {name:/Check the interrupted review/}));
+    expect(screen.getByText(/has not confirmed the review outcome/)).toBeInTheDocument();
+    expect(screen.getByRole('button', {name:'Open reviewer'})).toBeInTheDocument();
+  });
+
   it('opens the stopped Manager’s board from Needs you', async () => {
     const user = userEvent.setup();
     const parked = { ...mockSnapshot.teams[0], state: 'planning' as const, plan: null, planningStopped: true, inbox: [] };

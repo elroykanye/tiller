@@ -22,6 +22,43 @@ function setup(over: Partial<TeamBoardProps> = {}) {
 const col = (name: string) => screen.getByRole('region', { name: `Lane ${name}` });
 
 describe('TeamBoard header', () => {
+  it('shows an interrupted premium review as needing attention and opens its reviewer', async () => {
+    const t = team();
+    t.inbox = [{ id:'premium-unknown', laneId:null, taskId:'task-1', kind:'premium_review', title:'Premium review',
+      proposed:'', tried:'', recommendation:'', choices:[], status:'answered', answer:'model-0',
+      reviewRecovery:{reviewer:'reviewer-1',projectId:'project-1'} }];
+    const onOpenChat = vi.fn();
+    setup({team:t,onOpenChat});
+    expect(screen.getByText('Check the interrupted review')).toBeInTheDocument();
+    expect(screen.getByText(/has not confirmed the review outcome/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button',{name:'Open reviewer'}));
+    expect(onOpenChat).toHaveBeenCalledWith('reviewer-1','Interrupted review','project-1');
+    expect(screen.queryByText('Nothing needs you.')).not.toBeInTheDocument();
+  });
+  it('does not open a reviewer in the wrong project when its project is unavailable', () => {
+    const t = team();
+    t.inbox = [{ id:'premium-unknown', laneId:null, taskId:'task-1', kind:'premium_review', title:'Premium review',
+      proposed:'', tried:'', recommendation:'', choices:[], status:'answered', answer:'model-0',
+      reviewRecovery:{reviewer:'reviewer-1',projectId:null} }];
+    const onOpenChat = vi.fn();
+    setup({team:t,onOpenChat});
+    expect(screen.queryByRole('button',{name:'Open reviewer'})).not.toBeInTheDocument();
+    expect(screen.getByText(/reviewer project is unavailable/)).toBeInTheDocument();
+    expect(onOpenChat).not.toHaveBeenCalled();
+  });
+  it('shows the scope and separate choices for a premium review', async () => {
+    const t = team();
+    t.inbox = [{ id:'premium-1', laneId:null, taskId:'task-1', kind:'premium_review',
+      title:'Use a premium model to review this task?', proposed:'Project context may be sent and charges may apply.',
+      tried:'No independent Go reviewer is available.', recommendation:'Choose or continue without it.',
+      choices:[{id:'model-0',label:'Approve claude-code-cli / fixture'},{id:'decline',label:'Continue without premium review'}],
+      status:'pending', answer:null }];
+    const { props } = setup({ team:t });
+    const card = screen.getByRole('article', {name:'Use a premium model to review this task?'});
+    expect(within(card).getByText(/charges may apply/)).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole('button', {name:'Continue without premium review'}));
+    expect(props.dispatch).toHaveBeenLastCalledWith({kind:'answer',itemId:'premium-1',choiceId:'decline'});
+  });
   it('explains when the ChatGPT limit holds a lane and links to team settings', async () => {
     const t=team();
     t.limits.dailyGptTokens=100;
@@ -93,6 +130,11 @@ describe('TeamBoard header', () => {
 });
 
 describe('lanes', () => {
+  it('makes the scrollable manager and lane columns keyboard focusable', () => {
+    setup();
+    expect(screen.getByRole('region', { name: 'Manager' })).toHaveAttribute('tabindex', '0');
+    expect(col('Platform')).toHaveAttribute('tabindex', '0');
+  });
   it('each lane shows its state word, model, environment, deadline and budget', () => {
     setup();
     const p = col('Platform');
@@ -120,6 +162,13 @@ describe('lanes', () => {
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'pause_lane', laneId: 'ln-platform' });
     await userEvent.click(screen.getByRole('button', { name: 'Resume Review' }));
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_lane', laneId: 'ln-review' });
+  });
+  it('offers Resume on a lane that failed before a session started', async () => {
+    const t = team();
+    t.lanes[0].state = 'interrupted'; t.lanes[0].taskId = null; t.lanes[0].session = null; t.lanes[0].mailSlot = null;
+    const { props } = setup({ team: t });
+    await userEvent.click(screen.getByRole('button', { name: `Resume ${t.lanes[0].name}` }));
+    expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_lane', laneId: t.lanes[0].id });
   });
   it('the name and the settings button select the lane for the lane panel', async () => {
     const { props } = setup({ selectedLaneId: 'ln-data' });
@@ -330,6 +379,17 @@ describe('the lane permissions tag on an inbox card', () => {
 });
 
 describe('an edit waiting on the board', () => {
+  it.each([['git_stage', 'Stage files with Git?'], ['git_commit', 'Create a Git commit?']])('shows %s as a one-time Git action', async (tool, title) => {
+    const onAnswerEdit = vi.fn();
+    const edit = { ...mockSnapshot.pendingEdits![0], tool, path: '.', patch: 'files: src/main.rs' };
+    setup({ pendingEdits: [edit], onAnswerEdit });
+    const card = screen.getByRole('article', { name: title });
+    expect(within(card).getByText('files: src/main.rs')).toBeInTheDocument();
+    expect(within(card).queryByText('Allow all edits')).not.toBeInTheDocument();
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow once' }));
+    await userEvent.click(within(card).getByRole('button', { name: 'Reject' }));
+    expect(onAnswerEdit.mock.calls).toEqual([[edit.id, 'Allowed'], [edit.id, 'Rejected']]);
+  });
   // A lane asking to edit is answered on the card itself, with the same answers the chat card sends (C11, 6 Dec: a card
   // that only said "Answer in the task" let the approval expire and the lane's work died).
   it('offers Allow, Allow for the whole lane (named) and Reject, each sent for that edit', async () => {

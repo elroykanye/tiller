@@ -196,3 +196,112 @@ describe('an agent\'s own chat from the board (spec row 2)', () => {
     vi.unstubAllGlobals();
   });
 });
+
+it('uses the selected project capability when configuring a new lane', async () => {
+  const user = userEvent.setup();
+  const probe = vi.fn(async () => ({ available: false }));
+  const client = { worktreeCapability: probe } as unknown as import('./teams-client').TeamsClient;
+  const projects = { list: [{ id: 'p1', name: 'Plain folder' }], current: 'p1', pick: vi.fn(), added: vi.fn() };
+  render(<CalmFrame workspace={sampleWorkspace} team={teams} projects={projects} client={client} />);
+  await user.click(screen.getByRole('button', { name: /^Board/ }));
+  await user.click(screen.getByRole('button', { name: 'New team' }));
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(probe).toHaveBeenCalledWith('p1')));
+  await user.click(screen.getByRole('radio', { name: /Start empty/ }));
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  const wizard = screen.getByRole('dialog', { name: 'New team' });
+  await user.click(within(wizard).getByRole('button', { name: 'Add lane' }));
+  expect(within(wizard).getByRole('combobox', { name: 'Runs in' })).toHaveValue('This folder');
+});
+
+it.each([[false, 'project'], [true, 'worktree']] as const)(
+  'uses the open project capability when adding a lane from the sidebar', async (available, environment) => {
+    const user = userEvent.setup();
+    const probe = vi.fn(async () => ({ available }));
+    const client = { worktreeCapability: probe } as unknown as import('./teams-client').TeamsClient;
+    const projects = { list: [{ id: 'p1', name: 'Project' }], current: 'p1', pick: vi.fn(), added: vi.fn() };
+    const onTeamCommand = vi.fn(async () => {});
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} projects={projects} client={client} routes={{ onTeamCommand }} />);
+    await import('./test-render').then(({ waitFor }) => waitFor(() => expect(probe).toHaveBeenCalledWith('p1')));
+    await user.click(within(screen.getByRole('region', { name: /^Team/ })).getByRole('button', { name: 'Add lane' }));
+    expect(onTeamCommand).toHaveBeenCalledWith('team-sprint', expect.objectContaining({
+      kind: 'add_lane', spec: expect.objectContaining({ environment }),
+    }));
+  });
+
+it('does not reuse another project’s worktree result while a new check is pending', async () => {
+  const user = userEvent.setup();
+  let finishSecond!: (value: { available: boolean }) => void;
+  const probe = vi.fn((id: string) => id === 'git-project'
+    ? Promise.resolve({ available: true })
+    : new Promise<{ available: boolean }>((resolve) => { finishSecond = resolve; }));
+  const client = { worktreeCapability: probe } as unknown as import('./teams-client').TeamsClient;
+  const projects = { list: [{ id: 'git-project', name: 'Git' }, { id: 'plain', name: 'Plain' }], current: 'git-project', pick: vi.fn(), added: vi.fn() };
+  const onTeamCommand = vi.fn(async () => {});
+  const view = render(<CalmFrame workspace={sampleWorkspace} team={teams} projects={projects} client={client} routes={{ onTeamCommand }} />);
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(probe).toHaveBeenCalledWith('git-project')));
+  view.rerender(<CalmFrame workspace={sampleWorkspace} team={teams} projects={{ ...projects, current: 'plain' }} client={client} routes={{ onTeamCommand }} />);
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(probe).toHaveBeenCalledWith('plain')));
+  await user.click(within(screen.getByRole('region', { name: /^Team/ })).getByRole('button', { name: 'Add lane' }));
+  expect(onTeamCommand).not.toHaveBeenCalled();
+  finishSecond({ available: false });
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(onTeamCommand).toHaveBeenCalledWith('team-sprint', expect.objectContaining({
+    kind: 'add_lane', spec: expect.objectContaining({ environment: 'project' }),
+  }))));
+});
+
+it('checks again when adding a lane after the project Git state changes', async () => {
+  const user = userEvent.setup();
+  let available = true;
+  const probe = vi.fn(async () => ({ available }));
+  const client = { worktreeCapability: probe } as unknown as import('./teams-client').TeamsClient;
+  const projects = { list: [{ id: 'p1', name: 'Project' }], current: 'p1', pick: vi.fn(), added: vi.fn() };
+  const onTeamCommand = vi.fn(async () => {});
+  render(<CalmFrame workspace={sampleWorkspace} team={teams} projects={projects} client={client} routes={{ onTeamCommand }} />);
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(probe).toHaveBeenCalledWith('p1')));
+  available = false;
+  await user.click(within(screen.getByRole('region', { name: /^Team/ })).getByRole('button', { name: 'Add lane' }));
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(onTeamCommand).toHaveBeenCalledWith('team-sprint', expect.objectContaining({
+    kind: 'add_lane', spec: expect.objectContaining({ environment: 'project' }),
+  }))));
+  expect(probe.mock.calls.length).toBeGreaterThan(1);
+});
+
+it('rechecks Git before showing the board’s add-lane choice', async () => {
+  const user = userEvent.setup();
+  let available = true;
+  const probe = vi.fn(async () => ({ available }));
+  const client = { worktreeCapability: probe } as unknown as import('./teams-client').TeamsClient;
+  const projects = { list: [{ id: 'p1', name: 'Project' }], current: 'p1', pick: vi.fn(), added: vi.fn() };
+  const onTeamCommand = vi.fn(async () => {});
+  render(<CalmFrame workspace={sampleWorkspace} team={teams} projects={projects} client={client} routes={{ onTeamCommand }} />);
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(probe).toHaveBeenCalledWith('p1')));
+  available = false;
+  await user.click(screen.getByRole('button', { name: /^Board/ }));
+  await user.click(within(screen.getByRole('main')).getAllByRole('button', { name: 'Add lane' })[0]);
+  const sheet = screen.getByRole('dialog', { name: 'Add a lane' });
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(sheet).toHaveTextContent('in this project folder')));
+  await user.click(within(sheet).getByRole('button', { name: 'Add lane' }));
+  expect(onTeamCommand).toHaveBeenCalledWith('team-sprint', expect.objectContaining({
+    kind: 'add_lane', spec: expect.objectContaining({ environment: 'project' }),
+  }));
+});
+
+it('does not add a lane after the user switches projects during the check', async () => {
+  const user = userEvent.setup();
+  let finish!: (value: { available: boolean }) => void;
+  let calls = 0;
+  const probe = vi.fn(() => ++calls === 1 ? Promise.resolve({ available: true })
+    : new Promise<{ available: boolean }>((resolve) => { finish = resolve; }));
+  const client = { worktreeCapability: probe } as unknown as import('./teams-client').TeamsClient;
+  const projects = { list: [{ id: 'p1', name: 'First' }, { id: 'p2', name: 'Second' }], current: 'p1', pick: vi.fn(), added: vi.fn() };
+  const onTeamCommand = vi.fn(async () => {});
+  const view = render(<CalmFrame workspace={sampleWorkspace} team={teams} projects={projects} client={client} routes={{ onTeamCommand }} />);
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(probe).toHaveBeenCalledTimes(1)));
+  await user.click(within(screen.getByRole('region', { name: /^Team/ })).getByRole('button', { name: 'Add lane' }));
+  const finishFirstProject = finish;
+  view.rerender(<CalmFrame workspace={sampleWorkspace} team={teams} projects={{ ...projects, current: 'p2' }} client={client} routes={{ onTeamCommand }} />);
+  finishFirstProject({ available: true });
+  await import('./test-render').then(({ waitFor }) => waitFor(() => expect(probe).toHaveBeenCalledTimes(3)));
+  expect(onTeamCommand).not.toHaveBeenCalled();
+});

@@ -4,7 +4,7 @@
 // runs a solo project chat waits on (its session approvals, native-owner.mjs:189-197; team lanes' arrive through the
 // snapshot's pendingEdits instead). Each is a card with its choices; it pops up once and stays in Needs you until answered.
 import { connectorTool } from './steps';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EditPrompt, InboxItem, NativeEditApproval, Team } from '../../lib/teams-api';
 import type { ConnectorApproval, PaInboxItem, TeamsClient } from './teams-client';
 import { trackedSettingsSavePending, useTrackedSettingsSave } from './tracked-settings-save';
@@ -37,31 +37,49 @@ const inputText = (input: unknown) => {
 export function useAttention(client: TeamsClient | undefined, active: boolean, names: AttentionNames): Attention[] {
   const [pa, setPa] = useState<PaInboxItem[]>([]);
   const [approvals, setApprovals] = useState<ConnectorApproval[]>([]);
-  const [scripts, setScripts] = useState<{ projectId: string; chat: string; approval: NativeEditApproval }[]>([]);
+  const [scripts, setScripts] = useState<{ projectId: string; chat: string; approval: NativeEditApproval; refreshError?: boolean }[]>([]);
+  const [scriptPending, setScriptPending] = useState<Set<string>>(() => new Set());
+  const scriptInFlight = useRef(new Set<string>());
+  const enabled = useRef(false);
+  const epoch = useRef(0);
+  const sequence = useRef(0);
+  const applied = useRef({ pa: 0, approvals: 0, scripts: 0 });
   // Test doubles of the client may leave out session and answerEdit, so their presence is checked at run time.
   const sessions = !!client?.chats && typeof client.session === 'function' && typeof client.answerEdit === 'function';
   const supported = !!client && (!!client.paInbox || !!client.approvals || sessions);
   const read = useCallback(() => {
-    if (!client) return;
-    if (client.paInbox) void client.paInbox().then(setPa, () => {});
-    if (client.approvals) void client.approvals().then(setApprovals, () => {});
+    if (!client || !enabled.current) return;
+    const serial = ++sequence.current;
+    const currentEpoch = epoch.current;
+    const fresh = (kind: 'pa' | 'approvals' | 'scripts') => {
+      if (!enabled.current || epoch.current !== currentEpoch || serial <= applied.current[kind]) return false;
+      applied.current[kind] = serial;
+      return true;
+    };
+    if (client.paInbox) void client.paInbox().then((value) => { if (fresh('pa')) setPa(value); }, () => {});
+    if (client.approvals) void client.approvals().then((value) => { if (fresh('approvals')) setApprovals(value); }, () => {});
     if (client.chats && sessions) {
-      void client.chats().then(async ({ chats }) => {
-        // An approval holds its chat busy; a lane's or manager's comes through the team snapshot instead.
-        const waiting = chats.filter((c) => c.busy && c.project_id && !c.archived && c.role !== 'Lane' && c.role !== 'Manager');
+      void client.chats().then(async ({ chats, runs }) => {
+        // Initial project runs can be active while their chat's busy flag is false.
+        // Team lanes' and managers' approvals come through the team snapshot instead.
+        const activeRuns = new Set((runs ?? []).filter((run) => ['Running', 'Checking', 'Delivering'].includes(run.status)).map((run) => run.chat_id));
+        const waiting = chats.filter((c) => (c.busy || activeRuns.has(c.id)) && c.project_id && !c.archived && c.role !== 'Lane' && c.role !== 'Manager');
         const read = await Promise.allSettled(waiting.map(async (c) => ((await client.session(c.project_id!, c.id)).approvals ?? [])
           .filter((a) => a.tool === 'script_run').map((approval) => ({ projectId: c.project_id!, chat: c.title, approval }))));
-        setScripts(read.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])));
-      }, () => {});
+        if (fresh('scripts')) setScripts((previous) => read.flatMap((r, i) => r.status === 'fulfilled' ? r.value
+          : previous.filter((item) => item.projectId === waiting[i].project_id && item.approval.session === waiting[i].id)
+            .map((item) => ({ ...item, chat: waiting[i].title, refreshError: true }))));
+      }, () => { if (fresh('scripts')) setScripts((items) => items.map((item) => ({ ...item, refreshError: true }))); });
     }
   }, [client, sessions]);
   const approvalDecision = useTrackedSettingsSave('mcp-approval-decision', read);
   useEffect(() => {
     if (!active || !supported) return;
+    enabled.current = true;
     read();
     const timer = setInterval(read, REFRESH_MS);
     window.addEventListener('tiller:connector-approval-changed', read);
-    return () => { clearInterval(timer); window.removeEventListener('tiller:connector-approval-changed', read); };
+    return () => { enabled.current = false; epoch.current++; clearInterval(timer); window.removeEventListener('tiller:connector-approval-changed', read); };
   }, [active, supported, read]);
   if (!active || !client) return [];
   const after = <T,>(p: Promise<T>) => p.then((r) => { read(); return r; });
@@ -86,19 +104,40 @@ export function useAttention(client: TeamsClient | undefined, active: boolean, n
           catch (error) { failed = true; failure = error; throw error; }
         }, { subject: a.request.tool ?? 'connector tool', keys: [choiceId, a.id] });
         if (failed) throw failure;
+        if (enabled.current) {
+          applied.current.approvals = ++sequence.current;
+          setApprovals((items) => items.filter((item) => item.id !== a.id || item.request?.nonce !== a.request.nonce));
+        }
         read();
         return result;
       },
     })) : []),
-    ...(sessions ? scripts.map(({ projectId, chat, approval: a }): Attention => {
+    ...(sessions ? scripts.map(({ projectId, chat, approval: a, refreshError }): Attention => {
       const pin = a.approval_context?.pin;
       const args = Array.isArray(a.input.arguments) ? `Arguments: ${JSON.stringify(a.input.arguments)}` : '';
       const runs = pin ? `Runs ${pin.executable}${pin.keys.length ? ` with keys ${pin.keys.join(', ')}` : ' with no keys'}` : '';
+      const actionKey = JSON.stringify([a.session, a.epoch, a.id]);
       return {
-        key: `script:${a.id}`, who: chat, teamName: names.project(projectId) ?? projectId,
-        item: { id: a.id, title: `Run script ${typeof a.input.name === 'string' ? a.input.name : ''}?`.replace(' ?', '?'), proposed: [args, runs].filter(Boolean).join(' · '), tried: '', recommendation: '',
-          choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] },
-        answer: (choiceId) => after(client.answerEdit!(projectId, a.session, a.id, { epoch: a.epoch, approved: choiceId === 'allow' })),
+        key: `script:${a.id}`, who: chat, teamName: names.project(projectId) ?? projectId, pending: scriptPending.has(actionKey),
+        item: { id: a.id, title: `Run script ${typeof a.input.name === 'string' ? a.input.name : ''}?`.replace(' ?', '?'), proposed: [...[args, runs].filter(Boolean), 'One-time request; expires after 10 minutes.', ...(refreshError ? ['Could not refresh this request; it may have expired.'] : [])].join(' · '), tried: '', recommendation: '',
+          choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] },
+        answer: async (choiceId) => {
+          if (scriptInFlight.current.has(actionKey)) return;
+          scriptInFlight.current.add(actionKey);
+          setScriptPending((items) => new Set(items).add(actionKey));
+          try {
+            const result = await client.answerEdit!(projectId, a.session, a.id, { epoch: a.epoch, approved: choiceId === 'allow' });
+            if (enabled.current) {
+              applied.current.scripts = ++sequence.current;
+              setScripts((items) => items.filter((item) => item.approval.id !== a.id || item.approval.epoch !== a.epoch || item.approval.session !== a.session));
+            }
+            read();
+            return result;
+          } finally {
+            scriptInFlight.current.delete(actionKey);
+            setScriptPending((items) => { const next = new Set(items); next.delete(actionKey); return next; });
+          }
+        },
       };
     }) : []),
   ];

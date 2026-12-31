@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs, io,
     io::{BufRead, Read},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -339,6 +338,16 @@ impl Engine {
         options: &RuntimeOptions,
         attempt: Option<(&str, &Path)>,
     ) -> Result<Command, String> {
+        self.prepare_runtime_for_attempt_framed(inventory, options, attempt, None)
+    }
+
+    pub(super) fn prepare_runtime_for_attempt_framed(
+        &self,
+        inventory: bool,
+        options: &RuntimeOptions,
+        attempt: Option<(&str, &Path)>,
+        key_frame: Option<&[u8]>,
+    ) -> Result<Command, String> {
         let Some(pi) = self.pi.as_ref().filter(|_| self.has_native_runtime()) else {
             if attempt.is_some() {
                 return Err("The packaged Pi runtime is unavailable for supervision.".into());
@@ -367,7 +376,9 @@ impl Engine {
         };
         command
             .arg("--import")
-            .arg(self.assets.join("pi-runtime.mjs"))
+            .arg(super::node_import_specifier(
+                &self.assets.join("pi-runtime.mjs"),
+            )?)
             .arg(pi.sdk.with_file_name("cli.js"))
             .env("WORKBENCH_PI_SDK", &pi.sdk)
             .env(
@@ -384,7 +395,17 @@ impl Engine {
         if inventory {
             command.env("TILLER_PI_INVENTORY", "1");
         }
-        self.attach_provider_keys(&mut command)?;
+        #[cfg(unix)]
+        {
+            let _ = key_frame;
+            self.attach_provider_keys(&mut command)?;
+        }
+        #[cfg(windows)]
+        if let Some(frame) = key_frame {
+            command.env("TILLER_PROVIDER_KEYS_STDIN_BYTES", frame.len().to_string());
+        } else {
+            self.attach_provider_keys(&mut command)?;
+        }
         Ok(command)
     }
 
@@ -587,6 +608,9 @@ impl Engine {
         if let Some(dir) = managed {
             cmd.current_dir(directory)
                 .env("TILLER_HISTORY_DIRECTORY", dir);
+            if operation["action"] == "label" {
+                self.bind_native_writer_environment(&mut cmd)?;
+            }
         }
         cmd.env("WORKBENCH_PI_SDK", &pi.sdk)
             .arg(self.assets.join("pi-session.mjs"))
@@ -688,10 +712,20 @@ impl Engine {
         }
         self.discard_parked_pi(session).await;
         let settings = self.settings();
+        #[cfg(windows)]
+        let key_frame = self.provider_key_frame()?;
+        #[cfg(windows)]
+        let mut command = self.prepare_runtime_for_attempt_framed(
+            false,
+            &self.runtime_options(),
+            None,
+            key_frame.as_deref(),
+        )?;
+        #[cfg(unix)]
         let mut command = self.prepare_runtime(false, &self.runtime_options())?;
         let managed = self.managed_directory(session, &directory)?;
         if let Some(dir) = managed.as_ref() {
-            self.bind_managed(&mut command, dir, "desktop");
+            self.bind_managed(&mut command, dir, "desktop")?;
         }
         let (namespace, model) = self.compaction_model(provider, managed.as_ref()).await?;
         command
@@ -722,11 +756,13 @@ impl Engine {
             command.arg(flag);
         }
         if namespace == "claude-code-cli" {
-            command
-                .arg("--extension")
-                .arg(&self.claude_bridge)
-                .env("CLAUDE_CODE_PI_BIN", self.assets.join("claude-child.sh"))
-                .env("WORKBENCH_CLAUDE_EXEC", &self.claude);
+            super::configure_claude_bridge(
+                &mut command,
+                &self.assets,
+                &self.claude_bridge,
+                &self.claude,
+                false,
+            );
         }
         command
             .env("TILLER_SELECTED_MODEL", model)
@@ -740,7 +776,10 @@ impl Engine {
                 .arg("--extension")
                 .arg(self.assets.join("native-owner.mjs"));
         }
+        #[cfg(unix)]
         let mut rpc = PiRpc::spawn(command)?;
+        #[cfg(windows)]
+        let mut rpc = PiRpc::spawn_with_frame(command, key_frame)?;
         let state = rpc
             .request("get_state", json!({}), Duration::from_secs(15))
             .await?;
@@ -863,6 +902,10 @@ pub struct PiRpc {
     input: ChildStdin,
     output: tokio::io::Lines<BufReader<ChildStdout>>,
     next_id: u64,
+    #[cfg(windows)]
+    key_frame: Option<Vec<u8>>,
+    #[cfg(windows)]
+    sending_key_frame: bool,
 }
 
 impl PiRpc {
@@ -881,7 +924,24 @@ impl PiRpc {
             input,
             output,
             next_id: 0,
+            #[cfg(windows)]
+            key_frame: None,
+            #[cfg(windows)]
+            sending_key_frame: false,
         })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn spawn_with_frame(
+        mut command: Command,
+        frame: Option<Vec<u8>>,
+    ) -> Result<Self, String> {
+        if let Some(bytes) = &frame {
+            command.env("TILLER_PROVIDER_KEYS_STDIN_BYTES", bytes.len().to_string());
+        }
+        let mut rpc = Self::spawn(command)?;
+        rpc.key_frame = frame;
+        Ok(rpc)
     }
 
     pub async fn request(
@@ -898,7 +958,18 @@ impl PiRpc {
             .ok_or("Invalid Pi RPC request.")?;
         message.insert("id".into(), json!(id));
         message.insert("type".into(), json!(operation));
-        tokio::time::timeout(wait, async {
+        let response = tokio::time::timeout(wait, async {
+            #[cfg(windows)]
+            if let Some(mut bytes) = self.key_frame.take() {
+                self.sending_key_frame = true;
+                let result = self.input.write_all(&bytes).await;
+                bytes.fill(0);
+                self.sending_key_frame = false;
+                if result.is_err() {
+                    let _ = self._child.start_kill();
+                    return Err("Could not pass provider keys to Pi.".into());
+                }
+            }
             let line =
                 serde_json::to_string(&message).map_err(|_| "Could not encode Pi RPC request.")?;
             self.input
@@ -933,8 +1004,13 @@ impl PiRpc {
             }
             Err("Pi exited before replying.".into())
         })
-        .await
-        .map_err(|_| "Pi RPC request timed out.")?
+        .await;
+        #[cfg(windows)]
+        if response.is_err() && self.sending_key_frame {
+            let _ = self._child.start_kill();
+            self.sending_key_frame = false;
+        }
+        response.map_err(|_| "Pi RPC request timed out.")?
     }
 }
 
@@ -1040,9 +1116,7 @@ impl Engine {
         let _package_job = self.pi_package_jobs.lock().await;
         let config = root.join(".pi");
         for path in [&config, &config.join("settings.json")] {
-            if path.symlink_metadata().is_ok_and(|metadata| {
-                metadata.file_type().is_symlink() || metadata.is_file() && metadata.nlink() > 1
-            }) {
+            if super::project_config_paths::is_unsafe(path).unwrap_or(true) {
                 return Err(
                     "Pi’s project configuration points outside its normal location.".into(),
                 );
@@ -1286,6 +1360,7 @@ pub(super) struct LivePiSlot {
     retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
     pending: Arc<std::sync::Mutex<PiPendingInput>>,
     steps: Arc<std::sync::Mutex<crate::live_steps::TurnSteps>>,
+    text: Arc<std::sync::Mutex<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1324,6 +1399,7 @@ pub(super) struct LivePiRegistration<'a> {
     pub retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
     pub pending: Arc<std::sync::Mutex<PiPendingInput>>,
     pub steps: Arc<std::sync::Mutex<crate::live_steps::TurnSteps>>,
+    pub text: Arc<std::sync::Mutex<String>>,
 }
 
 impl Drop for LivePiRegistration<'_> {
@@ -1443,6 +1519,7 @@ impl Engine {
         let steps = Arc::new(std::sync::Mutex::new(
             crate::live_steps::TurnSteps::default(),
         ));
+        let text = Arc::new(std::sync::Mutex::new(String::new()));
         self.live_pi
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1460,6 +1537,7 @@ impl Engine {
                     retry: Arc::clone(&retry),
                     pending: Arc::clone(&pending),
                     steps: Arc::clone(&steps),
+                    text: Arc::clone(&text),
                 },
             );
         (
@@ -1471,6 +1549,7 @@ impl Engine {
                 retry,
                 pending,
                 steps,
+                text,
             },
             receiver,
         )
@@ -1491,6 +1570,19 @@ impl Engine {
                     .snapshot()
             })
             .unwrap_or_default()
+    }
+
+    /// Read streamed text only from the expected live registration.
+    pub fn pi_live_text(&self, session: &str, registration: &str) -> Option<String> {
+        let text = self
+            .live_pi
+            .lock()
+            .ok()?
+            .get(session)
+            .filter(|slot| slot.turn_id == registration)
+            .map(|slot| Arc::clone(&slot.text))?;
+        let value = text.lock().ok()?.clone();
+        (!value.is_empty()).then_some(value)
     }
 
     pub fn pi_accepts_live_input(&self, session: &str) -> bool {
@@ -1723,6 +1815,33 @@ mod tests {
         registration.operation_event(
             &json!({"operationId":operation,"inputIds":[input]}),
             "prompt",
+        );
+    }
+
+    #[test]
+    fn live_text_is_bound_to_the_registration_that_produced_it() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            root.path().into(),
+            "/bin/false".into(),
+            root.path().join("absent"),
+        )
+        .unwrap();
+        let (first, _rx) = engine.register_live_pi("chat", Some("turn-a"));
+        *first.text.lock().unwrap() = "first partial".into();
+        assert_eq!(
+            engine.pi_live_text("chat", "turn-a").as_deref(),
+            Some("first partial")
+        );
+        let (second, _rx) = engine.register_live_pi("chat", Some("turn-b"));
+        *first.text.lock().unwrap() = "late old text".into();
+        assert_eq!(engine.pi_live_text("chat", "turn-a"), None);
+        assert_eq!(engine.pi_live_text("chat", "turn-b"), None);
+        *second.text.lock().unwrap() = "new partial".into();
+        drop(first);
+        assert_eq!(
+            engine.pi_live_text("chat", "turn-b").as_deref(),
+            Some("new partial")
         );
     }
 

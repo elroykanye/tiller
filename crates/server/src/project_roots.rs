@@ -1,8 +1,13 @@
 use super::*;
+#[cfg(target_os = "linux")]
+use rustix::fs::{Mode, ResolveFlags};
+#[cfg(not(windows))]
 use rustix::{
     fd::OwnedFd,
-    fs::{self as fd_fs, Mode, OFlags, ResolveFlags},
+    fs::{self as fd_fs, OFlags},
 };
+#[cfg(windows)]
+type OwnedFd = project::ProjectDirectory;
 use tiller_core::ProjectRoot;
 
 /// Each project's grant epoch: it moves on every real change to that project's folder grants. A Build turn reads its
@@ -62,10 +67,17 @@ pub(super) fn clear_copy(grants: &mut Vec<ProjectRoot>) {
     grants.clear();
 }
 
+#[cfg(not(windows))]
 fn disjoint(a: &FsPath, b: &FsPath) -> bool {
     !a.starts_with(b) && !b.starts_with(a)
 }
 
+#[cfg(windows)]
+fn disjoint(a: &FsPath, b: &FsPath) -> bool {
+    super::windows_project_roots::disjoint(a, b)
+}
+
+#[cfg(target_os = "linux")]
 fn allowed_folder(app: &App, path: &FsPath) -> bool {
     disjoint(path, &app.runtime)
         && !matches!(
@@ -102,6 +114,88 @@ fn allowed_folder(app: &App, path: &FsPath) -> bool {
         })
 }
 
+#[cfg(target_os = "macos")]
+fn allowed_folder(app: &App, path: &FsPath) -> bool {
+    let Ok(canonical) = path.canonicalize() else {
+        return false;
+    };
+    if canonical != path {
+        return false;
+    }
+    let runtime = app
+        .runtime
+        .canonicalize()
+        .unwrap_or_else(|_| app.runtime.clone());
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|home| home.canonicalize().ok());
+    let Some(home) = home else {
+        return false;
+    };
+    disjoint(path, &runtime)
+        && !home.starts_with(path)
+        && path.strip_prefix("/").is_ok_and(project::safe_name)
+        && [
+            "/System",
+            "/Library",
+            "/Applications",
+            "/private/var",
+            "/dev",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/cores",
+        ]
+        .iter()
+        .all(|system| !path.starts_with(system))
+        && [
+            "Library", ".config", ".codex", ".claude", ".mozilla", ".local",
+        ]
+        .iter()
+        .all(|private| disjoint(path, &home.join(private)))
+}
+
+#[cfg(windows)]
+fn allowed_folder(app: &App, path: &FsPath) -> bool {
+    fn normalized(path: PathBuf) -> PathBuf {
+        path.canonicalize().unwrap_or(path)
+    }
+    let Some(home) = env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .map(normalized)
+    else {
+        return false;
+    };
+    let mut private: Vec<PathBuf> = [
+        "WINDIR",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramW6432",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+        "APPDATA",
+    ]
+    .into_iter()
+    .filter_map(env::var_os)
+    .map(PathBuf::from)
+    .map(normalized)
+    .collect();
+    private.extend(
+        [
+            "AppData", ".config", ".codex", ".claude", ".mozilla", ".local",
+        ]
+        .into_iter()
+        .map(|part| home.join(part)),
+    );
+    super::windows_project_roots::allowed(
+        path,
+        &normalized(app.runtime.clone()),
+        Some(&home),
+        &private,
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn open_folder(path: &FsPath) -> Option<OwnedFd> {
     if path.canonicalize().ok().as_deref() != Some(path) {
         return None;
@@ -117,6 +211,23 @@ fn open_folder(path: &FsPath) -> Option<OwnedFd> {
     is_project_filesystem(fd_fs::fstatfs(&root).ok()?.f_type as u32).then_some(root)
 }
 
+#[cfg(target_os = "macos")]
+fn open_folder(path: &FsPath) -> Option<OwnedFd> {
+    if path.canonicalize().ok().as_deref() != Some(path) {
+        return None;
+    }
+    let root = super::macos_project_paths::open_root(path).ok()?;
+    super::macos_project_paths::supported_filesystem(&root)
+        .ok()?
+        .then_some(root)
+}
+
+#[cfg(windows)]
+fn open_folder(path: &FsPath) -> Option<OwnedFd> {
+    super::windows_project_roots::open_folder(path).ok()
+}
+
+#[cfg(target_os = "linux")]
 fn is_project_filesystem(filesystem: u32) -> bool {
     // Filesystem types from linux/magic.h and the filesystem implementations.
     // Use persistent working filesystems. A tmpfs alias cannot be
@@ -153,7 +264,7 @@ fn is_project_filesystem(filesystem: u32) -> bool {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[test]
 fn granted_files_cannot_cross_a_descendant_mount() {
     let root = fd_fs::open(
@@ -167,7 +278,7 @@ fn granted_files_cannot_cross_a_descendant_mount() {
     assert!(open_folder(FsPath::new("/proc")).is_none());
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[test]
 fn working_folder_policy_rejects_pseudo_filesystem_types_independent_of_path() {
     const CGROUP: u32 = 0x27e0eb;
@@ -234,9 +345,15 @@ pub(super) fn select(
     Ok(result)
 }
 
+#[cfg(not(windows))]
 fn identity(root: &OwnedFd) -> Option<(String, String)> {
     let info = fd_fs::fstat(root).ok()?;
     Some((info.st_dev.to_string(), info.st_ino.to_string()))
+}
+
+#[cfg(windows)]
+fn identity(root: &OwnedFd) -> Option<(String, String)> {
+    super::windows_project_roots::identity(root).ok()
 }
 
 pub(super) fn grant_folder(grant: &ProjectRoot) -> Option<OwnedFd> {
@@ -245,6 +362,7 @@ pub(super) fn grant_folder(grant: &ProjectRoot) -> Option<OwnedFd> {
     Some(root)
 }
 
+#[cfg(target_os = "linux")]
 fn beneath(root: &OwnedFd, mut path: &FsPath) -> bool {
     while !path.as_os_str().is_empty() {
         match fd_fs::openat2(
@@ -266,6 +384,43 @@ fn beneath(root: &OwnedFd, mut path: &FsPath) -> bool {
         }
     }
     true
+}
+
+#[cfg(target_os = "macos")]
+fn beneath(root: &OwnedFd, mut path: &FsPath) -> bool {
+    while !path.as_os_str().is_empty() {
+        match super::macos_project_paths::open_beneath(
+            root,
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK,
+            true,
+        ) {
+            Ok(_) => return true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = path.parent() else {
+                    return false;
+                };
+                path = parent;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn beneath(root: &OwnedFd, path: &FsPath) -> bool {
+    super::windows_project_roots::beneath(root, path)
+}
+
+#[cfg(not(windows))]
+fn relative_path(root: &FsPath, path: &FsPath) -> Option<PathBuf> {
+    path.strip_prefix(root).ok().map(FsPath::to_path_buf)
+}
+
+#[cfg(windows)]
+fn relative_path(root: &FsPath, path: &FsPath) -> Option<PathBuf> {
+    super::windows_project_roots::relative(root, path)
 }
 
 pub(super) fn update(
@@ -371,9 +526,9 @@ pub(super) fn find<'a>(
 ) -> Option<&'a ProjectRoot> {
     current(app, project).find(|grant| {
         (!edit || grant.edit)
-            && path.strip_prefix(&grant.path).is_ok_and(|relative| {
-                ((!edit && relative.as_os_str().is_empty()) || project::safe_name(relative))
-                    && grant_folder(grant).is_some_and(|root| beneath(&root, relative))
+            && relative_path(FsPath::new(&grant.path), path).is_some_and(|relative| {
+                ((!edit && relative.as_os_str().is_empty()) || project::safe_name(&relative))
+                    && grant_folder(grant).is_some_and(|root| beneath(&root, &relative))
             })
     })
 }

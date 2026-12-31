@@ -51,7 +51,7 @@ pub(super) fn atomic(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
-    fs::File::open(parent)?.sync_all()
+    super::sync_directory(parent)
 }
 fn entries<T: serde::de::DeserializeOwned>(dir: &FsPath) -> io::Result<Vec<T>> {
     let files = match fs::read_dir(dir) {
@@ -78,9 +78,29 @@ fn version(note: &Note) -> String {
 fn plain(s: &str, limit: usize) -> bool {
     !s.trim().is_empty() && s.len() <= limit && !tiller_channel::private(s)
 }
+
+#[cfg(unix)]
+fn open_note(path: &FsPath) -> io::Result<Option<fs::File>> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    Ok((meta.is_file() && meta.nlink() == 1).then_some(file))
+}
+
+#[cfg(windows)]
+fn open_note(path: &FsPath) -> io::Result<Option<fs::File>> {
+    match tiller_native_sessions::open_single_link_read(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::Other => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn notes(dir: &FsPath) -> io::Result<Vec<Note>> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut n = Vec::new();
     let files = match fs::read_dir(dir.join("notes")) {
         Ok(files) => files,
@@ -92,14 +112,11 @@ fn notes(dir: &FsPath) -> io::Result<Vec<Note>> {
         if path.extension().is_none_or(|e| e != "md") {
             continue;
         }
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-            )
-            .open(&path)?;
+        let Some(file) = open_note(&path)? else {
+            continue;
+        };
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.len() > 20000 {
+        if meta.len() > 20000 {
             continue;
         }
         let mut raw = String::new();
@@ -142,6 +159,31 @@ fn notes(dir: &FsPath) -> io::Result<Vec<Note>> {
     }
     n.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(n)
+}
+
+#[cfg(test)]
+mod note_file_tests {
+    use super::*;
+
+    #[test]
+    fn notes_include_regular_files_but_skip_hard_links_and_large_files() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("notes");
+        fs::create_dir(&directory).unwrap();
+        let valid = directory.join("valid.md");
+        fs::write(
+            &valid,
+            "---\nname: valid\ntype: note\ndescription: example\n---\nBody\n",
+        )
+        .unwrap();
+        fs::write(directory.join("large.md"), vec![b'x'; 20001]).unwrap();
+        let items = notes(root.path()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "valid");
+        let alias = root.path().join("alias");
+        fs::hard_link(&valid, &alias).unwrap();
+        assert!(notes(root.path()).unwrap().is_empty());
+    }
 }
 fn handovers(dir: &FsPath) -> io::Result<Vec<Handover>> {
     let mut h = entries::<Handover>(&dir.join("handovers"))?;

@@ -409,11 +409,9 @@ mod tests {
         let watch_id = watch.id;
         save(&runner.app, &watch).unwrap();
         observe(&runner.app, watch, 2).await;
-        let mailbox = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("watch:{watch_id}.json"));
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("watch:{watch_id}")),
+        );
         assert!(
             mailbox.is_file(),
             "the result should reach the session mailbox"

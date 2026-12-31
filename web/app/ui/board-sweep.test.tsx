@@ -22,6 +22,17 @@ function setup(over: Partial<TeamBoardProps> = {}) {
 }
 
 describe('B1 Add lane asks for a name first', () => {
+  it.each([[false, 'project', 'in this project folder'], [true, 'worktree', 'in its own worktree']] as const)(
+    'uses the verified project capability when adding a lane', async (available, environment, description) => {
+      const props = setup({ worktreeAvailable: available });
+      await userEvent.click(screen.getAllByRole('button', { name: 'Add lane' })[0]);
+      const sheet = screen.getByRole('dialog', { name: 'Add a lane' });
+      expect(sheet).toHaveTextContent(description);
+      await userEvent.click(within(sheet).getByRole('button', { name: 'Add lane' }));
+      expect(props.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'add_lane', spec: expect.objectContaining({ environment }),
+      }));
+    });
   it('opens a sheet with the next free name and adds nothing until you confirm', async () => {
     const props = setup();
     await userEvent.click(screen.getAllByRole('button', { name: 'Add lane' })[0]);
@@ -41,6 +52,48 @@ describe('B1 Add lane asks for a name first', () => {
     await userEvent.click(screen.getAllByRole('button', { name: 'Add lane' })[1]);
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Add a lane' })).getByRole('button', { name: 'Cancel' }));
     expect(props.dispatch).not.toHaveBeenCalled();
+  });
+  it('keeps the name and shows an error when adding the lane fails', async () => {
+    const dispatch = vi.fn().mockRejectedValueOnce(new Error('The team changed. Try again.')).mockResolvedValueOnce(undefined);
+    setup({ dispatch });
+    await userEvent.click(screen.getAllByRole('button', { name: 'Add lane' })[0]);
+    const sheet = screen.getByRole('dialog', { name: 'Add a lane' });
+    const name = within(sheet).getByRole('textbox', { name: 'Lane name' });
+    await userEvent.clear(name);
+    await userEvent.type(name, 'New helper');
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Add lane' }));
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent('The team changed. Try again.');
+    expect(name).toHaveValue('New helper');
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Add lane' }));
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('dialog', { name: 'Add a lane' })).not.toBeInTheDocument();
+  });
+  it('does not submit twice while adding a lane', async () => {
+    let finish!: () => void;
+    const dispatch = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    setup({ dispatch });
+    await userEvent.click(screen.getAllByRole('button', { name: 'Add lane' })[0]);
+    const sheet = screen.getByRole('dialog', { name: 'Add a lane' });
+    await userEvent.dblClick(within(sheet).getByRole('button', { name: 'Add lane' }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(within(sheet).getByRole('button', { name: 'Adding…' })).toBeDisabled();
+    finish();
+  });
+  it('keeps an in-flight add from closing or duplicating a reopened form', async () => {
+    let finish!: () => void;
+    const dispatch = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    setup({ dispatch });
+    await userEvent.click(screen.getAllByRole('button', { name: 'Add lane' })[0]);
+    let sheet = screen.getByRole('dialog', { name: 'Add a lane' });
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Add lane' }));
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getAllByRole('button', { name: 'Add lane' })[0]);
+    sheet = screen.getByRole('dialog', { name: 'Add a lane' });
+    expect(within(sheet).getByRole('button', { name: 'Adding…' })).toBeDisabled();
+    finish();
+    await import('./test-render').then(({ waitFor }) => waitFor(() => expect(within(sheet).getByRole('button', { name: 'Add lane' })).toBeEnabled()));
+    expect(screen.getByRole('dialog', { name: 'Add a lane' })).toBeInTheDocument();
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
   it('refuses an empty or taken name', async () => {
     setup();

@@ -1,6 +1,5 @@
 //! A PA may propose a team; only an operator decision creates it.
 use super::*;
-use std::os::unix::fs::MetadataExt;
 
 fn path(app: &App, id: &str) -> Result<PathBuf, String> {
     let id = Uuid::parse_str(id).map_err(|_| "Invalid recommendation ID")?;
@@ -39,7 +38,10 @@ pub(super) fn decision_allowed(app: &App, session: &str, key: &str) -> bool {
     let Ok(dir) = registry.directory(session) else {
         return false;
     };
-    let Ok(bytes) = fs::read(dir.join("mail").join(format!("{key}.json"))) else {
+    let Ok(bytes) = fs::read(
+        dir.join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
+    ) else {
         return false;
     };
     let Ok(mail) = serde_json::from_slice::<Value>(&bytes) else {
@@ -172,14 +174,9 @@ pub(super) fn project_records(app: &App, project: &str) -> io::Result<Vec<Value>
         if entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
-        if !entry.file_type()?.is_file() {
-            return Err(io::Error::other("Invalid PA recommendation record"));
-        }
-        let meta = entry.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.len() > 131072 {
-            return Err(io::Error::other("Invalid PA recommendation record"));
-        }
-        let row: Value = serde_json::from_slice(&fs::read(entry.path())?)?;
+        let bytes = tiller_native_sessions::read_single_link_limited(&entry.path(), 131072)
+            .map_err(|_| io::Error::other("Invalid PA recommendation record"))?;
+        let row: Value = serde_json::from_slice(&bytes)?;
         if row["projectId"] == project {
             rows.push(row);
         }

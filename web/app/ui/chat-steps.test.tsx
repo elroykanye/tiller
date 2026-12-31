@@ -63,6 +63,15 @@ describe('the steps of a running turn', () => {
     expect(within(row).getByLabelText('failed')).toBeInTheDocument();
   });
 
+  it('explains the read-only project when a command cannot write', () => {
+    const denied = { ...STEPS_DONE[2], output: 'bash: output.txt: Read-only file system\nCommand exited with code 1' };
+    render(<ChatView conversation={conv([you], true)} live={{ text: null, activity: null, steps: [denied] }} onAnswer={() => {}} />);
+    expect(screen.getByText(/Project commands run with a read-only view/)).toHaveTextContent('Pi can use its file-editing tools');
+    fireEvent.click(within(steps()!).getByRole('button', { name: /Run npm run check-links/ }));
+    expect(screen.getAllByText(/Project commands run with a read-only view/)).toHaveLength(1);
+    expect(screen.getByText(/bash: output.txt: Read-only file system/)).toBeInTheDocument();
+  });
+
   it('keeps the working row while the turn has no steps yet, and puts the streaming reply under the steps', () => {
     const view = render(<ChatView conversation={conv([you], true)} live={{ text: null, activity: null, steps: [] }} onAnswer={() => {}} />);
     expect(screen.getByRole('status', { name: 'Agent working' })).toHaveTextContent('Thinking');
@@ -76,6 +85,22 @@ describe('the steps of a running turn', () => {
 });
 
 describe('the steps of a finished turn', () => {
+  it('explains a file conflict without requiring the user to open the tool output', () => {
+    const conflict = { ...STEPS_DONE[2], tool: 'write', output: 'The file changed during review. Request approval again.' };
+    const reply: ChatEntry = { kind: 'say', id: 'conflict', by: 'GPT', text: 'Could not apply the edit.', steps: [conflict] };
+    render(<ChatView conversation={conv([you, reply], false)} onAnswer={() => {}} />);
+    expect(screen.getByText(/Your newer changes were kept/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1 failed/ })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('shows the explanation for a read-only command failure after the turn finishes', () => {
+    const denied = { ...STEPS_DONE[2], output: 'bash: output.txt: Read-only file system' };
+    const reply: ChatEntry = { kind: 'say', id: 'readonly', by: 'GPT', text: 'The command failed.', steps: [denied] };
+    render(<ChatView conversation={conv([you, reply], false)} onAnswer={() => {}} />);
+    expect(screen.getByText(/Project commands run with a read-only view/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1 failed/ })).toHaveAttribute('aria-expanded', 'true');
+  });
+
   it('renders reply Markdown in the same format before and after settlement', () => {
     const text = [
       '## Review result',
@@ -125,9 +150,15 @@ describe('the steps of a finished turn', () => {
   });
 
   it('says what it measured and nothing it did not', () => {
-    expect(foldSummary(STEPS_DONE)).toBe('Thought for 12 s · 2 tools');
+    expect(foldSummary(STEPS_DONE)).toBe('Thought for 12 s · 2 tools · 1 failed');
     expect(foldSummary([STEPS_DONE[1]])).toBe('Worked for 1 s · 1 tool');
     expect(foldSummary([{ ...STEPS_DONE[0], startedAt: null, endedAt: null }])).toBe('Thought');
+  });
+
+  it('shows a tool failure while the completed work remains folded', () => {
+    const reply: ChatEntry = { kind: 'say', id: 'm1', by: 'Claude', text: 'Finished.', steps: STEPS_DONE };
+    render(<ChatView conversation={conv([you, reply], false)} onAnswer={() => {}} />);
+    expect(screen.getByRole('button', { name: /2 tools · 1 failed/ })).toHaveAttribute('aria-expanded', 'false');
   });
 });
 

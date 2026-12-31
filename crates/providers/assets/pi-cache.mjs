@@ -62,6 +62,10 @@ export function observeCacheWarming(CacheWarmer) {
   CacheWarmer.prototype.refresh = async function (run) {
     const receipt = {run, recorded:false};
     try {
+      if (process.env.TILLER_NATIVE_RECOVERY_ONLY) {
+        this.stop('Recovery does not start provider requests');
+        return;
+      }
       const lease = globalThis[Symbol.for('tiller.native.owner')];
       if (lease?.isTeamSession?.()) {
         let allowed = false;

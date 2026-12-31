@@ -1,25 +1,53 @@
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeMap,
     env, fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-fn git_command() -> Command {
-    let mut command = Command::new("git");
-    command.env_clear().kill_on_drop(true);
+#[cfg(windows)]
+#[path = "project_editor_windows.rs"]
+mod editor_windows;
+#[cfg(windows)]
+pub(super) use editor_windows::{editor_file, save_editor_file};
+#[cfg(windows)]
+#[path = "project_tree_windows.rs"]
+mod tree_windows;
+#[cfg(windows)]
+pub(super) use tree_windows::{tree, tree_create, tree_delete, tree_rename};
+
+fn git_std_command() -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.env_clear();
     if let Some(path) = env::var_os("PATH") {
         command.env("PATH", path);
     }
+    #[cfg(windows)]
+    for name in ["SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = env::var_os(name) {
+            command.env(name, value);
+        }
+    }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args(["--no-pager", "-c", "core.hooksPath=/dev/null"]);
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .args([
+            "--no-pager",
+            "-c",
+            if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" },
+        ]);
+    command
+}
+
+fn git_command() -> Command {
+    let mut command = Command::from(git_std_command());
+    command.kill_on_drop(true);
     command
 }
 
@@ -40,7 +68,9 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub(super) struct PendingWorktree {
+    /// The selected project folder inside the checkout.
     pub path: PathBuf,
+    checkout_root: PathBuf,
     root: PathBuf,
     published: bool,
 }
@@ -54,26 +84,20 @@ impl Drop for PendingWorktree {
     fn drop(&mut self) {
         if !self.published {
             // Git refuses a dirty worktree. Never force removal after a failed launch.
-            let result = std::process::Command::new("git")
-                .env_clear()
-                .env("PATH", env::var_os("PATH").unwrap_or_default())
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            let result = git_std_command()
                 .args([
-                    "-c",
-                    "core.hooksPath=/dev/null",
                     "-c",
                     "core.fsmonitor=false",
                     "worktree",
                     "remove",
                 ])
-                .arg(&self.path)
+                .arg(&self.checkout_root)
                 .current_dir(&self.root)
                 .output();
             if !result.is_ok_and(|out| out.status.success()) {
                 eprintln!(
                     "Retained an unpublished agent worktree at {}",
-                    self.path.display()
+                    self.checkout_root.display()
                 );
             }
         }
@@ -100,6 +124,7 @@ async fn create_worktree(
     runtime: &Path,
     branch: Option<&str>,
 ) -> Result<PendingWorktree, String> {
+    let relative = worktree_scope(root).await?;
     // The private profile is deliberately inaccessible to project tools. Keep the
     // checkout beside the profile, outside both it and the user's working tree.
     let parent = runtime
@@ -123,11 +148,35 @@ async fn create_worktree(
     }
     args.extend([destination, "HEAD"]);
     git(root, &args).await?;
-    Ok(PendingWorktree {
-        path: staging.keep(),
+    let checkout_root = staging.keep();
+    // Create the cleanup owner before inspecting the checkout so any failed
+    // scope check removes the unpublished worktree through Git.
+    let mut pending = PendingWorktree {
+        path: checkout_root.clone(),
+        checkout_root,
         root: root.into(),
         published: false,
-    })
+    };
+    pending.path = scoped_worktree_path(&pending.checkout_root, &relative)?;
+    Ok(pending)
+}
+
+fn scoped_worktree_path(checkout_root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let message = "The selected project folder is not a real directory in the committed worktree. Choose This folder or commit the folder first.";
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(message.into());
+    }
+    let root = checkout_root
+        .canonicalize()
+        .map_err(|_| message.to_owned())?;
+    let expected = root.join(relative);
+    if !expected.is_dir() || expected.canonicalize().ok().as_ref() != Some(&expected) {
+        return Err(message.into());
+    }
+    Ok(expected)
 }
 
 pub fn open_folder(path: &str) -> Result<PathBuf, String> {
@@ -152,6 +201,34 @@ pub async fn register(path: &str) -> Result<PathBuf, String> {
         .map_err(|_| "Could not resolve the Git root.")?;
     git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
     Ok(root)
+}
+
+/// Return the selected folder's path within a committed Git checkout. A
+/// nested project is usable only when HEAD contains that folder as a tree.
+pub(super) async fn worktree_scope(folder: &Path) -> Result<PathBuf, String> {
+    let message = "Git worktrees require a committed project folder. Commit the folder or choose This folder.";
+    let canonical = folder.canonicalize().map_err(|_| message.to_owned())?;
+    let path = canonical.to_str().ok_or_else(|| message.to_owned())?;
+    let root = register(path).await.map_err(|_| message.to_owned())?;
+    let relative = canonical
+        .strip_prefix(&root)
+        .map_err(|_| message.to_owned())?
+        .to_path_buf();
+    if !relative.as_os_str().is_empty() {
+        let name = relative.to_str().ok_or_else(|| message.to_owned())?;
+        #[cfg(windows)]
+        let name = name.replace('\\', "/");
+        let object = format!("HEAD:{name}");
+        if git(&root, &["cat-file", "-t", &object])
+            .await
+            .map_err(|_| message.to_owned())?
+            .trim()
+            != "tree"
+        {
+            return Err(message.to_owned());
+        }
+    }
+    Ok(relative)
 }
 
 pub async fn clean_checkout(dir: &Path) -> Result<bool, String> {
@@ -327,7 +404,10 @@ pub async fn github_origin(root: &Path) -> Result<tiller_integrations::GitHubRep
     let top = git(root, &["rev-parse", "--show-toplevel"])
         .await
         .map_err(|_| MISSING)?;
-    if Path::new(top.strip_suffix('\n').unwrap_or(&top)) != root {
+    if !Path::new(top.trim_end_matches(['\r', '\n']))
+        .canonicalize()
+        .is_ok_and(|path| path == root)
+    {
         return Err("The project folder is no longer the Git root.".into());
     }
     let remote = git(
@@ -417,42 +497,16 @@ pub async fn prepare(source: &Path, dest: &Path, base: Option<&str>) -> Result<S
     Ok(base)
 }
 
-pub(super) fn safe_name(path: &Path) -> bool {
-    !path.as_os_str().is_empty()
-        && path.components().all(|part| match part {
-            Component::Normal(value) => {
-                let name = value.to_string_lossy().to_ascii_lowercase();
-                !matches!(
-                    name.as_str(),
-                    ".git"
-                        | ".pi"
-                        | ".secrets"
-                        | ".elivo-secrets"
-                        | ".credentials"
-                        | ".ssh"
-                        | ".aws"
-                        | ".gnupg"
-                        | ".npmrc"
-                        | ".netrc"
-                        | "auth.json"
-                        | "credentials.json"
-                        | ".credentials.json"
-                        | "credentials.db"
-                        | "node_modules"
-                        | ".env"
-                ) && !name.starts_with(".env.")
-                    && ![".key", ".pem", ".pfx", ".p12"]
-                        .iter()
-                        .any(|ext| name.ends_with(ext))
-            }
-            _ => false,
-        })
-}
+pub(super) use super::project_path::safe_name;
 
 async fn all_files_with_status(dir: &Path) -> Result<(Vec<String>, bool), String> {
     if !git(dir, &["rev-parse", "--show-toplevel"])
         .await
-        .is_ok_and(|root| Path::new(root.trim_end()) == dir)
+        .is_ok_and(|root| {
+            Path::new(root.trim_end_matches(['\r', '\n']))
+                .canonicalize()
+                .is_ok_and(|path| path == dir)
+        })
     {
         let dir = dir.to_owned();
         return tokio::task::spawn_blocking(move || {
@@ -599,8 +653,11 @@ pub struct TreeEntry {
     pub kind: &'static str,
 }
 
+#[cfg(not(windows))]
 pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
-    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, openat2, statat};
+    use rustix::fs::{AtFlags, Dir, FileType, statat};
+    #[cfg(target_os = "linux")]
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 
     let unavailable = || "This project folder could not be read.".to_owned();
     if !folder.is_empty() && !safe_name(Path::new(folder)) {
@@ -610,14 +667,22 @@ pub fn tree(dir: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> {
     let directory = if folder.is_empty() {
         root
     } else {
-        openat2(
-            &root,
-            folder,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        )
-        .map_err(|_| unavailable())?
+        #[cfg(target_os = "linux")]
+        {
+            openat2(
+                &root,
+                folder,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+            )
+            .map_err(|_| unavailable())?
+        }
+        #[cfg(target_os = "macos")]
+        {
+            super::macos_project_paths::open_directory(&root, Path::new(folder), false)
+                .map_err(|_| unavailable())?
+        }
     };
     let mut entries = Vec::new();
     let iterator = Dir::read_from(&directory).map_err(|_| unavailable())?;
@@ -677,16 +742,10 @@ fn ignored_folders<'a>(
     if input.is_empty() {
         return Default::default();
     }
-    let mut command = std::process::Command::new("git");
-    command.env_clear();
-    if let Some(path) = env::var_os("PATH") {
-        command.env("PATH", path);
-    }
+    let mut command = git_std_command();
     let child = command
         .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args(["--no-pager", "check-ignore", "-z", "--stdin"])
+        .args(["check-ignore", "-z", "--stdin"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -800,6 +859,7 @@ pub fn find_files(dir: &Path, query: &str) -> Result<serde_json::Value, String> 
     Ok(serde_json::json!({"paths": paths, "limited": limited, "incomplete": incomplete}))
 }
 
+#[cfg(target_os = "linux")]
 fn tree_parent<'a>(
     dir: &Path,
     requested: &'a str,
@@ -828,6 +888,29 @@ fn tree_parent<'a>(
     ))
 }
 
+#[cfg(target_os = "macos")]
+fn tree_parent<'a>(
+    dir: &Path,
+    requested: &'a str,
+) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), String> {
+    let path = Path::new(requested);
+    if !safe_name(path) {
+        return Err("Choose a path inside the working project.".into());
+    }
+    let root = open_project_root(dir).map_err(|_| "The working project could not be opened.")?;
+    let folder = path
+        .parent()
+        .filter(|part| !part.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = super::macos_project_paths::open_directory(&root, folder, true)
+        .map_err(|_| "The parent folder could not be opened.")?;
+    Ok((
+        parent,
+        path.file_name().ok_or("Choose a file or folder name.")?,
+    ))
+}
+
+#[cfg(not(windows))]
 pub fn tree_create(dir: &Path, path: &str, directory: bool) -> Result<(), String> {
     use rustix::fs::{Mode, OFlags, fsync, mkdirat, openat};
     let (parent, name) = tree_parent(dir, path)?;
@@ -848,8 +931,11 @@ pub fn tree_create(dir: &Path, path: &str, directory: bool) -> Result<(), String
     Ok(())
 }
 
+#[cfg(not(windows))]
 pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), String> {
-    use rustix::fs::{AtFlags, FileType, RenameFlags, fsync, renameat_with, statat};
+    use rustix::fs::{AtFlags, FileType, fsync, statat};
+    #[cfg(target_os = "linux")]
+    use rustix::fs::{RenameFlags, renameat_with};
     let (from, name) = tree_parent(dir, source)?;
     let (to, target) = tree_parent(dir, destination)?;
     let metadata = statat(&from, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -860,8 +946,12 @@ pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), St
     ) {
         return Err("Choose a regular file or folder.".into());
     }
-    renameat_with(&from, name, &to, target, RenameFlags::NOREPLACE)
-        .map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
+    #[cfg(target_os = "linux")]
+    let rename =
+        renameat_with(&from, name, &to, target, RenameFlags::NOREPLACE).map_err(io::Error::from);
+    #[cfg(target_os = "macos")]
+    let rename = super::macos_project_paths::rename_exclusive(&from, name, &to, target);
+    rename.map_err(|_| "Could not rename the item. The destination may exist or be read-only.")?;
     fsync(&from)
         .and_then(|_| fsync(&to))
         .map_err(|_| "The item was renamed, but its folders could not be synced.")?;
@@ -869,10 +959,11 @@ pub fn tree_rename(dir: &Path, source: &str, destination: &str) -> Result<(), St
 }
 
 /// Delete a project item without following symlinks. Errors may leave a partial deletion.
+#[cfg(not(windows))]
 pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
-    use rustix::fs::{
-        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fsync, openat2, statat, unlinkat,
-    };
+    use rustix::fs::{AtFlags, Dir, FileType, fsync, statat, unlinkat};
+    #[cfg(target_os = "linux")]
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
     fn remove(
         parent: &rustix::fd::OwnedFd,
         name: &std::ffi::OsStr,
@@ -889,6 +980,7 @@ pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
         let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|_| "The item could not be read; some items may already have been removed.")?;
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            #[cfg(target_os = "linux")]
             let folder = openat2(
                 parent,
                 name,
@@ -899,6 +991,11 @@ pub fn tree_delete(dir: &Path, path: &str) -> Result<(), String> {
             .map_err(
                 |_| "The folder could not be opened; some items may already have been removed.",
             )?;
+            #[cfg(target_os = "macos")]
+            let folder = super::macos_project_paths::open_directory(parent, Path::new(name), true)
+                .map_err(
+                    |_| "The folder could not be opened; some items may already have been removed.",
+                )?;
             let iterator = Dir::read_from(&folder).map_err(
                 |_| "The folder could not be read; some items may already have been removed.",
             )?;
@@ -964,7 +1061,13 @@ pub struct EditorFile {
     pub line_ending: &'static str,
 }
 
-pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<rustix::fd::OwnedFd> {
+#[cfg(not(windows))]
+pub(super) type ProjectDirectory = rustix::fd::OwnedFd;
+#[cfg(windows)]
+pub(super) type ProjectDirectory = cap_std::fs::Dir;
+
+#[cfg(target_os = "linux")]
+pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<ProjectDirectory> {
     use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
     openat2(
         CWD,
@@ -975,10 +1078,22 @@ pub(super) fn open_project_root(dir: &Path) -> rustix::io::Result<rustix::fd::Ow
     )
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn open_project_root(dir: &Path) -> io::Result<ProjectDirectory> {
+    super::macos_project_paths::open_root(dir)
+}
+
+#[cfg(windows)]
+pub(super) fn open_project_root(dir: &Path) -> io::Result<ProjectDirectory> {
+    super::guarded_dir::open_absolute(dir)
+}
+
+#[cfg(not(windows))]
 fn editor_parent<'a>(
     dir: &Path,
     requested: &'a str,
 ) -> Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr), EditorError> {
+    #[cfg(target_os = "linux")]
     use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
     let path = Path::new(requested);
     let outside = EditorError::Unavailable("Choose a file inside the working project.");
@@ -991,6 +1106,7 @@ fn editor_parent<'a>(
         .parent()
         .filter(|part| !part.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    #[cfg(target_os = "linux")]
     let parent = openat2(
         root,
         folder,
@@ -999,31 +1115,43 @@ fn editor_parent<'a>(
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
     )
     .map_err(|_| EditorError::Unavailable("The file folder could not be opened."))?;
+    #[cfg(target_os = "macos")]
+    let parent = super::macos_project_paths::open_directory(&root, folder, false)
+        .map_err(|_| EditorError::Unavailable("The file folder could not be opened."))?;
     Ok((parent, path.file_name().ok_or(outside)?))
 }
 
+#[cfg(not(windows))]
 fn editor_contents(
     parent: &rustix::fd::OwnedFd,
     name: &std::ffi::OsStr,
     writable: bool,
 ) -> Result<(EditorFile, fs::Metadata), EditorError> {
-    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    use rustix::fs::OFlags;
+    #[cfg(target_os = "linux")]
+    use rustix::fs::{Mode, ResolveFlags, openat2};
     use sha2::{Digest, Sha256};
     let unavailable = || EditorError::Unavailable(EDITOR_LIMIT_NOTICE);
+    let flags = (if writable {
+        OFlags::RDWR
+    } else {
+        OFlags::RDONLY
+    }) | OFlags::NONBLOCK
+        | OFlags::CLOEXEC;
+    #[cfg(target_os = "linux")]
     let file = openat2(
         parent,
         name,
-        (if writable {
-            OFlags::RDWR
-        } else {
-            OFlags::RDONLY
-        }) | OFlags::NONBLOCK
-            | OFlags::CLOEXEC,
+        flags,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
     )
     .map(fs::File::from)
     .map_err(|_| EditorError::Unavailable("The file no longer exists or is linked."))?;
+    #[cfg(target_os = "macos")]
+    let file = super::macos_project_paths::open_beneath(parent, Path::new(name), flags, false)
+        .map(fs::File::from)
+        .map_err(|_| EditorError::Unavailable("The file no longer exists or is linked."))?;
     let metadata = file.metadata().map_err(|_| unavailable())?;
     if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > EDITOR_LIMIT {
         return Err(unavailable());
@@ -1062,11 +1190,13 @@ fn editor_line_ending(text: &str) -> Result<&'static str, EditorError> {
     Ok("\r\n")
 }
 
+#[cfg(not(windows))]
 pub fn editor_file(dir: &Path, requested: &str) -> Result<EditorFile, EditorError> {
     let (parent, name) = editor_parent(dir, requested)?;
     editor_contents(&parent, name, false).map(|(file, _)| file)
 }
 
+#[cfg(not(windows))]
 pub fn save_editor_file(
     dir: &Path,
     requested: &str,
@@ -1243,8 +1373,9 @@ pub(super) fn read_file(
     )
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn read_file_on_mount(
-    root: impl rustix::fd::AsFd,
+    root: &ProjectDirectory,
     requested: &str,
     limit: u64,
     description: &str,
@@ -1259,6 +1390,35 @@ pub(super) fn read_file_on_mount(
     read_limited(file, limit, description)
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn read_file_on_mount(
+    root: &ProjectDirectory,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<Vec<u8>, String> {
+    read_limited(
+        open_readable_macos(root, requested, limit, description, true)?,
+        limit,
+        description,
+    )
+}
+
+#[cfg(windows)]
+pub(super) fn read_file_on_mount(
+    root: &ProjectDirectory,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<Vec<u8>, String> {
+    if !safe_name(Path::new(requested)) {
+        return Err("This file is outside the project browser.".into());
+    }
+    let file = super::guarded_dir::open_regular(root, Path::new(requested), limit, true)
+        .map_err(|_| description.to_owned())?;
+    read_limited(file, limit, description)
+}
+
 fn read_limited(file: fs::File, limit: u64, description: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     file.take(limit + 1)
@@ -1270,6 +1430,7 @@ fn read_limited(file: fs::File, limit: u64, description: &str) -> Result<Vec<u8>
     Ok(bytes)
 }
 
+#[cfg(target_os = "linux")]
 fn open_readable_file(
     dir: &Path,
     requested: &str,
@@ -1286,6 +1447,62 @@ fn open_readable_file(
     )
 }
 
+#[cfg(target_os = "macos")]
+fn open_readable_file(
+    dir: &Path,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<fs::File, String> {
+    let root = open_project_root(dir).map_err(|_| "The project folder could not be opened.")?;
+    open_readable_macos(&root, requested, limit, description, false)
+}
+
+#[cfg(target_os = "macos")]
+fn open_readable_macos(
+    root: &ProjectDirectory,
+    requested: &str,
+    limit: u64,
+    description: &str,
+    same_volume: bool,
+) -> Result<fs::File, String> {
+    use rustix::fs::OFlags;
+    let path = Path::new(requested);
+    if !safe_name(path) {
+        return Err("This file is outside the project browser.".into());
+    }
+    let file = super::macos_project_paths::open_beneath(
+        root,
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK,
+        same_volume,
+    )
+    .map(fs::File::from)
+    .map_err(|_| "File not found or outside the project browser.")?;
+    let metadata = file.metadata().map_err(|_| "File not found.")?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit {
+        return Err(description.into());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_readable_file(
+    dir: &Path,
+    requested: &str,
+    limit: u64,
+    description: &str,
+) -> Result<fs::File, String> {
+    if !safe_name(Path::new(requested)) {
+        return Err("This file is outside the project browser.".into());
+    }
+    let root = super::guarded_dir::open_absolute(dir)
+        .map_err(|_| "The project folder could not be opened.")?;
+    super::guarded_dir::open_regular(&root, Path::new(requested), limit, true)
+        .map_err(|_| description.to_owned())
+}
+
+#[cfg(target_os = "linux")]
 fn open_readable_at(
     root: impl rustix::fd::AsFd,
     requested: &str,
@@ -1722,121 +1939,7 @@ pub(super) fn shell_trap(command: &str) -> bool {
     })
 }
 
-pub(super) fn project_sandbox(dir: &Path, bundled_node: Option<&Path>) -> Command {
-    let node = bundled_node
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            env::var_os("WORKBENCH_NODE")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    env::split_paths(&env::var_os("PATH")?)
-                        .map(|p| p.join("node"))
-                        .find(|p| p.is_file())
-                })
-        })
-        .and_then(|p| p.canonicalize().ok());
-    let mut sandbox = Command::new("/usr/bin/python3");
-    sandbox
-        .args(["-I", "-S", "-c", tiller_providers::PROJECT_MOUNTS])
-        .arg(dir);
-    sandbox.env_clear().kill_on_drop(true).args([
-        "--die-with-parent",
-        "--new-session",
-        "--unshare-all",
-        "--ro-bind",
-        "/usr",
-        "/usr",
-        "--symlink",
-        "usr/lib",
-        "/lib",
-        "--symlink",
-        "usr/lib64",
-        "/lib64",
-        "--symlink",
-        "usr/bin",
-        "/bin",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        "--tmpfs",
-        "/tmp",
-        "--dir",
-        "/run",
-        "--setenv",
-        "HOME",
-        "/tmp",
-        "--setenv",
-        "PATH",
-        "/run:/usr/bin:/bin",
-        "--setenv",
-        "CARGO_TARGET_DIR",
-        "/tmp/target",
-    ]);
-    if let Some(node) = node {
-        sandbox.arg("--ro-bind").arg(node).arg("/run/node");
-    }
-    sandbox.arg("--tiller-project");
-    sandbox
-}
-
-pub(super) fn verification_sandbox(
-    dir: &Path,
-    plan: &tiller_core::VerificationPlan,
-    bundled_node: Option<&Path>,
-    markers: bool,
-) -> Command {
-    let mut sandbox = project_sandbox(dir, bundled_node);
-    sandbox.args([
-        "/usr/bin/timeout",
-        "--kill-after=2",
-        if plan.setup.is_empty() { "90" } else { "180" },
-    ]);
-    sandbox
-        .args([
-            "/usr/bin/sh",
-            "-c",
-            r#"markers=$3
-                [ "$markers" = on ] && printf 'TILLER_SANDBOX_STARTED\n'
-                test_command=$1
-                setup_command=$2
-                shift 3
-                check_versions() {
-                    while [ "$#" -ge 2 ]; do
-                        case "$1" in node|npm|python3|cargo|rustc) ;; *) return 1 ;; esac
-                        actual=$("$1" --version 2>/dev/null) || actual=unavailable
-                        if [ "$actual" != "$2" ]; then
-                            printf '%s requires %s (found %s).\n' "$1" "$2" "$actual" >&2
-                            return 1
-                        fi
-                        shift 2
-                    done
-                }
-                check_versions "$@" || exit 1
-                [ "$markers" = on ] && printf 'TILLER_RUNTIMES_READY\n'
-                if [ -n "$setup_command" ]; then
-                    export TILLER_DEPS=/tmp/tiller-deps
-                    export PATH="$TILLER_DEPS/bin:$PATH"
-                    export PYTHONPATH="$TILLER_DEPS/python"
-                    export CARGO_HOME="$TILLER_DEPS/cargo"
-                    mkdir -p "$TILLER_DEPS" || exit 1
-                    /usr/bin/sh -c "$setup_command" >&2 || exit 1
-                    check_versions "$@" || exit 1
-                fi
-                [ "$markers" = on ] && printf 'TILLER_TEST_STARTED\n'
-                exec /usr/bin/sh -c "$test_command""#,
-            "tiller-verification",
-            plan.test.as_str(),
-            plan.setup.as_str(),
-            if markers { "on" } else { "off" },
-        ])
-        .args(
-            plan.runtimes
-                .iter()
-                .flat_map(|(tool, version)| [tool, version]),
-        );
-    sandbox
-}
+pub(super) use super::command_isolation::{project_sandbox, verification_sandbox};
 
 async fn sandbox_command(
     dir: &Path,
@@ -1850,7 +1953,7 @@ async fn sandbox_command(
         ));
     }
     verification_output(
-        verification_sandbox(dir, plan, bundled_node, true),
+        verification_sandbox(dir, plan, bundled_node, true)?,
         plan,
         timeout,
     )
@@ -1953,16 +2056,19 @@ mod tests {
         .unwrap();
         fs::write(root.path().join("tracked.txt"), "changed").unwrap();
         fs::write(root.path().join("new.txt"), "new").unwrap();
-        let monitor = root.path().join("monitor.sh");
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(&monitor, "#!/bin/sh\ntouch monitor-ran\n").unwrap();
-        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
-        super::git(
-            root.path(),
-            &["config", "core.fsmonitor", monitor.to_str().unwrap()],
-        )
-        .await
-        .unwrap();
+        #[cfg(unix)]
+        {
+            let monitor = root.path().join("monitor.sh");
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&monitor, "#!/bin/sh\ntouch monitor-ran\n").unwrap();
+            fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+            super::git(
+                root.path(),
+                &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        }
         let status = super::tree_status(root.path()).await.unwrap();
         assert!(!root.path().join("monitor-ran").exists());
         assert_eq!(status["entries"]["tracked.txt"], "modified");
@@ -1970,6 +2076,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn tree_delete_removes_nested_items_without_following_symlinks() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
@@ -1988,6 +2095,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn tree_creates_and_renames_without_overwriting_or_escaping() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
@@ -2052,6 +2160,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn tree_lists_large_directories_and_refuses_escape() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
@@ -2129,6 +2238,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn tree_reports_names_that_are_not_valid_utf8() {
         use std::os::unix::ffi::OsStringExt;
         let root = tempfile::tempdir().unwrap();
@@ -2136,6 +2246,23 @@ mod tests {
         fs::write(root.path().join(name), "x").unwrap();
         let error = super::tree(root.path(), "").unwrap_err();
         assert!(error.contains("UTF-8"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_worktree_rejects_links_missing_folders_and_parent_traversal() {
+        use std::os::unix::fs::symlink;
+        let checkout = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(checkout.path().join("inside")).unwrap();
+        symlink(outside.path(), checkout.path().join("link")).unwrap();
+        assert!(super::scoped_worktree_path(checkout.path(), Path::new("link")).is_err());
+        assert!(super::scoped_worktree_path(checkout.path(), Path::new("missing")).is_err());
+        assert!(super::scoped_worktree_path(checkout.path(), Path::new("../outside")).is_err());
+        assert_eq!(
+            super::scoped_worktree_path(checkout.path(), Path::new("inside")).unwrap(),
+            checkout.path().canonicalize().unwrap().join("inside")
+        );
     }
 
     #[tokio::test]
@@ -2168,19 +2295,23 @@ mod tests {
             "committed"
         );
         assert!(!checkout.path.starts_with(runtime.path()));
-        let plan = tiller_core::VerificationPlan {
-            setup: String::new(),
-            test: "grep -qx committed source".into(),
-            runtimes: Default::default(),
-        };
-        let mut sandbox = super::verification_sandbox(&checkout.path, &plan, None, true);
-        sandbox.env("TILLER_PRIVATE_ROOT", runtime.path());
-        assert!(
-            super::verification_output(sandbox, &plan, std::time::Duration::from_secs(20))
-                .await
-                .unwrap()
-                .0
-        );
+        #[cfg(target_os = "linux")]
+        {
+            let plan = tiller_core::VerificationPlan {
+                setup: String::new(),
+                test: "grep -qx committed source".into(),
+                runtimes: Default::default(),
+            };
+            let mut sandbox =
+                super::verification_sandbox(&checkout.path, &plan, None, true).unwrap();
+            sandbox.env("TILLER_PRIVATE_ROOT", runtime.path());
+            assert!(
+                super::verification_output(sandbox, &plan, std::time::Duration::from_secs(20))
+                    .await
+                    .unwrap()
+                    .0
+            );
+        }
         let path = checkout.path.clone();
         drop(checkout);
         assert!(!path.exists());
@@ -2191,6 +2322,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn plain_project_folder_supports_browsing_and_excludes_private_paths() {
         use std::os::unix::fs::symlink;
         let folder = tempfile::tempdir().unwrap();
@@ -2243,6 +2375,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn file_reads_reject_a_symlink_in_the_project_root() {
         use std::os::unix::fs::symlink;
         let folder = tempfile::tempdir().unwrap();
@@ -2256,6 +2389,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn editor_preserves_file_mode_and_rejects_stale_or_linked_saves() {
         use super::{EditorError, editor_file, save_editor_file};
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -2321,6 +2455,21 @@ mod tests {
         ] {
             assert!(!safe_name(Path::new(name)), "{name}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_browser_rejects_windows_aliases_and_devices() {
+        for name in [
+            ".git./config",
+            ".env ",
+            "file.txt:secret",
+            "CON.txt",
+            "sub/LPT1.log",
+        ] {
+            assert!(!safe_name(Path::new(name)), "{name}");
+        }
+        assert!(safe_name(Path::new("src/console.txt")));
     }
 
     #[test]

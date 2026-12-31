@@ -8,7 +8,7 @@ import { ConfirmSheet } from './team-overlays';
 import { Button, Select } from '@mantine/core';
 import { clearSubmittedDraft, useSetupDraft } from './setup-draft';
 import {
-  ENVS, MODES, budgetHot, budgetSteps, budgetText, laneDisplayState, modelLabel, parseTokenAmount, removable, removeBlockedReason, type Dispatch,
+  ENVS, MODES, budgetHot, budgetSteps, budgetText, laneCanResume, laneDisplayState, modelLabel, parseTokenAmount, removable, removeBlockedReason, type Dispatch,
 } from './team-model';
 
 export interface LanePanelProps {
@@ -148,7 +148,7 @@ export function LanePanel({ team, laneId, dispatch, onClose, onMessage, models, 
     catch (problem) { setLaneChoiceOperation(choiceKey, { pending: false, error: problem instanceof Error ? problem.message : String(problem) }); }
   };
   const ds = laneDisplayState(lane, team);
-  const held = ds === 'paused' || ds === 'stopped';
+  const held = laneCanResume(lane, ds);
   const stopped = ds === 'stopped';
   const canRemove = removable(team, lane);
 

@@ -1,6 +1,8 @@
 use super::*;
 use std::ffi::OsString;
 use tiller_native_sessions::Registry;
+#[cfg(windows)]
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 pub(super) async fn list(State(app): State<Arc<App>>, Path(pid): Path<String>) -> ResultJson {
@@ -341,7 +343,10 @@ fn mail_recovery_status(
             && registry.no_redelivery(id, key)?
         {
             no_redelivery += 1;
-            let received = directory.parent().unwrap().join(format!("{key}.received"));
+            let received = directory
+                .parent()
+                .unwrap()
+                .join(tiller_native_sessions::mail_filename::receipt(&key));
             let observed = directory.join(format!(
                 "observed-{:x}.json",
                 Sha256::digest(key.as_bytes())
@@ -451,7 +456,10 @@ fn mail_recovery_status(
                         byte.is_ascii_alphanumeric() || b"-_: .".contains(&byte) && byte != b' '
                     })
                 {
-                    let path = directory.parent().unwrap().join(format!("{key}.json"));
+                    let path = directory
+                        .parent()
+                        .unwrap()
+                        .join(tiller_native_sessions::mail_filename::envelope(&key));
                     let source = fs::File::open(path)
                         .ok()
                         .and_then(|file| {
@@ -1172,7 +1180,7 @@ fn save_claim_cleanup(
     };
     let intent: Value =
         serde_json::from_slice(&read(&dir.join(format!("claim-attempt-{claim}.json")))?)?;
-    let envelope = read(&mail.join(format!("{key}.json")))?;
+    let envelope = read(&mail.join(tiller_native_sessions::mail_filename::envelope(&key)))?;
     let admission = read(&mail.join("recovery").join(format!(
         "admission-{:x}.json",
         Sha256::digest(key.as_bytes())
@@ -1312,6 +1320,53 @@ pub(super) fn start_wake_scheduler(app: &Arc<App>) {
     });
 }
 
+async fn report_premium_review_start_failure(app: &App, id: &str, retryable: bool) {
+    let registry = app.engine.native_registry();
+    let Some(scope) = registry.directory(id).ok().and_then(|dir| fs::read(dir.join("team-review.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<super::chat_workflow::TeamReviewScope>(&bytes).ok()) else { return };
+    if scope.premium_decision.is_none() { return; }
+    let mut data = app.data.lock().await;
+    let mut next = data.clone();
+    let message = if retryable {
+        "The approved review could not start. This attempt made no provider request. Check that the project still matches the approved checkpoint, then ask the Manager to try again."
+    } else {
+        "The approved review could not start. This attempt made no provider request, but Tiller could not verify its local state. Open the reviewer session before continuing."
+    };
+    for target in [&scope.manager, &scope.reviewer] {
+        if let Some(chat) = next.chats.iter_mut().find(|chat| &chat.id == target && !chat.archived) {
+            add_message(chat, "Tiller", message, None);
+        }
+    }
+    if persist(app, &mut next).is_ok() { *data = next; }
+}
+
+async fn report_premium_review_unknown(app: &App, id: &str, key: &str) {
+    use sha2::{Digest, Sha256};
+    let registry = app.engine.native_registry();
+    let Ok(dir) = registry.directory(id) else { return };
+    let Some(scope) = fs::read(dir.join("team-review.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<super::chat_workflow::TeamReviewScope>(&bytes).ok()) else { return };
+    let Some(decision) = scope.premium_decision.as_deref() else { return };
+    let observed = dir.join("mail/recovery").join(format!("observed-{:x}.json", Sha256::digest(key.as_bytes())));
+    let marker = dir.join("premium-recovery-notified");
+    if scope.delivery != key || observed.exists() || marker.exists() { return; }
+    let active = tiller_teams::Store::open(&app.runtime.join("teams")).and_then(|store| store.team(&scope.team_project, &scope.team))
+        .ok().is_some_and(|team| team["inbox"].as_array().into_iter().flatten().any(|item| item["id"] == decision && item["admission"]["state"] == "active"));
+    if !active { return; }
+    let mut data = app.data.lock().await;
+    let mut next = data.clone();
+    let message = "The approved review may have started before Tiller stopped, but its outcome is unknown. No second provider request was sent. Open the reviewer session to inspect the saved work before continuing.";
+    for target in [&scope.manager, &scope.reviewer] {
+        if let Some(chat) = next.chats.iter_mut().find(|chat| &chat.id == target && !chat.archived) { add_message(chat, "Tiller", message, None); }
+    }
+    if persist(app, &mut next).is_ok() {
+        *data = next;
+        let mut options = fs::OpenOptions::new(); options.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        if let Ok(file) = options.open(marker) { let _ = file.sync_all(); }
+    }
+}
+
 pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
     {
         // All server-owned chat starts hold chat_jobs while checking or
@@ -1323,7 +1378,11 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 run.chat_id == id && (super::run_queue::working(&run.status) || run.cleanup_unknown)
             })
             || !data.chats.iter().any(|chat| {
-                chat.id == id && !chat.archived && !chat.busy && chat.pending_attempt.is_none()
+                chat.id == id
+                    && !chat.archived
+                    && !chat.busy
+                    && chat.pending_attempt.is_none()
+                    && chat.imported_interruption.is_none()
             })
         {
             return;
@@ -1350,7 +1409,30 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
         let mut reservation = reservation;
         let mut next = Some(prepared);
         let mut drained = false;
-        while let Some((mut command, addressed, mail, _connectors, supervisor)) = next {
+        while let Some((mut command, addressed, mail, _connectors, supervisor, key_frame)) = next {
+            let mut fresh_premium_intent = false;
+            match super::teams::premium_review_dispatch_ready(&app, &id).await {
+                Ok(Some(key)) => {
+                    if _connectors.is_some() { request_wake(&app, &id); break; }
+                    report_premium_review_unknown(&app, &id, &key).await;
+                    command.env("TILLER_NATIVE_RECOVERY_ONLY", key);
+                }
+                Ok(None) => {
+                    match super::teams::reserve_premium_review_start(&app, &id) {
+                        Ok(created) => fresh_premium_intent = created,
+                        Err(problem) => { report_premium_review_start_failure(&app, &id, false).await; let _ = super::teams::launch_failed(&app, &id, &problem, false); break; }
+                    }
+                }
+                Err(problem) => { report_premium_review_start_failure(&app, &id, false).await; let _ = super::teams::launch_failed(&app, &id, &problem, false); break; }
+            }
+            if fresh_premium_intent {
+                if let Err(problem) = super::teams::verify_premium_review_start(&app, &id).await {
+                    let retryable = super::teams::undo_unstarted_premium_review(&app, &id).is_ok();
+                    report_premium_review_start_failure(&app, &id, retryable).await;
+                    let _ = super::teams::launch_failed(&app, &id, &problem, false);
+                    break;
+                }
+            }
             app.native_wake_processes.lock().await.insert(id.clone());
             let spawned = command.spawn();
             // Release the parent's duplicate after the helper has inherited
@@ -1360,6 +1442,26 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 reservation.child_may_live = true;
                 // Pi RPC treats EOF as shutdown. Keep stdin open across the turn.
                 let _keep_rpc_open = child.stdin.take();
+                #[cfg(windows)]
+                let mut _keep_rpc_open = _keep_rpc_open;
+                #[cfg(windows)]
+                if let Some(mut frame) = key_frame {
+                    let sent = match _keep_rpc_open.as_mut() {
+                        Some(input) => matches!(
+                            tokio::time::timeout(Duration::from_secs(10), input.write_all(&frame))
+                                .await,
+                            Ok(Ok(()))
+                        ),
+                        None => false,
+                    };
+                    frame.fill(0);
+                    if !sent {
+                        let _ = child.start_kill();
+                        return;
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = key_frame;
                 let pid = child.id();
                 let status = child.wait().await;
                 if status.is_err() {
@@ -1434,6 +1536,13 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 })
             } else {
                 app.native_wake_processes.lock().await.remove(&id);
+                if fresh_premium_intent {
+                    let retryable = match super::teams::undo_unstarted_premium_review(&app, &id) {
+                        Ok(()) => true,
+                        Err(problem) => { eprintln!("Could not reconcile the unstarted review: {problem}"); false }
+                    };
+                    report_premium_review_start_failure(&app, &id, retryable).await;
+                }
                 let _ = super::teams::launch_failed(
                     &app,
                     &id,
@@ -1537,9 +1646,34 @@ fn pending_addressed(
             continue;
         }
         let name = entry.file_name();
+        #[cfg(not(windows))]
         let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
             continue;
         };
+        #[cfg(windows)]
+        let envelope: Value = {
+            use std::io::Read;
+            if !entry.file_type()?.is_file() {
+                return Err(io::Error::other("Invalid saved mail envelope"));
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(entry.path())?
+                .take(1_048_577)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > 1_048_576 {
+                return Err(io::Error::other("Saved mail envelope is too large"));
+            }
+            serde_json::from_slice(&bytes)?
+        };
+        #[cfg(windows)]
+        let key = envelope["key"]
+            .as_str()
+            .filter(|key| {
+                envelope["target"] == id
+                    && name.to_str()
+                        == Some(tiller_native_sessions::mail_filename::envelope(key).as_str())
+            })
+            .ok_or_else(|| io::Error::other("Invalid saved mail envelope"))?;
         if !registry.no_redelivery(id, key)? {
             pending.insert(name);
         }
@@ -1582,6 +1716,7 @@ async fn addressed_command(
     PathBuf,
     Option<super::connectors::McpOperation>,
     Option<ClaimSupervisor>,
+    Option<Vec<u8>>,
 )> {
     if operations::held(app).is_some() {
         return None;
@@ -1596,6 +1731,10 @@ async fn addressed_command(
     if addressed.is_empty() {
         return None;
     }
+    let premium_recovery = match super::teams::premium_review_dispatch_ready(app, id).await {
+        Ok(value) => value.is_some(),
+        Err(problem) => { report_premium_review_start_failure(app, id, false).await; let _ = super::teams::launch_failed(app, id, &problem, false); return None; }
+    };
     let (provider, mode, projectless_pa, project) = {
         let data = app.data.lock().await;
         let chat = data
@@ -1643,14 +1782,15 @@ async fn addressed_command(
             return None;
         }
     };
-    let connectors =
+    let connectors = if premium_recovery { None } else {
         match super::connectors::operation(app, policy_project.as_deref(), id, "chat").await {
             Ok(operation) => operation,
             Err(problem) => {
                 let _ = super::teams::launch_failed(app, id, &problem, false);
                 return None;
             }
-        };
+        }
+    };
     #[cfg(target_os = "linux")]
     let lane_claim = if recovery_claim.is_none() {
         super::teams::active_lane_claim(app, id).ok()?
@@ -1664,7 +1804,9 @@ async fn addressed_command(
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let key = format!("peer:{claim}");
-        if !addressed.contains(&OsString::from(format!("{key}.json"))) {
+        if !addressed.contains(&OsString::from(
+            tiller_native_sessions::mail_filename::envelope(&key),
+        )) {
             return None;
         }
         let decision = app.decision_update.lock().await;
@@ -1684,10 +1826,15 @@ async fn addressed_command(
         if super::teams::active_lane_claim(app, id).ok()?.as_deref() != Some(claim.as_str()) {
             return None;
         }
+        if matches!(session.cwd.try_exists(), Ok(false)) {
+            let _ = super::teams::block_missing_lane_folder(app, id, &claim);
+            return None;
+        }
         if !admissions_allow_launch(&registry, id, &mail.join("recovery")).ok()? {
             return None;
         }
-        let envelope = fs::read(mail.join(format!("{key}.json"))).ok()?;
+        let envelope =
+            fs::read(mail.join(tiller_native_sessions::mail_filename::envelope(&key))).ok()?;
         let attempt = Uuid::new_v4().to_string();
         let (mut command, receipt) = app
             .engine
@@ -1749,7 +1896,7 @@ async fn addressed_command(
             None,
         )
     };
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(not(target_os = "linux"), not(windows)))]
     let (mut command, supervisor) = (
         app.engine
             .terminal_session_resolved(
@@ -1763,6 +1910,22 @@ async fn addressed_command(
             .ok()?,
         None,
     );
+    #[cfg(windows)]
+    let (mut command, key_frame) = app
+        .engine
+        .terminal_session_resolved_framed(
+            &session.cwd,
+            id,
+            &provider,
+            allow_edits,
+            super::connectors::session(app, connectors.as_ref()),
+        )
+        .await
+        .ok()?;
+    #[cfg(windows)]
+    let supervisor: Option<ClaimSupervisor> = None;
+    #[cfg(not(windows))]
+    let key_frame: Option<Vec<u8>> = None;
     command
         .args(["--mode", "rpc"])
         .env("TILLER_NATIVE_SURFACE", "headless")
@@ -1781,7 +1944,7 @@ async fn addressed_command(
     if let Some(key) = recovery_claim {
         command.env("TILLER_NATIVE_RECOVERY_ONLY", key);
     }
-    Some((command, addressed, mail, connectors, supervisor))
+    Some((command, addressed, mail, connectors, supervisor, key_frame))
 }
 
 pub(super) fn held_messages(registry: &Registry, id: &str) -> io::Result<Vec<Value>> {
@@ -1860,7 +2023,9 @@ pub(super) async fn release_mail(
     }
     let _serial = app.decision_update.lock().await;
     let dir = registry.directory(&id).map_err(native_error)?.join("mail");
-    let held = dir.join("held").join(format!("{key}.json"));
+    let held = dir
+        .join("held")
+        .join(tiller_native_sessions::mail_filename::envelope(&key));
     let mail: Value = serde_json::from_reader(fs::File::open(&held).map_err(native_error)?)
         .map_err(|e| native_error(e.into()))?;
     let source = mail["source"]
@@ -1902,7 +2067,11 @@ pub(super) async fn release_mail(
         .enqueue(source, &format!("decision:{key}"), &id, None, &summary)
         .map_err(native_error)?;
     if allowed {
-        fs::rename(&held, dir.join(format!("{key}.json"))).map_err(native_error)?;
+        fs::rename(
+            &held,
+            dir.join(tiller_native_sessions::mail_filename::envelope(&key)),
+        )
+        .map_err(native_error)?;
     } else {
         fs::rename(
             &held,
@@ -1932,18 +2101,30 @@ fn expire_held_letters(
     let mut expired = Vec::new();
     for file in files {
         let path = file?.path();
-        let Some(key) = path.file_stem().and_then(|s| s.to_str()) else {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
         if path.extension().and_then(|s| s.to_str()) != Some("json")
-            || !key
-                .strip_prefix("peer:")
-                .is_some_and(|s| Uuid::parse_str(s).is_ok())
+            || !stem.starts_with(&tiller_native_sessions::mail_filename::stem("peer:"))
+        {
+            continue;
+        }
+        #[cfg(not(windows))]
+        if !stem
+            .strip_prefix("peer:")
+            .is_some_and(|s| Uuid::parse_str(s).is_ok())
         {
             continue;
         }
         let mail: Value = serde_json::from_reader(fs::File::open(&path)?)?;
-        if mail["key"] != key
+        let Some(key) = mail["key"].as_str() else {
+            continue;
+        };
+        if path.file_name().and_then(|s| s.to_str())
+            != Some(tiller_native_sessions::mail_filename::envelope(key).as_str())
+            || !key
+                .strip_prefix("peer:")
+                .is_some_and(|s| Uuid::parse_str(s).is_ok())
             || mail["target"] != id
             || mail["delivery"]["expires_at"]
                 .as_u64()
@@ -2203,10 +2384,10 @@ pub(super) async fn send_from_directory(
                     };
                     ["", "held"].iter().any(|folder| {
                         ["json", "closed", "expired"].iter().any(|ext| {
-                            let file = dir
-                                .join("mail")
-                                .join(folder)
-                                .join(format!("{parent}.{ext}"));
+                            let file = dir.join("mail").join(folder).join(format!(
+                                "{}.{ext}",
+                                tiller_native_sessions::mail_filename::stem(parent)
+                            ));
                             fs::File::open(file)
                                 .ok()
                                 .and_then(|f| serde_json::from_reader::<_, Value>(f).ok())
@@ -2258,17 +2439,18 @@ pub(super) async fn inbox(State(app): State<Arc<App>>, Path(pid): Path<String>) 
                 let files=match fs::read_dir(folder){Ok(files)=>files,Err(e) if e.kind()==io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e)};
                 for file in files{
                     let path=file?.path();
-                    if !path.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with("peer:")) || !matches!(path.extension().and_then(|s|s.to_str()),Some("json"|"closed"|"expired")){continue}
+                    if !path.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with(&tiller_native_sessions::mail_filename::stem("peer:"))) || !matches!(path.extension().and_then(|s|s.to_str()),Some("json"|"closed"|"expired")){continue}
                     let mail:Value=serde_json::from_reader(fs::File::open(&path)?)?;
                     let Some(sender)=mail["source"].as_str() else{continue};
                     if recipient.cwd != root && (!registry.worktree_peers(sender, &recipient.id) || registry.get(sender)?.cwd != root) {
                         continue;
                     }
                     let Some(key)=mail["key"].as_str() else{continue};
+                    if path.file_stem().and_then(|s|s.to_str())!=Some(tiller_native_sessions::mail_filename::stem(key).as_str()) || !key.starts_with("peer:"){continue}
                     let sender_mail=registry.directory(sender)?.join("mail");
                     let mut reply:Option<Value>=None;
                     for prefix in ["result","reply"] {
-                        match fs::File::open(sender_mail.join(format!("{prefix}:{key}.json"))) {
+                        match fs::File::open(sender_mail.join(tiller_native_sessions::mail_filename::envelope(format!("{prefix}:{key}")))) {
                             Ok(file) => {
                                 reply=Some(serde_json::from_reader(file)?);
                                 break;
@@ -2277,7 +2459,7 @@ pub(super) async fn inbox(State(app): State<Arc<App>>, Path(pid): Path<String>) 
                             Err(e) => return Err(e),
                         }
                     }
-                    let idle_file=registry.directory(sender)?.join("mail").join(format!("idle:{key}.json"));
+                    let idle_file=registry.directory(sender)?.join("mail").join(tiller_native_sessions::mail_filename::envelope(format!("idle:{key}")));
                     let idle:Option<Value>=match fs::File::open(idle_file){Ok(f)=>Some(serde_json::from_reader(f)?),Err(e) if e.kind()==io::ErrorKind::NotFound=>None,Err(e)=>return Err(e)};
                     let state=match path.extension().and_then(|s|s.to_str()){
                         Some("closed")=>"Refused",Some("expired")=>"Expired",_ if held=>"Held",_ if reply.is_some()=>"Replied",_ if path.with_extension("received").exists()=>"Received",_=>"Queued"
@@ -2344,7 +2526,7 @@ pub(super) async fn stop_owner(
             State(app),
             Path(chat),
             headers,
-            Json(super::ChatTurnStop { turn_id }),
+            Json(super::ChatTurnStop { turn_id, expected_dispatch_id: None }),
         )
         .await;
     }
@@ -2426,7 +2608,7 @@ mod mail_expiry_tests {
         let nonce = Uuid::new_v4().to_string();
         let name = format!("admission-{:x}.json", Sha256::digest(key.as_bytes()));
         fs::write(
-            mail.join(format!("{key}.json")),
+            mail.join(tiller_native_sessions::mail_filename::envelope(&key)),
             json!({"version":1,"target":session.id,"key":key}).to_string(),
         )
         .unwrap();
@@ -2474,7 +2656,9 @@ mod mail_expiry_tests {
         assert_eq!(unknown["pendingSettlements"], 1);
         assert!(!unknown.to_string().contains("private"));
         fs::write(
-            dir.parent().unwrap().join(format!("{key}.json")),
+            dir.parent()
+                .unwrap()
+                .join(tiller_native_sessions::mail_filename::envelope(&key)),
             json!({"key":key,"target":session.id,"source":"service"}).to_string(),
         )
         .unwrap();
@@ -2485,7 +2669,9 @@ mod mail_expiry_tests {
             "service"
         );
         fs::write(
-            dir.parent().unwrap().join(format!("{key}.json")),
+            dir.parent()
+                .unwrap()
+                .join(tiller_native_sessions::mail_filename::envelope(&key)),
             json!({"key":key,"target":"other","source":"wrong"}).to_string(),
         )
         .unwrap();
@@ -2559,14 +2745,15 @@ mod mail_expiry_tests {
                 .directory(&receiver.id)
                 .unwrap()
                 .join("mail/held")
-                .join(format!("{key}.expired"))
+                .join(format!(
+                    "{}.expired",
+                    tiller_native_sessions::mail_filename::stem(&key)
+                ))
                 .is_file()
         );
-        let receipt = registry
-            .directory(&sender.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("expired:{key}.json"));
+        let receipt = registry.directory(&sender.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("expired:{key}")),
+        );
         let envelope: Value = serde_json::from_reader(fs::File::open(receipt).unwrap()).unwrap();
         assert_eq!(envelope["source"], receiver.id);
         assert_eq!(envelope["target"], sender.id);

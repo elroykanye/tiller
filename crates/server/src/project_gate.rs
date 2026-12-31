@@ -4,6 +4,9 @@ use super::*;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
+#[cfg(windows)]
+use super::gate_process_windows;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Gate {
@@ -154,14 +157,28 @@ pub(super) async fn execute(
         .args(&gate.args)
         .current_dir(cwd)
         .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("HOME", "/tmp")
-        .env("LANG", "C.UTF-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("HOME", "/tmp")
+        .env("LANG", "C.UTF-8")
+        .process_group(0);
+    #[cfg(windows)]
+    {
+        let system = env::var_os("SystemRoot").ok_or("Windows system directory is unavailable.")?;
+        let path = env::var_os("PATH").ok_or("Windows executable search path is unavailable.")?;
+        command.env("SystemRoot", system).env("PATH", path);
+        for name in ["TEMP", "TMP"] {
+            if let Some(value) = env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
+    #[cfg(unix)]
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(_) => {
@@ -173,6 +190,19 @@ pub(super) async fn execute(
             });
         }
     };
+    #[cfg(windows)]
+    let (mut child, job) = match gate_process_windows::spawn(command) {
+        Ok(process) => process,
+        Err(_) => {
+            return Ok(GateResult {
+                passed: false,
+                exit_code: None,
+                timed_out: false,
+                output: "Could not safely start the configured gate.".into(),
+            });
+        }
+    };
+    #[cfg(unix)]
     let pid = child.id().ok_or("Could not identify the gate process.")? as i32;
     let out = tokio::spawn(capture(
         child.stdout.take().ok_or("Gate stdout is unavailable.")?,
@@ -185,9 +215,16 @@ pub(super) async fn execute(
         Ok(Err(_)) => (None, false),
         Err(_) => (None, true),
     };
-    // The PID belongs to a process group created only for this invocation.
+    #[cfg(unix)]
     unsafe {
+        // The PID belongs to a process group created only for this invocation.
         libc::kill(-pid, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        gate_process_windows::terminate(&job)
+            .await
+            .map_err(|_| "Could not confirm that the gate's processes stopped.")?;
     }
     if status.is_none() {
         let _ = child.wait().await;

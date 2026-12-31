@@ -1,9 +1,11 @@
 //! Versioned extension service. Never expose the human desktop router on this socket.
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
+#[cfg(unix)]
+use tokio::net::UnixStream;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
     time::{Duration, timeout},
 };
 
@@ -17,6 +19,67 @@ struct Call {
     operation: String,
     request: String,
     args: Value,
+}
+
+// All of these records are saved by the native mail owner. The caller must
+// also establish that `terminal` is on the branch after `delivery`.
+fn premium_settlement_evidence(
+    source: &str, entry: &str, saved: &Value, admission: &Value, observed: &Value,
+    completed: &Value, delivery: &Value, terminal: &Value,
+) -> Result<(), String> {
+    let key = saved["key"].as_str().filter(|key| key.starts_with("peer:")).ok_or("Invalid premium delivery")?;
+    let nonce = saved["nonce"].as_str().filter(|nonce| Uuid::parse_str(nonce).is_ok()).ok_or("Invalid premium admission nonce")?;
+    let epoch = saved["epoch"].as_str().filter(|epoch| Uuid::parse_str(epoch).is_ok()).ok_or("Invalid premium admission epoch")?;
+    let operation = observed["operationId"].as_str().filter(|value| Uuid::parse_str(value).is_ok()).ok_or("Invalid premium operation")?;
+    let reason = terminal["message"]["stopReason"].as_str().ok_or("Missing terminal provider result")?;
+    if saved["version"] != 1 || admission["version"] != 1 || observed["version"] != 1 || completed["version"] != 1
+        || saved["session"] != source || admission["session"] != source || observed["session"] != source || completed["session"] != source
+        || saved["entry"] != entry || saved["operation"] != "delivery_settled"
+        || saved["key"] != key || admission["key"] != key || observed["key"] != key || completed["key"] != key
+        || admission["nonce"] != nonce || observed["nonce"] != nonce || completed["nonce"] != nonce || admission["epoch"] != epoch
+        || completed["request"] != saved["request"] || saved["args"]["key"] != key
+        || saved["args"]["delivery_entry"] != saved["deliveryEntry"]
+        || delivery["type"] != "custom_message" || delivery["customType"] != "tiller.delivery"
+        || delivery["id"] != saved["deliveryEntry"] || delivery["details"]["key"] != key
+        || delivery["details"]["tillerMailNonce"] != nonce
+        || terminal["type"] != "message" || terminal["message"]["role"] != "assistant"
+        || !matches!(reason, "stop" | "error" | "aborted")
+        || saved["args"]["aborted"].as_bool() != Some(reason == "aborted")
+        || operation.is_empty()
+    {
+        return Err("Saved premium review settlement does not match its terminal operation".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn premium_settlement_rejects_forged_delivery_operation_and_terminal_records() {
+    let nonce = "00000000-0000-4000-8000-000000000001";
+    let epoch = "00000000-0000-4000-8000-000000000002";
+    let operation = "00000000-0000-4000-8000-000000000003";
+    let key = "peer:00000000-0000-4000-8000-000000000004";
+    let saved = json!({"version":1,"session":"reviewer","entry":"leaf","deliveryEntry":"delivery","key":key,"nonce":nonce,"epoch":epoch,"operation":"delivery_settled","request":"request","args":{"key":key,"delivery_entry":"delivery","aborted":false}});
+    let admission = json!({"version":1,"session":"reviewer","key":key,"nonce":nonce,"epoch":epoch});
+    let observed = json!({"version":1,"session":"reviewer","key":key,"nonce":nonce,"operationId":operation});
+    let completed = json!({"version":1,"session":"reviewer","request":"request","key":key,"nonce":nonce});
+    let delivery = json!({"type":"custom_message","id":"delivery","customType":"tiller.delivery","details":{"key":key,"tillerMailNonce":nonce}});
+    let terminal = json!({"type":"message","message":{"role":"assistant","stopReason":"stop"}});
+    let verify = |saved:&Value, admission:&Value, observed:&Value, completed:&Value, delivery:&Value, terminal:&Value| {
+        premium_settlement_evidence("reviewer", "leaf", saved, admission, observed, completed, delivery, terminal)
+    };
+    assert!(verify(&saved,&admission,&observed,&completed,&delivery,&terminal).is_ok());
+    let mut bad = observed.clone(); bad["nonce"] = json!("other");
+    assert!(verify(&saved,&admission,&bad,&completed,&delivery,&terminal).is_err());
+    bad = observed.clone(); bad["operationId"] = json!("not-an-operation");
+    assert!(verify(&saved,&admission,&bad,&completed,&delivery,&terminal).is_err());
+    bad = delivery.clone(); bad["id"] = json!("other");
+    assert!(verify(&saved,&admission,&observed,&completed,&bad,&terminal).is_err());
+    bad = terminal.clone(); bad["message"]["stopReason"] = json!("toolUse");
+    assert!(verify(&saved,&admission,&observed,&completed,&delivery,&bad).is_err());
+    bad = admission.clone(); bad["epoch"] = json!("00000000-0000-4000-8000-000000000005");
+    assert!(verify(&saved,&bad,&observed,&completed,&delivery,&terminal).is_err());
+    bad = completed.clone(); bad["request"] = json!("other");
+    assert!(verify(&saved,&admission,&observed,&bad,&delivery,&terminal).is_err());
 }
 
 fn approved_exact(
@@ -124,6 +187,7 @@ fn team_dependency_approval_binds_call_input_epoch_and_lockfile() {
     assert!(approved_exact(dir.path(), &wrong, &context, "prepare_npm_dependencies").is_err());
 }
 
+#[cfg(unix)]
 pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
     let dir = app.runtime.join("native-v1");
     fs::DirBuilder::new()
@@ -148,11 +212,60 @@ pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
     Ok(())
 }
 
-async fn serve(mut stream: UnixStream, app: Arc<App>) -> io::Result<()> {
+#[cfg(windows)]
+pub(super) fn start(app: &Arc<App>) -> io::Result<()> {
+    use tiller_native_sessions::{
+        windows_pipe,
+        windows_private_dir::{NativeEndpoint, native_endpoint},
+    };
+    let live = super::native_live::bind(app)?;
+    let service = windows_pipe::bind(&native_endpoint(&app.runtime, NativeEndpoint::Service)?)?;
+    super::native_live::listen(app, live);
+    let weak = Arc::downgrade(app);
+    tokio::spawn(async move {
+        while let Ok(stream) = windows_pipe::accept(&service).await {
+            let Some(app) = weak.upgrade() else { break };
+            tokio::spawn(async move {
+                let _ = serve_windows(stream, app).await;
+            });
+        }
+    });
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn serve(stream: UnixStream, app: Arc<App>) -> io::Result<()> {
     let pid = stream
         .peer_cred()?
         .pid()
         .ok_or_else(|| io::Error::other("Missing local peer PID"))?;
+    serve_authenticated(stream, pid, None, app).await
+}
+
+#[cfg(windows)]
+async fn serve_windows(
+    stream: tiller_native_sessions::windows_pipe::ServerStream,
+    app: Arc<App>,
+) -> io::Result<()> {
+    let pid = tiller_native_sessions::windows_pipe::client_process_id(&stream)?;
+    let (guard, start) = tiller_native_sessions::windows_process_identity::guard_process(pid)?;
+    if tiller_native_sessions::windows_pipe::client_process_id(&stream)? != pid {
+        return Err(io::Error::other("Native pipe client changed"));
+    }
+    let pid = i32::try_from(pid).map_err(io::Error::other)?;
+    let result = serve_authenticated(stream, pid, Some(&start), app).await;
+    drop(guard);
+    result
+}
+
+// Only a transport that has obtained the peer PID from the kernel may call
+// this shared request handler.
+async fn serve_authenticated(
+    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    pid: i32,
+    expected_start: Option<&str>,
+    app: Arc<App>,
+) -> io::Result<()> {
     let mut line = Vec::new();
     let mut reader = BufReader::new((&mut stream).take(32769));
     timeout(Duration::from_secs(3), reader.read_until(b'\n', &mut line)).await??;
@@ -160,6 +273,20 @@ async fn serve(mut stream: UnixStream, app: Arc<App>) -> io::Result<()> {
         Err("Invalid native protocol frame".into())
     } else {
         match serde_json::from_slice::<Call>(&line) {
+            Ok(call)
+                if expected_start.is_some_and(|start| {
+                    !app.engine
+                        .native_registry()
+                        .owner(&call.session)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|owner| {
+                            super::native_peer::matches(&owner, pid, &call.epoch, Some(start))
+                        })
+                }) =>
+            {
+                Err("Writer process identity changed".into())
+            }
             Ok(call)
                 if matches!(
                     call.operation.as_str(),
@@ -245,7 +372,7 @@ fn read_delivery(
         .directory(session)
         .map_err(|e| e.to_string())?
         .join("mail")
-        .join(format!("{key}.json"));
+        .join(tiller_native_sessions::mail_filename::envelope(&key));
     let file = fs::File::open(path).map_err(|_| "The original delivery receipt is unavailable")?;
     serde_json::from_reader(file).map_err(|_| "Could not read the delivery receipt".into())
 }
@@ -390,7 +517,10 @@ fn queued_assignment_delivery(
         .join("mail");
     for dir in [mail.clone(), mail.join("held")] {
         for extension in ["json", "closed", "expired"] {
-            match fs::File::open(dir.join(format!("{key}.{extension}"))) {
+            match fs::File::open(dir.join(format!(
+                "{}.{extension}",
+                tiller_native_sessions::mail_filename::stem(key)
+            ))) {
                 Ok(file) => {
                     return serde_json::from_reader(file)
                         .map(Some)
@@ -435,6 +565,7 @@ fn worker_authority_requires_a_current_bound_assignment() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn team_manager_can_request_exact_script_approval_from_a_delivered_message() {
     let fixture = tempfile::tempdir().unwrap();
     let project_root = fixture.path().join("project");
@@ -880,7 +1011,7 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
                 .directory(&lane.id)
                 .unwrap()
                 .join("mail")
-                .join(format!("{key}.json")),
+                .join(tiller_native_sessions::mail_filename::envelope(&key)),
         )
         .unwrap(),
     )
@@ -1166,7 +1297,14 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     assert_eq!(correction["task"], key);
     let correction_key = correction["delivery"].as_str().unwrap();
     let corrected: Value = serde_json::from_slice(
-        &fs::read(lane_dir.join("mail").join(format!("{correction_key}.json"))).unwrap(),
+        &fs::read(
+            lane_dir
+                .join("mail")
+                .join(tiller_native_sessions::mail_filename::envelope(
+                    &correction_key,
+                )),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -1270,7 +1408,9 @@ async fn manager_assigns_an_existing_lane_from_a_human_task_only() {
     let mut expired = mail;
     expired["delivery"]["expires_at"] = json!(0);
     fs::write(
-        lane_dir.join("mail").join(format!("{key}.json")),
+        lane_dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
         expired.to_string(),
     )
     .unwrap();
@@ -1380,7 +1520,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                         .directory(&call.session)
                         .map_err(|e| e.to_string())?
                         .join("mail")
-                        .join(format!("{key}.json")),
+                        .join(tiller_native_sessions::mail_filename::envelope(&key)),
                 )
                 && let Ok(mail) = serde_json::from_reader::<_, Value>(file)
             {
@@ -1420,7 +1560,6 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     let source = &call.session;
     if call.operation == "mail_settlement_receipt" {
         use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
         let request = call.args["settlementRequest"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 128)
@@ -1430,11 +1569,8 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             .map_err(|e| e.to_string())?
             .join("mail/recovery");
         let read_saved = |path: &FsPath| -> Result<Value, String> {
-            let file = fs::File::options()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(path)
-                .map_err(|e| e.to_string())?;
+            let file =
+                tiller_native_sessions::open_evidence_no_follow(path).map_err(|e| e.to_string())?;
             if !file.metadata().map_err(|e| e.to_string())?.is_file() {
                 return Err("Invalid saved mail evidence".into());
             }
@@ -1477,6 +1613,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             .ok_or("Missing saved delivery entry")?;
         let mut ancestor = Some(call.entry.as_str());
         let mut delivery = None;
+        let mut terminal = None;
         for _ in 0..entries.len() {
             let Some(entry) = ancestor.and_then(|id| entries.get(id)) else {
                 break;
@@ -1485,10 +1622,27 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 delivery = Some(*entry);
                 break;
             }
+            if terminal.is_none() && entry["type"] == "message" && entry["message"]["role"] == "assistant" {
+                terminal = Some(*entry);
+            }
             ancestor = entry["parentId"].as_str();
         }
         let delivery =
             delivery.ok_or("The saved settlement has no matching delivery in its history")?;
+        let scope_path = registry.directory(source).map_err(|e| e.to_string())?.join("team-review.json");
+        if scope_path.try_exists().map_err(|e| e.to_string())? {
+            let scope = read_saved(&scope_path)?;
+            if scope["premiumDecision"].as_str().is_some_and(|value| !value.is_empty()) {
+                if scope["reviewer"] != *source || scope["delivery"] != key {
+                    return Err("Premium review settlement has the wrong scope".into());
+                }
+                let completed = read_saved(&dir.join(format!("completed-{:x}.json", Sha256::digest(request.as_bytes()))))?;
+                premium_settlement_evidence(source, &call.entry, &saved, &admission, &observed, &completed, delivery,
+                    terminal.ok_or("No terminal reply for this premium review")?)?;
+                let confirmed = super::teams::release_premium_review(app, source, &saved, delivery, &observed)?;
+                return Ok(json!({"confirmed":confirmed}));
+            }
+        }
         let confirmed = super::teams::saved_mail_settlement_receipt(app, source, &saved, delivery)?;
         return Ok(json!({"confirmed":confirmed}));
     }
@@ -2152,7 +2306,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 .directory(source)
                 .map_err(|e| e.to_string())?
                 .join("mail");
-            let file = dir.join(format!("{key}.json"));
+            let file = dir.join(tiller_native_sessions::mail_filename::envelope(&key));
             let mail: Value =
                 serde_json::from_reader(fs::File::open(&file).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
@@ -2200,7 +2354,9 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
                 }
             };
             let sender = &mail["delivery"];
-            let held = dir.join("held").join(format!("{key}.json"));
+            let held = dir
+                .join("held")
+                .join(tiller_native_sessions::mail_filename::envelope(&key));
             let approved = fs::read(held.with_extension("decision"))
                 .ok()
                 .and_then(|b| serde_json::from_slice::<String>(&b).ok())
@@ -2303,10 +2459,14 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         .directory(source)
         .map_err(|e| e.to_string())?
         .join("ledger");
+    #[cfg(unix)]
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&directory)
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let _ledger_guards = tiller_native_sessions::windows_private_dir::ensure_tree(&directory)
         .map_err(|e| e.to_string())?;
     let digest = format!("{:x}", Sha256::digest(call.request.as_bytes()));
     let journal = directory.join(format!("{digest}.json"));
@@ -2322,9 +2482,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     marker.as_file().sync_all().map_err(|e| e.to_string())?;
     match marker.persist_noclobber(&journal) {
-        Ok(_) => fs::File::open(&directory)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|e| e.to_string())?,
+        Ok(_) => super::sync_state_directory(&directory).map_err(|e| e.to_string())?,
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
             let prior: Value =
                 serde_json::from_reader(fs::File::open(&journal).map_err(|e| e.to_string())?)
@@ -2344,7 +2502,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
         "delivery_expired"=>{
             let key=text("key")?;
             if key.strip_prefix("peer:").is_none_or(|s|Uuid::parse_str(s).is_err()){return Err("Invalid original question".into());}
-            let path=registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(format!("{key}.json"));
+            let path=registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(tiller_native_sessions::mail_filename::envelope(&key));
             let mail:Value=serde_json::from_reader(fs::File::open(&path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
             if mail["delivery"]["expires_at"].as_u64().is_none_or(|v|v>evidence_now()){return Err("This question is still active".into())}
             let target=mail["source"].as_str().ok_or("Unknown sender")?;
@@ -2389,7 +2547,7 @@ async fn handle(app: &Arc<App>, pid: i32, call: Call) -> Result<Value, String> {
             if event["type"]!="custom_message" || event["customType"]!="tiller.delivery" || event["details"]["key"]!=key || !key.starts_with("peer:"){
                 return Err("No matching session question".into())
             }
-            let mail=fs::read(registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(format!("{key}.json"))).map_err(|_|"Missing original envelope")?;
+            let mail=fs::read(registry.directory(source).map_err(|e|e.to_string())?.join("mail").join(tiller_native_sessions::mail_filename::envelope(&key))).map_err(|_|"Missing original envelope")?;
             let original:Value=serde_json::from_slice(&mail).map_err(|_|"Invalid original envelope")?;
             let target=original["source"].as_str().ok_or("Missing sending session")?;
             if original["target"]!=*source || event["details"]["source"]!=target || (registry.get(target).map_err(|_|"Unknown sender")?.cwd!=session.cwd && !registry.worktree_peers(source,target)

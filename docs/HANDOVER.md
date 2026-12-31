@@ -9,7 +9,7 @@ Use the [changelog](../CHANGELOG.md) to identify fixes and [GitHub Releases](htt
 | A screen, keyboard action or chat state | [Desktop UI](../web/app/ui) and the tests alongside the component |
 | A missing or failing request | [API guide](API.md), [runner routes](../crates/server/src/lib.rs) and [teams contract](TEAMS-API.md) |
 | A provider tool, file permission or sandbox | [Provider assets](../crates/providers/assets) and [guard tests](../tests) |
-| An installed package behaving differently from source | [Desktop build](../crates/desktop/build.rs), [package workflow](../.github/workflows/package.yml) and [installation checks](INSTALL.md) |
+| An installed package behaving differently from source | [Desktop build](../crates/desktop/build.rs), [package script](../scripts/package-deb) and [installation checks](INSTALL.md) |
 
 Follow [Development](DEVELOPMENT.md) for setup and [Contributing](../CONTRIBUTING.md) for review. Reproduce the issue in a disposable project. Record the failing action, expected state, actual state, revision and checks that would catch a regression. For example, after stopping a solo reply, check what remains in the transcript and whether another attempt can start safely after reopening the app.
 
@@ -22,14 +22,14 @@ Preserve the regression cases for links, replaced files, writable system paths, 
 ## Cut a release
 
 1. Choose an unused version. Update the workspace version in [Cargo.toml](../Cargo.toml), refresh the lockfile with `cargo update --workspace --offline` and inspect the diff for unrelated changes. Add user-facing notes to the changelog.
-2. Obtain independent review, merge through the usual checks and wait for [CI](../.github/workflows/ci.yml) on the resulting commit. Record the commit and confirm the version matches the intended tag.
-3. From that clean, verified commit, create an annotated tag and push only that tag. Replace `X.Y.Z` in both `git tag -a vX.Y.Z -m "Tiller X.Y.Z"` and `git push origin vX.Y.Z` with the approved version.
-4. The **Linux packages** workflow builds amd64 and arm64 packages, verifies their attestations and prepares a draft GitHub release for a new tag. Check both filenames, tag and source commit. Exercise the affected workflow in the exact candidate package and retain the result with its checksum. Identify the architecture actually tested.
-5. Review the release notes and limitations against the package evidence. After publication, confirm the public downloads and [verification instructions](INSTALL.md) work. If the release already exists, inspect its assets and workflow records before taking any further action.
+2. Obtain independent review and run the relevant checks on the exact commit. Record the commit and confirm the version matches the intended tag.
+3. Build the executable on each Linux target, package it with `scripts/package-deb`, then run `scripts/check-deb` against each package. Exercise the affected flows in the exact candidate and retain its checksum. Identify which architecture was actually tested.
+4. Build from a clean commit with `TILLER_BUILD_ID=$(git rev-parse HEAD)`, then set the matching `TILLER_RELEASE_TAG` when packaging. This automatically signs the package with the dedicated local Tiller key and verifies the signature. Keep an offline backup of the private key and its keyring passphrase before publishing. There is no automated release workflow or GitHub build attestation in this checkout; upload the package and its `.asc` signature together and describe their actual provenance.
+5. Review the release notes and limitations against the package evidence. After publication, confirm the public downloads and [verification instructions](INSTALL.md) work. If the release already exists, inspect its assets before taking further action.
 
 ## Preview and verify GitHub Pages
 
-The [Pages workflow](../.github/workflows/pages.yml) publishes [the website](https://elroykanye.github.io/tiller/) when a push to `main` changes `site/`, `docs/screenshots/` or the workflow itself. The deployment waits for the documentation checks and browser previews to pass. A Markdown-only guide edit does not update the website copy.
+The [website](https://elroykanye.github.io/tiller/) uses `site/` and screenshots from `docs/screenshots/`. This checkout has no Pages publishing workflow; check the repository's current Pages settings before promising a deployment. A Markdown-only guide edit does not update the website copy.
 
 To reproduce the published paths from the repository root, serve a temporary copy. The following shell runs in a subshell and removes its temporary files on exit.
 

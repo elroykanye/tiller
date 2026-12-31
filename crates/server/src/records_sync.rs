@@ -1,6 +1,5 @@
 //! Opt-in GitHub synchronization of project continuity files.
 use super::*;
-use std::os::unix::fs::MetadataExt;
 use tokio::process::Command;
 
 const INTERVAL: u64 = 60 * 60 * 1000;
@@ -103,16 +102,14 @@ fn inspect_tree(path: &FsPath, total: &mut u64) -> Result<bool, String> {
         }
         return Ok(files);
     }
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 16 * 1024 * 1024 {
-        return Err("A record is linked, unsupported or too large to sync.".into());
-    }
+    let bytes = tiller_native_sessions::read_single_link_limited(path, 16 * 1024 * 1024)
+        .map_err(|_| "A record is linked, unsupported or too large to sync.")?;
     *total = total
-        .checked_add(meta.len())
+        .checked_add(bytes.len() as u64)
         .ok_or("Records are too large to sync.")?;
     if *total > MAX_BYTES {
         return Err("Continuity records exceed the 50 MiB sync limit.".into());
     }
-    let bytes = fs::read(path).map_err(|_| "Could not read a continuity record.")?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| "Only text continuity records can be synchronized.")?;
     if tiller_channel::private(text) {
@@ -123,24 +120,48 @@ fn inspect_tree(path: &FsPath, total: &mut u64) -> Result<bool, String> {
     Ok(true)
 }
 
-fn git(root: &FsPath) -> Command {
+fn git(root: &FsPath) -> Result<Command, String> {
+    #[cfg(unix)]
     let mut cmd = Command::new("/usr/bin/git");
+    #[cfg(unix)]
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", "/nonexistent")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    #[cfg(windows)]
+    let mut cmd = {
+        let paths: Vec<_> = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).filter(|path| path.is_absolute()).collect())
+            .unwrap_or_default();
+        let executable = paths.iter().map(|path| path.join("git.exe"))
+            .find(|path| path.is_file())
+            .and_then(|path| path.canonicalize().ok())
+            .ok_or("Git was not found. Install Git and reopen Tiller.")?;
+        let mut cmd = Command::new(executable);
+        cmd.env_clear()
+            .env("PATH", std::env::join_paths(paths).map_err(|_| "Could not read the Git search path.")?)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "NUL");
+        for name in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        cmd
+    };
+    cmd
         .env("GIT_TERMINAL_PROMPT", "0")
         .current_dir(root)
         .args([
             "--no-pager",
             "-c",
-            "core.hooksPath=/dev/null",
+            if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" },
             "-c",
             "commit.gpgsign=false",
         ])
         .kill_on_drop(true);
-    cmd
+    Ok(cmd)
 }
 async fn command(mut cmd: Command) -> Result<std::process::Output, String> {
     tokio::time::timeout(Duration::from_secs(90), cmd.output())
@@ -149,7 +170,7 @@ async fn command(mut cmd: Command) -> Result<std::process::Output, String> {
         .map_err(|_| "Could not start Git.".into())
 }
 async fn run(root: &FsPath, args: &[&str]) -> Result<String, String> {
-    let mut cmd = git(root);
+    let mut cmd = git(root)?;
     cmd.args(args);
     let output = command(cmd).await?;
     if !output.status.success() {
@@ -256,9 +277,10 @@ pub(super) async fn snapshot_records(
         }
         Ok(meta)
             if meta.is_dir()
-                && fs::symlink_metadata(&owner)
-                    .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() <= 64)
-                && fs::read(&owner).ok().as_deref() == Some(b"tiller-record-export-v1\n") => {}
+                && tiller_native_sessions::read_single_link_limited(&owner, 64)
+                    .ok()
+                    .as_deref()
+                    == Some(b"tiller-record-export-v1\n") => {}
         _ => return Err("The records export folder is not owned by Tiller.".into()),
     }
     if !activity_bytes.is_empty() {
@@ -298,9 +320,10 @@ async fn commit(root: &FsPath, c: &Config) -> Result<Option<String>, String> {
         continuity::atomic(&marker, b"tiller-records-v1\n")
             .map_err(|_| "Could not mark the records repository.")?;
     } else if !git_meta.is_ok_and(|meta| meta.is_dir())
-        || !fs::symlink_metadata(&marker)
-            .is_ok_and(|meta| meta.is_file() && meta.nlink() == 1 && meta.len() <= 64)
-        || fs::read(&marker).ok().as_deref() != Some(b"tiller-records-v1\n")
+        || tiller_native_sessions::read_single_link_limited(&marker, 64)
+            .ok()
+            .as_deref()
+            != Some(b"tiller-records-v1\n")
     {
         return Err(
             "The records folder already contains a Git repository not created by Tiller.".into(),
@@ -309,7 +332,8 @@ async fn commit(root: &FsPath, c: &Config) -> Result<Option<String>, String> {
     if gitdir.is_symlink() || !gitdir.is_dir() {
         return Err("The records Git directory is invalid.".into());
     }
-    if run(root, &["rev-parse", "--show-toplevel"]).await?.trim() != root.to_str().unwrap_or("")
+    if FsPath::new(run(root, &["rev-parse", "--show-toplevel"]).await?.trim())
+        .canonicalize().ok().as_deref() != Some(root)
         || run(root, &["branch", "--show-current"]).await?.trim() != c.branch
     {
         return Err("The records repository or branch changed. Review sync settings.".into());
@@ -353,11 +377,11 @@ async fn commit(root: &FsPath, c: &Config) -> Result<Option<String>, String> {
     let mut add = vec!["add", "-A", "--"];
     add.extend(tracked);
     run(root, &add).await?;
-    let mut diff = git(root);
+    let mut diff = git(root)?;
     diff.args(["diff", "--cached", "--quiet", "--exit-code"]);
     let state = command(diff).await?;
     if state.status.code() == Some(1) {
-        let mut cmd = git(root);
+        let mut cmd = git(root)?;
         cmd.env("GIT_AUTHOR_NAME", &c.author_name)
             .env("GIT_AUTHOR_EMAIL", &c.author_email)
             .env("GIT_COMMITTER_NAME", &c.author_name)
@@ -558,8 +582,9 @@ mod tests {
         let root = temp.path().join("records");
         let remote = temp.path().join("remote.git");
         fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         assert!(
-            std::process::Command::new("/usr/bin/git")
+            std::process::Command::new("git")
                 .args(["init", "--bare", "-q"])
                 .arg(&remote)
                 .status()
@@ -574,7 +599,7 @@ mod tests {
         project::push_from_objects(&root, &head, &c.branch, remote.to_str().unwrap(), None)
             .await
             .unwrap();
-        let mut command = Command::new("/usr/bin/git");
+        let mut command = Command::new("git");
         command.args([
             "--git-dir",
             remote.to_str().unwrap(),
@@ -593,7 +618,7 @@ mod tests {
         project::push_from_objects(&root, &new_head, &c.branch, remote.to_str().unwrap(), None)
             .await
             .unwrap();
-        let mut command = Command::new("/usr/bin/git");
+        let mut command = Command::new("git");
         command.args([
             "--git-dir",
             remote.to_str().unwrap(),
@@ -676,6 +701,7 @@ mod tests {
         assert_eq!(after["configuration"]["repository"], "fixture/records");
     }
     #[tokio::test]
+    #[cfg(unix)]
     async fn refuses_a_symlinked_git_directory_without_following_it() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("records");

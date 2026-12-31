@@ -243,6 +243,73 @@ mod options_patch_tests {
     }
 
     #[tokio::test]
+    async fn compact_does_not_start_when_a_previous_reply_needs_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let sdk = root.path().join("sdk.js");
+        std::fs::write(&sdk, "").unwrap();
+        std::fs::write(root.path().join("cli.js"), "").unwrap();
+        let pi = tiller_providers::PiRuntime {
+            node: "/bin/true".into(),
+            cli: "/missing/pi".into(),
+            sdk,
+            claude_bridge: "/missing/bridge".into(),
+        };
+        let runner =
+            super::super::Runner::open_with_pi(root.path(), "tiller://app".into(), Some(pi))
+                .unwrap();
+        let app = runner.app.clone();
+        let mut chat = super::super::new_chat("chat".into(), None);
+        chat.pending_attempt = Some(tiller_core::ChatPendingAttempt {
+            dispatch_id: "dispatch".into(),
+            request_id: "request".into(),
+            stop_request_id: None,
+            message_index: 0,
+            transcript_id: "chat".into(),
+            stop_operation_id: None,
+            local_cleanup_verified: false,
+        });
+        app.data.lock().await.chats.push(chat);
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "tiller://app".parse().unwrap());
+        let blocked = compact(
+            State(app.clone()),
+            Path("chat".into()),
+            headers.clone(),
+            Json(Compact {
+                instructions: String::new(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(blocked.0, StatusCode::CONFLICT);
+        assert!(
+            blocked.1.0["error"]
+                .as_str()
+                .unwrap()
+                .contains("previous reply")
+        );
+        {
+            let mut data = app.data.lock().await;
+            data.chats[0].pending_attempt = None;
+            data.chats[0].imported_interruption = Some("imported".into());
+        }
+        let blocked = compact(
+            State(app.clone()),
+            Path("chat".into()),
+            headers,
+            Json(Compact {
+                instructions: String::new(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(blocked.0, StatusCode::CONFLICT);
+        assert!(blocked.1.0["error"].as_str().unwrap().contains("imported"));
+        assert!(!app.data.lock().await.chats[0].busy);
+        assert!(app.chat_jobs.lock().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn concurrent_runtime_edits_do_not_overwrite_each_other() {
         let root = tempfile::tempdir().unwrap();
         let sdk = root.path().join("sdk.js");
@@ -419,7 +486,6 @@ pub(super) async fn preview_resource(
     headers: HeaderMap,
     Json(input): Json<ResourcePreview>,
 ) -> ResultJson {
-    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
     use std::io::Read;
     origin(&app, &headers)?;
     let root = project_root(&app, &id).await?;
@@ -461,18 +527,7 @@ pub(super) async fn preview_resource(
     {
         return Err(missing());
     }
-    let file: std::fs::File = openat2(
-        CWD,
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS,
-    )
-    .map_err(|_| missing())?
-    .into();
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Err(missing());
-    }
+    let file = super::guarded_file::open_regular(path).map_err(|_| missing())?;
     let mut content = Vec::new();
     file.take(64 * 1024 + 1)
         .read_to_end(&mut content)
@@ -573,6 +628,18 @@ pub(super) async fn compact(
         return Err(error(
             StatusCode::CONFLICT,
             "Wait for an active Pi history before compacting.",
+        ));
+    }
+    if chat.pending_attempt.is_some() {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "The previous reply's outcome is still unknown. Check its saved session before compacting.",
+        ));
+    }
+    if chat.imported_interruption.is_some() {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "This imported chat may have had work in progress. Check the original work and confirm it has stopped before compacting.",
         ));
     }
     let session = chat.reply_session.clone().unwrap_or_else(|| id.clone());
@@ -787,7 +854,7 @@ pub(super) async fn history(
         let (Some(speaker), Some(text)) = (item["speaker"].as_str(), item["text"].as_str()) else {
             continue;
         };
-        if crate::pi_provider(speaker) && crate::chat_context::eligible(speaker) {
+        if crate::pi_provider(speaker) && speaker != "Tiller" {
             messages.push(
                 serde_json::from_value(json!({"speaker":speaker,"text":text})).map_err(|_| {
                     error(
@@ -841,6 +908,8 @@ pub(super) async fn history(
         messages,
         retry_message: None,
         pending_attempt: None,
+        imported_interruption: None,
+        imported_interruption_ack: None,
         attempt_settlements: Vec::new(),
         completed_attempts: Vec::new(),
         reply_session: Some(session_id),

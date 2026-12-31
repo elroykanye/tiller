@@ -8,7 +8,7 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
-    pub(super) fn open(runtime: &FsPath) -> io::Result<Self> {
+    pub(super) fn open(runtime: &FsPath, supervisor: Option<PathBuf>) -> io::Result<Self> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let pending = runtime.join("background-wakes");
         fs::create_dir_all(&pending)?;
@@ -36,6 +36,14 @@ impl Tasks {
         )
         .map_err(io::Error::other)?
         .with_output_filter(tiller_channel::private);
+        #[cfg(target_os = "linux")]
+        let manager = if let Some(path) = supervisor {
+            manager.with_linux_supervisor(path, vec!["--internal-background-supervisor".into()])?
+        } else {
+            manager
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = supervisor;
         Ok(Self {
             manager,
             events: SyncMutex::new(Some(receiver)),
@@ -84,6 +92,7 @@ pub(super) async fn watch(app: &Arc<App>, id: &str, w: FileWatch) -> Result<Valu
     start_process(app, id, Some(label), Some(w)).await
 }
 
+#[cfg(target_os = "linux")]
 async fn start_process(
     app: &Arc<App>,
     id: &str,
@@ -134,42 +143,135 @@ async fn start_process(
             if project::shell_trap(&plan.setup) {
                 return Err("The setup command can terminate its own shell.".to_string());
             }
-            compute::command(app, Some(&project_id), &root, &plan, false).map_err(|e| e.to_string())
+            compute::command_with_environment(app, Some(&project_id), &root, &plan, false)
+                .map_err(|e| e.to_string())
         })
         .transpose()?;
+    let request = LaunchRequest {
+        chat_id: id.into(),
+        project_dir: root,
+        script,
+    };
+    let build_command = |r: &LaunchRequest| {
+        if let Some(w) = watch {
+            let mut observer = tokio::process::Command::new("/usr/bin/python3");
+            observer
+                .env_clear()
+                .args(["-I", "-S", "-c", include_str!("../assets/watch_file.py")])
+                .arg(&r.project_dir)
+                .arg(w.path)
+                .arg(w.interval_seconds.to_string())
+                .arg(w.timeout_seconds.to_string());
+            return (observer, true);
+        }
+        if let Some(command) = verification {
+            return command;
+        }
+        let mut sandbox = super::command_isolation::linux_project_sandbox(
+            &r.project_dir,
+            app.engine.bundled_node(),
+        );
+        sandbox.env("TILLER_PRIVATE_ROOT", &app.runtime);
+        sandbox.args(["/usr/bin/sh", "-c", &r.script]);
+        (sandbox, true)
+    };
+    #[cfg(target_os = "linux")]
     let task = app
         .background
         .manager
-        .launch_with(
-            LaunchRequest {
-                chat_id: id.into(),
-                project_dir: root,
-                script,
-            },
-            |r| {
-                if let Some(w) = watch {
-                    let mut observer = tokio::process::Command::new("/usr/bin/python3");
-                    observer
-                        .env_clear()
-                        .args(["-I", "-S", "-c", include_str!("../assets/watch_file.py")])
-                        .arg(&r.project_dir)
-                        .arg(w.path)
-                        .arg(w.interval_seconds.to_string())
-                        .arg(w.timeout_seconds.to_string());
-                    return observer;
-                }
-                if let Some(command) = verification {
-                    return command;
-                }
-                let mut sandbox =
-                    project::project_sandbox(&r.project_dir, app.engine.bundled_node());
-                sandbox.env("TILLER_PRIVATE_ROOT", &app.runtime);
-                sandbox.args(["/usr/bin/sh", "-c", &r.script]);
-                sandbox
-            },
-        )
+        .launch_command_with(request, |r| {
+            let (command, cleared) = build_command(r);
+            tiller_background_tasks::TaskCommand::from_unix_command(command.as_std(), cleared)
+        })
         .await
         .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    let task = app
+        .background
+        .manager
+        .launch_with(request, |r| build_command(r).0)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(
+        json!({"task_id":task.task_id,"chat_id":id,"status":"accepted","phase":"awaiting_first_output"}),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn start_process(
+    app: &Arc<App>,
+    id: &str,
+    command: Option<String>,
+    watch: Option<FileWatch>,
+) -> Result<Value, String> {
+    let Some(watch) = watch else {
+        return Err("Background commands need a project-isolation backend for this platform; they cannot run yet.".into());
+    };
+    if let Some(reason) = super::operations::held(app) {
+        return Err(reason);
+    }
+    if !app.private_connector_host {
+        return Err("File watches require the native desktop.".into());
+    }
+    if !super::file_watch::valid_path(&watch.path) {
+        return Err("Choose a visible project-relative file.".into());
+    }
+    let root = {
+        let data = app.data.lock().await;
+        let project = data
+            .chats
+            .iter()
+            .find(|chat| chat.id == id && !chat.archived)
+            .and_then(|chat| {
+                data.projects.iter().find(|project| {
+                    Some(&project.id) == chat.project_id.as_ref()
+                        && !project.archived
+                        && project.backup_folder.is_none()
+                })
+            })
+            .ok_or("Open a local project in this chat.")?;
+        PathBuf::from(&project.root)
+    };
+    if root.canonicalize().ok().as_ref() != Some(&root) {
+        return Err("Locate the project folder before starting a watch.".into());
+    }
+    let executable = env::current_exe().map_err(|_| "The desktop file observer is unavailable.")?;
+    let expected = if cfg!(windows) {
+        "tiller.exe"
+    } else {
+        "tiller"
+    };
+    if !executable
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    {
+        return Err("The desktop file observer is unavailable.".into());
+    }
+    let mut observer = tiller_background_tasks::TaskCommand::new(executable);
+    observer
+        .arg("--internal-file-watch")
+        .arg(&root)
+        .arg(&watch.path)
+        .arg(watch.interval_seconds.to_string())
+        .arg(watch.timeout_seconds.to_string())
+        .env_clear();
+    #[cfg(windows)]
+    if let Some(system_root) = env::var_os("SystemRoot") {
+        observer.env("SystemRoot", system_root);
+    }
+    let request = LaunchRequest {
+        chat_id: id.into(),
+        project_dir: root,
+        script: command.ok_or("The watch description is missing.")?,
+    };
+    listen(app);
+    let task = app
+        .background
+        .manager
+        .launch_command(request, observer)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(
         json!({"task_id":task.task_id,"chat_id":id,"status":"accepted","phase":"awaiting_first_output"}),
     )
@@ -351,6 +453,7 @@ pub(super) async fn stop_owned(app: &App, chat: &str) -> Vec<Value> {
 pub(super) struct VerifyChange {
     revision: String,
 }
+#[cfg(target_os = "linux")]
 pub(super) async fn verify_change(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -410,7 +513,7 @@ pub(super) async fn verify_change(
         project_dir: root,
         script: plan.test.clone(),
     };
-    let command = super::compute::command(
+    let (command, cleared) = super::compute::command_with_environment(
         &app,
         run.project_id.as_deref(),
         &request.project_dir,
@@ -418,10 +521,24 @@ pub(super) async fn verify_change(
         false,
     )
     .map_err(|e| problem(e.to_string()))?;
+    #[cfg(target_os = "linux")]
     let task = app
         .background
         .manager
-        .launch_with(request, |_| command)
+        .launch_command(
+            request,
+            tiller_background_tasks::TaskCommand::from_unix_command(command.as_std(), cleared),
+        )
+        .await
+        .map_err(|e| problem(e.to_string()))?;
+    #[cfg(not(target_os = "linux"))]
+    let task = app
+        .background
+        .manager
+        .launch_with(request, |_| {
+            let _ = cleared;
+            command
+        })
         .await
         .map_err(|e| problem(e.to_string()))?;
     let dir = app.runtime.join("run-checks").join(&run.id);
@@ -438,6 +555,20 @@ pub(super) async fn verify_change(
         return Err(problem(e.to_string()));
     }
     Ok(Json(receipt))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) async fn verify_change(
+    State(app): State<Arc<App>>,
+    Path(_id): Path<String>,
+    headers: HeaderMap,
+    Json(_input): Json<VerifyChange>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    Err(error(
+        StatusCode::CONFLICT,
+        "Verification needs a project-isolation backend for this platform; it cannot run yet.",
+    ))
 }
 pub(super) async fn verification_tasks(
     State(app): State<Arc<App>>,
@@ -475,11 +606,10 @@ pub(super) async fn cancel(app: &App, chat: &str, id: Uuid) -> Result<Value, Str
 }
 pub(super) async fn inspect(app: &App, chat: &str, id: Option<Uuid>) -> Result<Value, String> {
     use std::io::{Read, Seek, SeekFrom};
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let tasks = app.background.manager.list(chat).await;
     let Some(id) = id else {
         return Ok(
-            json!({"tasks":tasks.iter().map(|t|json!({"id":t.task_id,"phase":t.phase,"status":t.status,"elapsed_ms":t.elapsed_ms})).collect::<Vec<_>>()}),
+            json!({"tasks":tasks.iter().map(|t|json!({"id":t.task_id,"phase":t.phase,"status":t.status,"warning":t.warning,"elapsed_ms":t.elapsed_ms})).collect::<Vec<_>>()}),
         );
     };
     let task = tasks
@@ -487,16 +617,8 @@ pub(super) async fn inspect(app: &App, chat: &str, id: Option<Uuid>) -> Result<V
         .find(|t| t.task_id == id)
         .ok_or("Task not found in this chat.")?;
     let read = || -> io::Result<Value> {
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-            )
-            .open(&task.output_file)?;
+        let mut file = tiller_native_sessions::open_single_link_read(&task.output_file)?;
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 {
-            return Err(io::Error::other("Unexpected task log"));
-        }
         let start = meta.len().saturating_sub(16384);
         file.seek(SeekFrom::Start(start))?;
         let mut bytes = Vec::new();
@@ -506,6 +628,7 @@ pub(super) async fn inspect(app: &App, chat: &str, id: Option<Uuid>) -> Result<V
     let mut result = read().map_err(|_| "Task output unavailable.")?;
     result["phase"] = json!(task.phase);
     result["status"] = json!(task.status);
+    result["warning"] = json!(task.warning);
     Ok(result)
 }
 
@@ -517,6 +640,7 @@ mod delivery_tests {
     use tokio::time::{Duration, timeout};
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn completed_task_starts_an_unattended_native_session() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
@@ -578,11 +702,9 @@ mod delivery_tests {
             )
             .await
             .unwrap();
-        let mailbox = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("background:{}.json", task.task_id));
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("background:{}", task.task_id)),
+        );
         timeout(Duration::from_secs(5), async {
             while !mailbox.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -622,11 +744,12 @@ mod delivery_tests {
             )
             .await
             .unwrap();
-        let held_mail = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("background:{}.json", second.task_id));
+        let held_mail = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!(
+                "background:{}",
+                second.task_id
+            )),
+        );
         timeout(Duration::from_secs(5), async {
             while !held_mail.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -653,6 +776,7 @@ mod delivery_tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn completion_is_not_delivered_until_it_is_journaled_and_retries_after_storage_recovers()
     {
         let runtime = tempfile::tempdir().unwrap();
@@ -699,11 +823,9 @@ mod delivery_tests {
             )
             .await
             .unwrap();
-        let mailbox = registry
-            .directory(&session.id)
-            .unwrap()
-            .join("mail")
-            .join(format!("background:{}.json", task.task_id));
+        let mailbox = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("background:{}", task.task_id)),
+        );
         timeout(Duration::from_secs(5), async {
             loop {
                 if app

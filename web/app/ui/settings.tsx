@@ -40,7 +40,7 @@ export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['sections'][numbe
 const ALL = SETTINGS_GROUPS.flatMap((g) => g.sections) as SettingsSection[];
 type Theme_ = 'light' | 'dark';
 const SETTINGS_KEYWORDS: Partial<Record<SettingsSection, string>> = {
-  Accounts: 'api key provider openrouter openai anthropic gemini google mistral deepseek groq xai glm zai z.ai kimi moonshot qwen grok sign in',
+  Accounts: 'api key provider opencode opencode go openrouter openai anthropic gemini google mistral deepseek groq xai glm zai z.ai kimi moonshot qwen grok sign in',
   Models: 'model gpt claude chat build review thinking glm zai z.ai deepseek kimi moonshot qwen gemini grok xai openrouter mistral groq provider api key add', 'Gaming mode': 'gaming throttle performance smooth builds tests', 'Phone access': 'phone remote tailscale tailnet pair mobile', 'Tools & connections': 'mcp servers integrations accounts jira slack bitbucket github gmail keyring keys scripts ticket board', Permissions: 'team permissions',
   'Pi launch': 'skills extensions instructions tools prompts mcp themes',
   'Compaction and retries': 'compact retry cache warming tokens delay',
@@ -302,7 +302,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', initialProjec
         {visible.length === 0 && <p className="c-meta">No matching settings sections.</p>}
         {search && visible.length > 0 && !visible.includes(section) && <p className="c-meta">Select a result to open it.</p>}
       </div>
-      <div className="c-settings-body" role="tabpanel" aria-label={section}>
+      <div key={section} className="c-settings-body" role="tabpanel" aria-label={section}>
         <header className="c-spage-h">
           <h2>{section}</h2>
           <p className="c-meta">{INTRO[section]}</p>

@@ -1,14 +1,24 @@
-use gtk::prelude::*;
+#[cfg(all(feature = "legacy-shell", target_os = "linux"))]
+#[path = "linux_window.rs"]
+mod desktop_window;
+#[cfg(all(
+    feature = "legacy-shell",
+    any(target_os = "windows", target_os = "macos")
+))]
+#[path = "portable_window.rs"]
+mod desktop_window;
+mod runtime_paths;
+#[cfg(feature = "tauri-proof")]
+mod tauri_proof;
 use std::{
     env,
     ffi::OsStr,
     io::{self, Write},
     path::PathBuf,
 };
-use tiller_desktop::{PI_ARCHIVE, install_pi, webview};
+use tiller_desktop::{PI_ARCHIVE, install_pi};
 
 use tokio::runtime::Runtime;
-use wry::{WebContext, WebView, WebViewBuilderExtUnix};
 
 fn runtime_path() -> Result<PathBuf, &'static str> {
     if let Some(path) = env::var_os("WORKBENCH_RUNTIME") {
@@ -23,16 +33,84 @@ fn runtime_path() -> Result<PathBuf, &'static str> {
     {
         return Ok(checkout.join("runtime"));
     }
-    let base = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .ok_or("Set HOME or XDG_DATA_HOME to store the Tiller workspace.")?;
-    Ok(base.join("tiller"))
+    runtime_paths::default_profile()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = env::args_os().nth(1);
+    #[cfg(target_os = "linux")]
+    if argument.as_deref() == Some(OsStr::new("--internal-vince-path")) {
+        if env::args_os().nth(2).is_some() {
+            return Err("Invalid managed Vince request".into());
+        }
+        println!(
+            "{}",
+            tiller_desktop::managed_vince_path(&runtime_path()?)?.display()
+        );
+        return Ok(());
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if argument.as_deref() == Some(OsStr::new("--internal-file-watch")) {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        std::process::exit(tiller_server::run_internal_file_watch(&args)?);
+    }
+    #[cfg(windows)]
+    if argument.as_deref() == Some(OsStr::new("--internal-verify-native-server")) {
+        use std::{ffi::c_void, os::windows::io::BorrowedHandle};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetStdHandle(which: u32) -> *mut c_void;
+        }
+        if env::args_os().nth(2).is_some() {
+            return Err("Invalid native pipe verification request".into());
+        }
+        const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+        // SAFETY: GetStdHandle returns this process's borrowed standard input handle.
+        let raw = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        if raw.is_null() || raw as isize == -1 {
+            return Err("Native pipe handle is unavailable".into());
+        }
+        // SAFETY: the handle remains live while the verifier inspects its server.
+        let handle = unsafe { BorrowedHandle::borrow_raw(raw) };
+        let _server = tiller_native_sessions::windows_pipe::authenticate_server_handle(handle)?
+            .ok_or("Native pipe server is not Tiller")?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if argument.as_deref() == Some(OsStr::new("--internal-native-writer-lock")) {
+        if env::args_os().nth(2).is_some() {
+            return Err("Invalid native writer lock request".into());
+        }
+        tiller_native_sessions::writer_lock_macos::lock_inherited()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if argument.as_deref() == Some(OsStr::new("--internal-background-supervisor")) {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        std::process::exit(tiller_background_tasks::run_linux_supervisor(&args)?);
+    }
+    if argument.as_deref() == Some(OsStr::new("--internal-process-identity")) {
+        let mut args = env::args_os().skip(2);
+        let pid = args
+            .next()
+            .and_then(|value| value.to_str().and_then(|value| value.parse::<u32>().ok()))
+            .filter(|pid| *pid > 0)
+            .ok_or("Invalid process identity request")?;
+        if args.next().is_some() {
+            return Err("Invalid process identity request".into());
+        }
+        println!("{}", tiller_native_sessions::process_identity::start(pid)?);
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if argument.as_deref() == Some(OsStr::new("--internal-terminal-helper")) {
+        let mut args = env::args_os().skip(2);
+        let history = args.next().ok_or("Missing terminal history path")?;
+        if args.next().is_some() {
+            return Err("Invalid terminal helper arguments".into());
+        }
+        std::process::exit(tiller_terminal::run_windows_terminal_helper(&history)?);
+    }
     if argument.as_deref() == Some(OsStr::new("--internal-attempt-supervisor")) {
         let args = env::args_os().skip(2).collect::<Vec<_>>();
         let code = tiller_providers::attempt_supervisor::run(&args)?;
@@ -40,6 +118,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if argument.as_deref() == Some(OsStr::new("--version")) {
         println!("Tiller {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if argument.as_deref() == Some(OsStr::new("--build-id")) {
+        println!("{}", option_env!("TILLER_BUILD_ID").unwrap_or(""));
         return Ok(());
     }
     if argument.as_deref() == Some(OsStr::new("--print-pi-archive")) {
@@ -56,112 +138,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if argument.as_deref() == Some(OsStr::new("--local-service")) {
         return Runtime::new()?.block_on(tiller_desktop::service::serve(&runtime_path()?));
     }
+    #[cfg(feature = "tauri-proof")]
+    if argument.as_deref() == Some(OsStr::new("--tauri-proof")) {
+        return tauri_proof::run(false, false);
+    }
+    #[cfg(feature = "tauri-proof")]
+    if argument.as_deref() == Some(OsStr::new("--tauri-persistent-proof")) {
+        return tauri_proof::run(true, false);
+    }
+    #[cfg(all(
+        feature = "tauri-proof",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    ))]
+    if argument.as_deref() == Some(OsStr::new("--tauri")) {
+        return tauri_proof::run(true, true);
+    }
     if argument.as_deref() == Some(OsStr::new("pi")) {
         return managed_pi();
     }
-    if let Some((name, value)) =
-        tiller_desktop::webkit_render_env(env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER"))
+    #[cfg(all(
+        feature = "tauri-desktop",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    ))]
+    if argument.is_none() {
+        return tauri_proof::run(true, true);
+    }
+    #[cfg(all(
+        feature = "tauri-desktop",
+        feature = "legacy-shell",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    ))]
+    if argument.as_deref() == Some(OsStr::new("--legacy-desktop")) {
+        return desktop_window::run();
+    }
+    #[cfg(feature = "legacy-shell")]
     {
-        // SAFETY: set before GTK and WebKit start, while this process has one thread.
-        unsafe { env::set_var(name, value) };
+        desktop_window::run()
     }
-    gtk::init()?;
-    let result = show_window();
-    if let Err(error) = &result {
-        let dialog = gtk::MessageDialog::new(
-            gtk::Window::NONE,
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Error,
-            gtk::ButtonsType::Close,
-            "Tiller could not start",
-        );
-        dialog.format_secondary_text(Some(&error.to_string()));
-        dialog.run();
-        dialog.close();
-    }
-    result
-}
-
-fn show_window() -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = std::rc::Rc::new(Runtime::new()?);
-    let state_dir = runtime_path()?;
-    gtk::glib::set_application_name("Tiller");
-    let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    let icon = include_bytes!("../../../packaging/tiller.png");
-    if let Ok(icon) = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(icon)) {
-        window.set_icon(Some(&icon));
-    }
-    window.set_title("Tiller");
-    window.set_default_size(1360, 860);
-    window.set_position(gtk::WindowPosition::Center);
-    window.connect_destroy(|_| gtk::main_quit());
-    let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    window.add(&container);
-    // The window opens at once and says so while the local service starts; a fresh profile can take a minute.
-    let starting = gtk::Label::new(Some("Starting Tiller…"));
-    starting.set_vexpand(true);
-    container.add(&starting);
-    window.show_all();
-
-    let (sender, attached) = std::sync::mpsc::channel();
-    let profile = state_dir.clone();
-    runtime.spawn(async move {
-        let _ = sender.send(tiller_desktop::service::attach(&profile).await);
-    });
-    // The web context must outlive the view built from it; both live until the main loop ends.
-    let shown: std::rc::Rc<std::cell::RefCell<Option<(WebView, WebContext)>>> = Default::default();
-    let failure: std::rc::Rc<std::cell::RefCell<Option<Box<dyn std::error::Error>>>> =
-        Default::default();
+    #[cfg(not(feature = "legacy-shell"))]
     {
-        let (shown, failure, runtime, window) = (
-            shown.clone(),
-            failure.clone(),
-            runtime.clone(),
-            window.clone(),
-        );
-        gtk::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-            let result = match attached.try_recv() {
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    return gtk::glib::ControlFlow::Continue;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Err(io::Error::other("The Tiller service stopped while starting.").into())
-                }
-                Ok(Err(e)) => Err(e.into()),
-                Ok(Ok(router)) => {
-                    let mut context = WebContext::new(Some(state_dir.join("webview")));
-                    webview(&mut context, &runtime, router)
-                        .build_gtk(&container)
-                        .map(|view| (view, context))
-                        .map_err(Into::into)
-                }
-            };
-            match result {
-                Ok(view) => {
-                    container.remove(&starting);
-                    *shown.borrow_mut() = Some(view);
-                    container.show_all();
-                }
-                Err(error) => {
-                    *failure.borrow_mut() = Some(error);
-                    window.close();
-                }
-            }
-            gtk::glib::ControlFlow::Break
-        });
-    }
-
-    gtk::main();
-    drop(shown.borrow_mut().take());
-    match failure.borrow_mut().take() {
-        Some(error) => Err(error),
-        None => Ok(()),
+        Err("This build has no legacy desktop. Start Tiller without arguments.".into())
     }
 }
 
 fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::process::ExitStatusExt;
     let profile = runtime_path()?;
+    #[cfg(windows)]
+    let _profile_guards =
+        tiller_native_sessions::windows_private_dir::ensure_tree(&std::path::absolute(&profile)?)?;
+    #[cfg(not(windows))]
     std::fs::create_dir_all(&profile)?;
     let profile = profile.canonicalize()?;
     let cwd = env::current_dir()?.canonicalize()?;
@@ -326,7 +351,22 @@ fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {
     let status = command.into_std().status()?;
     drop(connector);
     if !status.success() {
-        std::process::exit(status.code().unwrap_or(128 + status.signal().unwrap_or(1)))
+        std::process::exit(process_exit_code(status))
     }
     Ok(())
+}
+
+fn process_exit_code(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        128 + status.signal().unwrap_or(1)
+    }
+    #[cfg(not(unix))]
+    {
+        1
+    }
 }

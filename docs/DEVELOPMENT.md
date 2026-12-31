@@ -31,7 +31,7 @@ tiller-connectors = { git = "https://github.com/elroykanye/tiller", tag = "v0.2.
 
 ## Local setup
 
-Use Ubuntu 24.04 on x86-64 or ARM64 with Git, a C toolchain, pkg-config, GTK 3 and WebKitGTK 4.1 development libraries, tar, gzip and Rust with edition 2024 support. Use Node.js 22.19 or later with npm. [CI](../.github/workflows/ci.yml) uses Node.js 24 and lists the Ubuntu packages for the desktop checks.
+Use Ubuntu 24.04 on x86-64 or ARM64 with Git, a C toolchain, pkg-config, GTK 3 and WebKitGTK 4.1 development libraries, tar, gzip and Rust with edition 2024 support. Use Node.js 22.19 or later with npm.
 
 From the repository root, install the locked web dependencies and build the debug executable, then open a desktop window.
 
@@ -97,6 +97,12 @@ For a native accessibility layout check, run the desktop smoke test with `TILLER
 
 ## Build a Linux package
 
+The default desktop build uses Tauri. The legacy Linux walkthroughs select the legacy shell explicitly; their results do not verify Tauri. Windows and macOS builds still require testing on those operating systems.
+
+The macOS interactive terminal uses a portable PTY. Its shared adapter has been exercised on Linux, not macOS; its macOS current-directory lookup and termination of detached or background jobs still need testing on a Mac. Agent project commands still require a macOS isolation backend and are not enabled by this terminal work.
+
+Agent command isolation must also hide private files reached through links and keep the project view read-only. The Linux implementation excludes hard-linked files as well as protected names and symlinks. When evaluating a shared backend, do not assume its default policy provides those properties: the published `@anthropic-ai/sandbox-runtime` 0.0.84 describes reads as allowed by default, notes limits around macOS hard links, and requires Windows account and network-filter setup. It is not integrated or qualified for Tiller. Any replacement needs platform-specific tests of these boundaries on the actual operating system, including aliases, links, writes, network and cancellation. See the [sandbox runtime documentation](https://github.com/anthropics/sandbox-runtime#readme).
+
 On Ubuntu 24.04, also install `binutils`, `dpkg-dev`, and `desktop-file-utils`. Set `TILLER_BUILD_ID` to the source commit and build with `cargo build --locked --release -p tiller-desktop`. With the same Rust toolchain, run `scripts/package-deb` to write the native architecture's package to `dist/`. Run `scripts/check-deb dist/tiller_VERSION_ARCH.deb` to exercise installation, upgrade, and rollback in a temporary root. To test startup, set `TILLER_DEB_SMOKE=1` and run the check with `xvfb-run -a dbus-run-session --`.
 
 The package includes `/usr/share/doc/tiller/copyright`. To preview it, run `node scripts/dependency-notices.mjs` after building the locked desktop dependencies. The report uses the Rust dependency graph and installed npm lockfile entries. Package assembly reads the Pi inventory directly from the executable’s embedded archive. Known compiler and image optimization packages are excluded from the browser inventory. For upstream notices missing from an archive, `packaging/third-party/index.json` records the exact package version and source. Entries with only a published license declaration are described explicitly.
@@ -107,7 +113,20 @@ The package includes `/usr/share/doc/tiller/copyright`. To preview it, run `node
 
 `proxy-agent-negotiate@1.1.0` is in the bundled Pi archive through the HTTP and HTTPS proxy agents. Its npm attestation gives the exact source commit, and the manifest declares MIT. Neither the published archive nor that release's package or repository root has the full notice. Upgrading to Pi AI 1.7.0 still resolves the same proxy agents. The HTTPS proxy agent's 9.1.0 release also fixes a socket race, so dropping to 9.0.0 would lose that fix. [Upstream notice request](https://github.com/TooTallNate/proxy-agents/issues/479) · [HTTPS proxy agent changelog](https://github.com/TooTallNate/proxy-agents/blob/b7e5f7ccce1a3ac5b339cc4c587974e8989cbc16/packages/https-proxy-agent/CHANGELOG.md)
 
-The **Linux packages** GitHub workflow builds and attests amd64 and arm64 artifacts on demand. A tag such as `v0.2.1` must match the workspace version in `Cargo.toml`. A tag build verifies both attestations and stages a GitHub release for review. [Installation and verification](INSTALL.md)
+For a signed release package, build from a clean commit with `TILLER_BUILD_ID=$(git rev-parse HEAD)` and set `TILLER_RELEASE_TAG` to the matching version when running `scripts/package-deb`. The script checks the binary's build ID and signs the package automatically. Without the tag it produces an explicitly unsigned local test package. The signing key is held in the dedicated local GnuPG home; its passphrase is stored in the system keyring, which must be unlocked. Keep an offline backup of both the private signing key and its passphrase before publishing.
+
+The public key is [packaging/release-signing-key.asc](../packaging/release-signing-key.asc), fingerprint `36E3 FB85 DA10 24B4 67BE CD2E 6276 64F2 9765 E7D7`. Verify a package and its detached `.asc` signature with an independently obtained copy of that key. This signature establishes that the holder of the Tiller release key signed those bytes; it is not a GitHub build attestation. There is no automated release workflow in this checkout. [Installation and verification for the existing release](INSTALL.md)
+
+For example, with the package and signature in the current directory:
+
+```sh
+verify_home=$(mktemp -d)
+gpg --homedir "$verify_home" --import packaging/release-signing-key.asc
+gpg --homedir "$verify_home" --fingerprint
+gpg --homedir "$verify_home" --verify tiller_0.3.0_amd64.deb.asc tiller_0.3.0_amd64.deb
+```
+
+Check that the fingerprint matches the one above from a trusted copy of the source. Do not treat a key downloaded alongside an untrusted package as independent proof of identity.
 
 ## OAuth setup for distributors
 
@@ -148,11 +167,11 @@ The fixture answers a Claude sign-in status check. It does not establish a live 
 | Command | What it covers |
 | --- | --- |
 | `npm run check --prefix web` | TypeScript for the interface |
-| `npm test --prefix web` | Full interface suite. CI runs selected Vitest files for draft send and recovery |
+| `npm test --prefix web` | Full interface suite |
 | `cargo test --locked --workspace` | Every Rust crate |
 | `node --test tests/*.test.mjs` | Guard, sandbox and provider-key tests, including real Bubblewrap runs |
-| `scripts/check-native-smoke` | The real desktop window on its own Xvfb, with a throwaway HOME, D-Bus session and keyring (`XVFB=/path/to/Xvfb`; CI runs it) |
-| `scripts/check-native-tour` | Optional visual comparison. Requires ffmpeg and a separately supplied prototype HTML file via `PROTOTYPE`. The prototype is outside this checkout |
+| `scripts/check-native-smoke` | Legacy-shell walkthrough on its own Xvfb, with a throwaway HOME, D-Bus session and keyring (`XVFB=/path/to/Xvfb`; this does not test the Tauri shell) |
+| `scripts/check-native-tour` | Legacy-shell screen tour with frames and a report; requires ffmpeg and a separately supplied prototype via `PROTOTYPE`. This does not test the Tauri shell |
 
 Native checks refuse display `:0` and run on a private X display, so they never touch your own screen.
 

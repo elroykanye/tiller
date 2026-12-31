@@ -1,22 +1,41 @@
 //! Permission-gated background commands owned by chats.
 //!
 //! The host supplies the same command permission decision it uses for foreground tools. Each
-//! accepted command gets its own Unix process group, so stopping the task also stops descendants.
+//! accepted command uses the platform's process containment and output storage.
+
+mod command;
+pub use command::TaskCommand;
+#[cfg(target_os = "linux")]
+mod supervisor_linux;
+#[cfg(target_os = "linux")]
+pub use supervisor_linux::run as run_linux_supervisor;
+
+#[cfg(unix)]
+#[path = "process_unix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "process_windows.rs"]
+mod platform;
+#[cfg(windows)]
+pub mod windows_command;
+
+#[cfg(unix)]
+pub type LaunchCommand = tokio::process::Command;
+#[cfg(windows)]
+pub use windows_command::WindowsTaskCommand as LaunchCommand;
 
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fmt, fs, io,
-    os::unix::{fs::OpenOptionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
-    process::{ExitStatus, Stdio},
+    process::ExitStatus,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
     sync::{RwLock, broadcast, mpsc, oneshot},
 };
 use uuid::Uuid;
@@ -83,6 +102,8 @@ pub enum TaskPhase {
     Exited,
     /// The process exited without producing stdout or stderr.
     ExitedSilent,
+    /// The supervisor ended without evidence that its task and descendants settled.
+    Unknown,
 }
 
 impl TaskPhase {
@@ -108,6 +129,8 @@ pub struct TaskSummary {
     pub output_file: PathBuf,
     pub phase: TaskPhase,
     pub status: Option<TaskExitStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub started_at_ms: u64,
     pub elapsed_ms: u64,
 }
@@ -160,7 +183,7 @@ impl From<io::Error> for TaskError {
 }
 
 struct StopRequest {
-    complete: oneshot::Sender<()>,
+    complete: oneshot::Sender<bool>,
 }
 
 struct StoredTask {
@@ -171,15 +194,127 @@ struct StoredTask {
 
 struct Shared {
     tasks: RwLock<HashMap<Uuid, StoredTask>>,
+    history_root: PathBuf,
+}
+
+fn history_path(root: &Path, task_id: Uuid) -> PathBuf {
+    root.join(format!("{task_id}.task.json"))
+}
+
+#[cfg(target_os = "linux")]
+fn save_summary(root: &Path, summary: &TaskSummary) -> io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer(&mut file, summary)?;
+    file.as_file().sync_all()?;
+    file.persist(history_path(root, summary.task_id))
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn read_summary(path: &Path) -> io::Result<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
+        return Err(io::Error::other("Invalid background task record"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(io::Error::other("Invalid background task record link"));
+        }
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, 16 * 1024 * 1024 + 1),
+        &mut bytes,
+    )?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err(io::Error::other("Background task record is too large"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn load_summaries(root: &Path) -> io::Result<HashMap<Uuid, StoredTask>> {
+    let mut tasks = HashMap::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".task.json"))
+            .and_then(|name| Uuid::parse_str(name).ok())
+        else {
+            continue;
+        };
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Ok(bytes) = read_summary(&entry.path()) else {
+            continue;
+        };
+        let Ok(mut summary) = serde_json::from_slice::<TaskSummary>(&bytes) else {
+            continue;
+        };
+        if summary.task_id != id || summary.output_file != root.join(format!("{id}.log")) {
+            continue;
+        }
+        if summary.phase.active() {
+            summary.phase = TaskPhase::Unknown;
+            summary.status = None;
+            summary.warning =
+                Some("Tiller restarted before it could confirm this task's outcome.".into());
+        }
+        let (output, _) = broadcast::channel(128);
+        tasks.insert(
+            id,
+            StoredTask {
+                summary,
+                output,
+                stop: None,
+            },
+        );
+    }
+    Ok(tasks)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn save_summary(_root: &Path, _summary: &TaskSummary) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn load_summaries(_root: &Path) -> io::Result<HashMap<Uuid, StoredTask>> {
+    Ok(HashMap::new())
+}
+
+enum PreparedCommand {
+    Platform(LaunchCommand),
+    #[cfg(target_os = "linux")]
+    Supervised(TaskCommand, Arc<platform::SupervisorConfig>),
 }
 
 #[derive(Clone)]
 pub struct TaskManager {
     output_filter: Option<fn(&str) -> bool>,
     output_root: PathBuf,
+    _output_guard: Arc<platform::OutputRootGuard>,
     permission: Arc<dyn CommandPermission>,
     completion: mpsc::UnboundedSender<CompletionEvent>,
     shared: Arc<Shared>,
+    #[cfg(target_os = "linux")]
+    linux_supervisor: Option<Arc<platform::SupervisorConfig>>,
+    #[cfg(test)]
+    settlement_errors: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl TaskManager {
@@ -188,19 +323,23 @@ impl TaskManager {
         permission: Arc<dyn CommandPermission>,
         completion: mpsc::UnboundedSender<CompletionEvent>,
     ) -> Result<Self, TaskError> {
-        fs::create_dir_all(output_root.as_ref())?;
-        fs::set_permissions(
-            output_root.as_ref(),
-            <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
-        )?;
+        let output_guard = platform::prepare_output_root(output_root.as_ref())?;
+        let output_root = output_root.as_ref().canonicalize()?;
+        let saved = load_summaries(&output_root)?;
         Ok(Self {
             output_filter: None,
-            output_root: output_root.as_ref().canonicalize()?,
+            output_root: output_root.clone(),
+            _output_guard: Arc::new(output_guard),
             permission,
             completion,
             shared: Arc::new(Shared {
-                tasks: RwLock::new(HashMap::new()),
+                tasks: RwLock::new(saved),
+                history_root: output_root,
             }),
+            #[cfg(target_os = "linux")]
+            linux_supervisor: None,
+            #[cfg(test)]
+            settlement_errors: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
     }
 
@@ -210,20 +349,84 @@ impl TaskManager {
         self
     }
 
+    /// Use a dedicated helper that runs `run_linux_supervisor` for described commands.
+    #[cfg(target_os = "linux")]
+    pub fn with_linux_supervisor(
+        mut self,
+        executable: impl AsRef<Path>,
+        prefix: Vec<std::ffi::OsString>,
+    ) -> io::Result<Self> {
+        let executable = executable.as_ref().canonicalize()?;
+        if !executable.is_file() {
+            return Err(io::Error::other("Task supervisor is unavailable"));
+        }
+        self.linux_supervisor = Some(Arc::new(platform::SupervisorConfig { executable, prefix }));
+        Ok(self)
+    }
+
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchedTask, TaskError> {
-        self.launch_with(request, |r| {
-            let mut cmd = Command::new("/usr/bin/sh");
-            cmd.arg("-c").arg(&r.script);
-            cmd
-        })
-        .await
+        #[cfg(target_os = "linux")]
+        if self.linux_supervisor.is_some() {
+            let mut command = TaskCommand::new("/usr/bin/sh");
+            command.arg("-c").arg(&request.script);
+            return self.launch_command(request, command).await;
+        }
+        self.launch_with_result(request, platform::shell_command)
+            .await
+    }
+
+    /// Launch an explicitly described command under the task's project permission.
+    pub async fn launch_command(
+        &self,
+        request: LaunchRequest,
+        command: TaskCommand,
+    ) -> Result<LaunchedTask, TaskError> {
+        self.launch_command_with(request, |_| command).await
+    }
+
+    /// Build the command only after the project and command have been authorized.
+    pub async fn launch_command_with(
+        &self,
+        request: LaunchRequest,
+        command: impl FnOnce(&LaunchRequest) -> TaskCommand,
+    ) -> Result<LaunchedTask, TaskError> {
+        #[cfg(target_os = "linux")]
+        if let Some(supervisor) = self.linux_supervisor.clone() {
+            return self
+                .launch_prepared(request, |request| {
+                    Ok(PreparedCommand::Supervised(command(request), supervisor))
+                })
+                .await;
+        }
+        self.launch_with(request, |request| command(request).into_command())
+            .await
     }
 
     /// Construct the host sandbox after canonicalizing and authorizing the request.
     pub async fn launch_with(
         &self,
+        request: LaunchRequest,
+        command: impl FnOnce(&LaunchRequest) -> LaunchCommand,
+    ) -> Result<LaunchedTask, TaskError> {
+        self.launch_with_result(request, |request| Ok(command(request)))
+            .await
+    }
+
+    async fn launch_with_result(
+        &self,
+        request: LaunchRequest,
+        command: impl FnOnce(&LaunchRequest) -> io::Result<LaunchCommand>,
+    ) -> Result<LaunchedTask, TaskError> {
+        self.launch_prepared(request, |request| {
+            command(request).map(PreparedCommand::Platform)
+        })
+        .await
+    }
+
+    async fn launch_prepared(
+        &self,
         mut request: LaunchRequest,
-        command: impl FnOnce(&LaunchRequest) -> Command,
+        command: impl FnOnce(&LaunchRequest) -> io::Result<PreparedCommand>,
     ) -> Result<LaunchedTask, TaskError> {
         if request.chat_id.trim().is_empty() || request.script.trim().is_empty() {
             return Err(TaskError::Invalid(
@@ -242,29 +445,9 @@ impl TaskManager {
 
         let task_id = Uuid::new_v4();
         let output_file = self.output_root.join(format!("{task_id}.log"));
-        let std_file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&output_file)?;
+        let std_file = platform::create_output(&output_file, &self._output_guard)?;
         let file = File::from_std(std_file);
 
-        let mut command = command(&request);
-        command
-            .current_dir(&request.project_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .process_group(0);
-        let mut child = command.spawn()?;
-        let process_group = child.id().ok_or_else(|| {
-            TaskError::Invalid("The command exited before its process ID was read.".into())
-        })? as i32;
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let (output_tx, output_rx) = broadcast::channel(128);
-        let (stop_tx, stop_rx) = mpsc::unbounded_channel();
         let started_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -279,9 +462,33 @@ impl TaskManager {
             output_file: output_file.clone(),
             phase: TaskPhase::Starting,
             status: None,
+            warning: None,
             started_at_ms,
             elapsed_ms: 0,
         };
+        let prepared = command(&request)?;
+        // Record the attempt before launching. After a crash an unfinished record
+        // is shown as unknown, never as a confirmed exit or as safe to replay.
+        save_summary(&self.output_root, &summary)?;
+        let spawned = match prepared {
+            PreparedCommand::Platform(command) => platform::spawn(command, &request.project_dir),
+            #[cfg(target_os = "linux")]
+            PreparedCommand::Supervised(command, supervisor) => {
+                platform::spawn_supervised(command, &request.project_dir, task_id, &supervisor)
+                    .await
+            }
+        };
+        let (mut child, process) = match spawned {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                let _ = fs::remove_file(history_path(&self.output_root, task_id));
+                return Err(error.into());
+            }
+        };
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (output_tx, output_rx) = broadcast::channel(128);
+        let (stop_tx, stop_rx) = mpsc::unbounded_channel();
         self.shared.tasks.write().await.insert(
             task_id,
             StoredTask {
@@ -298,11 +505,13 @@ impl TaskManager {
             task_id,
             chat_id: request.chat_id,
             output_file: output_file.clone(),
-            process_group,
+            process,
             child,
             file,
             output_tx,
             stop_rx,
+            #[cfg(test)]
+            settlement_errors: self.settlement_errors.clone(),
         };
         tokio::spawn(monitor.run(stdout, stderr));
         Ok(LaunchedTask {
@@ -366,10 +575,15 @@ impl TaskManager {
         let (complete, done) = oneshot::channel();
         stop.send(StopRequest { complete })
             .map_err(|_| TaskError::NotRunning)?;
-        tokio::time::timeout(Duration::from_secs(5), done)
+        let stopped = tokio::time::timeout(Duration::from_secs(5), done)
             .await
             .map_err(|_| TaskError::StopFailed)?
-            .map_err(|_| TaskError::StopFailed)
+            .map_err(|_| TaskError::StopFailed)?;
+        if stopped {
+            Ok(())
+        } else {
+            Err(TaskError::StopFailed)
+        }
     }
 }
 
@@ -448,11 +662,13 @@ struct Monitor {
     task_id: Uuid,
     chat_id: String,
     output_file: PathBuf,
-    process_group: i32,
+    process: platform::ProcessIdentity,
     child: tokio::process::Child,
     file: File,
     output_tx: broadcast::Sender<OutputChunk>,
     stop_rx: mpsc::UnboundedReceiver<StopRequest>,
+    #[cfg(test)]
+    settlement_errors: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Monitor {
@@ -479,17 +695,46 @@ impl Monitor {
         let mut stopped = false;
         let mut closed = 0;
         let mut exit: Option<ExitStatus> = None;
-        let mut acknowledgements = Vec::new();
+        let mut acknowledgements = Vec::<oneshot::Sender<bool>>::new();
+        let mut wait_retry = tokio::time::Instant::now();
+        let mut settlement_warning = false;
 
-        while exit.is_none() || closed < 2 {
+        loop {
+            if exit.is_some() && closed == 2 {
+                match self.settled() {
+                    Ok(true) => {
+                        if settlement_warning {
+                            set_warning(&self.shared, self.task_id, None).await;
+                        }
+                        break;
+                    }
+                    Ok(false) if settlement_warning => {
+                        settlement_warning = false;
+                        set_warning(&self.shared, self.task_id, None).await;
+                    }
+                    Ok(false) => (),
+                    Err(_) if !settlement_warning => {
+                        settlement_warning = true;
+                        set_warning(&self.shared, self.task_id, Some("Tiller cannot confirm that the task has stopped. It will keep checking.")).await;
+                    }
+                    Err(_) => (),
+                }
+            }
+            let wait_retry_due = tokio::time::Instant::now() >= wait_retry;
             tokio::select! {
                 // Keep the group leader unreaped while descendants hold the
                 // pipes. Its PID still identifies the group for cancellation.
-                status = self.child.wait(), if closed == 2 => {
-                    exit = Some(match status {
-                        Ok(status) => status,
-                        Err(_) => synthetic_failure(),
-                    });
+                status = self.child.wait(), if closed == 2 && exit.is_none() && wait_retry_due => {
+                    match status {
+                        Ok(status) => {
+                            exit = Some(status);
+                            set_warning(&self.shared, self.task_id, None).await;
+                        }
+                        Err(_) => {
+                            set_warning(&self.shared, self.task_id, Some("Tiller cannot confirm the task's exit. It will keep checking.")).await;
+                            wait_retry = tokio::time::Instant::now() + Duration::from_secs(1);
+                        }
+                    }
                 }
                 event = pipe_rx.recv(), if closed < 2 => {
                     match event {
@@ -518,24 +763,49 @@ impl Monitor {
                 }
                 request = self.stop_rx.recv() => {
                     if let Some(request) = request {
-                        acknowledgements.push(request.complete);
-                        if !stopped {
+                        acknowledgements.retain(|sender| !sender.is_closed());
+                        if stopped {
+                            acknowledgements.push(request.complete);
+                        } else if platform::stop(&self.process).is_ok() {
                             stopped = true;
-                            kill_group(self.process_group);
+                            acknowledgements.push(request.complete);
+                        } else {
+                            let _ = request.complete.send(false);
                         }
                     }
                 }
+                _ = tokio::time::sleep_until(wait_retry), if closed == 2 && exit.is_none() && !wait_retry_due => {}
+                _ = tokio::time::sleep(if settlement_warning { Duration::from_secs(1) } else { Duration::from_millis(25) }), if exit.is_some() && closed == 2 => {}
             }
         }
         let _ = self.file.flush().await;
         let exit = exit.expect("monitor exits only after child wait");
         let elapsed_ms = millis(started.elapsed());
-        let status = TaskExitStatus {
-            success: !stopped && exit.success(),
-            code: exit.code(),
-            signal: exit.signal(),
-            stopped,
+        let status = match platform::exit_status(&mut self.process, exit, stopped).await {
+            Ok(status) => status,
+            Err(_) => {
+                let mut tasks = self.shared.tasks.write().await;
+                if let Some(task) = tasks.get_mut(&self.task_id) {
+                    task.summary.phase = TaskPhase::Unknown;
+                    task.summary.status = None;
+                    task.summary.elapsed_ms = elapsed_ms;
+                    task.summary.warning = Some(
+                        "Tiller cannot confirm whether this task and its child processes stopped."
+                            .into(),
+                    );
+                    task.stop = None;
+                    if let Err(error) = save_summary(&self.shared.history_root, &task.summary) {
+                        eprintln!("Could not save background task outcome: {error}");
+                    }
+                }
+                drop(tasks);
+                for acknowledgement in acknowledgements {
+                    let _ = acknowledgement.send(false);
+                }
+                return;
+            }
         };
+        let stop_confirmed = status.stopped;
         {
             let mut tasks = self.shared.tasks.write().await;
             if let Some(task) = tasks.get_mut(&self.task_id) {
@@ -547,6 +817,11 @@ impl Monitor {
                 task.summary.status = Some(status.clone());
                 task.summary.elapsed_ms = elapsed_ms;
                 task.stop = None;
+                if let Err(error) = save_summary(&self.shared.history_root, &task.summary) {
+                    task.summary.warning =
+                        Some("Tiller could not save this task's outcome for reopening.".into());
+                    eprintln!("Could not save background task outcome: {error}");
+                }
             }
         }
         let _ = self.completion.send(CompletionEvent {
@@ -557,23 +832,79 @@ impl Monitor {
             output_file: self.output_file,
         });
         for acknowledgement in acknowledgements {
-            let _ = acknowledgement.send(());
+            let _ = acknowledgement.send(stop_confirmed);
         }
+    }
+
+    fn settled(&self) -> io::Result<bool> {
+        #[cfg(test)]
+        if self
+            .settlement_errors
+            .fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |count| count.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return Err(io::Error::other("Injected settlement query failure"));
+        }
+        platform::settled(&self.process)
+    }
+}
+
+async fn set_warning(shared: &Shared, task_id: Uuid, warning: Option<&str>) {
+    let mut tasks = shared.tasks.write().await;
+    if let Some(task) = tasks.get_mut(&task_id) {
+        task.summary.warning = warning.map(str::to_owned);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod settlement_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn failed_settlement_query_warns_before_real_completion() {
+        let project = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let manager =
+            TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), tx).unwrap();
+        manager.settlement_errors.store(1, Ordering::SeqCst);
+        let task = manager
+            .launch(LaunchRequest {
+                chat_id: "chat".into(),
+                project_dir: project.path().into(),
+                script: "printf finished".into(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if manager.list("chat").await[0].warning.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("missing settlement warning");
+        assert!(
+            events.try_recv().is_err(),
+            "unconfirmed task emitted completion"
+        );
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.task_id, task.task_id);
+        assert!(event.status.success);
+        assert!(manager.list("chat").await[0].warning.is_none());
     }
 }
 
 fn millis(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
-}
-
-fn kill_group(process_group: i32) {
-    // The process is the leader of this group. A negative PID targets every member, including
-    // grandchildren that inherited the group.
-    unsafe {
-        libc::kill(-process_group, libc::SIGKILL);
-    }
-}
-
-fn synthetic_failure() -> ExitStatus {
-    ExitStatus::from_raw(127 << 8)
 }

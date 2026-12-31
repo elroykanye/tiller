@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
-import {mkdtemp,mkdir,writeFile,readFile,readdir,rm,appendFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,readdir,rm,appendFile,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -18,7 +18,7 @@ const path=SessionManager.findById(process.cwd(),id,dir);
 const manager=path?SessionManager.open(path,dir):SessionManager.create(process.cwd(),dir,{id});`;
 
 test('a real Pi cache-warming record leaves a team usage marker across writer exit',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'tiller-warm-usage-'));
+  const root=await realpath(await mkdtemp(join(tmpdir(),'tiller-warm-usage-')));
   const id=randomUUID(),dir=join(root,id);
   await mkdir(dir);
   await writeFile(join(dir,'session.json'),JSON.stringify({version:1,id,cwd:root}));
@@ -44,7 +44,7 @@ test('a real Pi cache-warming record leaves a team usage marker across writer ex
 });
 
 test('a terminal and desktop share one native writer and preserve acknowledged entries after abrupt exit',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'tiller-writer-'));
+  const root=await realpath(await mkdtemp(join(tmpdir(),'tiller-writer-')));
   const id=randomUUID(),dir=join(root,id);
   await mkdir(dir);
   await writeFile(join(dir,'session.json'),JSON.stringify({version:1,id,cwd:root}));
@@ -56,12 +56,26 @@ test('a terminal and desktop share one native writer and preserve acknowledged e
     const [output]=await Promise.race([once(child.stdout,'data'),once(child,'exit').then(([code])=>{throw Error('Writer stopped at startup: '+code);})]);
     const first=output.toString().trim();
     assert.match(first,/^[a-z0-9]+$/i);
+    const owner=JSON.parse(await readFile(join(dir,'owner.json'),'utf8'));
+    const processStart=process.platform==='linux'
+      ? (await readFile(`/proc/${child.pid}/stat`,'utf8')).split(') ').at(-1).split(' ')[19]
+      : (await run(process.env.TILLER_NATIVE_IDENTITY_HELPER,['--internal-process-identity',String(child.pid)])).stdout.trim();
+    assert.equal(owner.pid,child.pid);
+    assert.equal(owner.process_start,processStart);
+    if(process.platform==='darwin'){
+      await assert.rejects(run(process.env.TILLER_NATIVE_IDENTITY_HELPER,['--probe-lock',join(dir,'admission.lock')]));
+      await assert.rejects(run(process.env.TILLER_NATIVE_IDENTITY_HELPER,['--probe-lock',join(dir,'writer.lock')]));
+    }
     const file=(await readdir(dir)).find(name=>name.endsWith('.jsonl'));
     const acknowledged=await readFile(join(dir,file),'utf8');
     await assert.rejects(run(process.execPath,[...args,open],options),e=>e.stderr.includes('still completing earlier work'));
     assert.equal(await readFile(join(dir,file),'utf8'),acknowledged);
     const exit=once(child,'exit');
     child.kill('SIGKILL');await exit;
+    if(process.platform==='darwin'){
+      await run(process.env.TILLER_NATIVE_IDENTITY_HELPER,['--probe-lock',join(dir,'admission.lock')]);
+      await run(process.env.TILLER_NATIVE_IDENTITY_HELPER,['--probe-lock',join(dir,'writer.lock')]);
+    }
     await appendFile(join(dir,file),'{"type":"message"');
     const desktop={...options,env:{...options.env,TILLER_NATIVE_SURFACE:'desktop'}};
     const result=await run(process.execPath,[...args,open+`console.log(manager.getLeafId());manager.appendMessage({role:'user',content:'second',timestamp:Date.now()});`],desktop);

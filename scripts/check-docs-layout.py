@@ -27,7 +27,7 @@ def serve(route):
 
 
 with TemporaryDirectory() as temp, sync_playwright() as playwright:
-    # Mirror .github/workflows/pages.yml.
+    # Recreate the published site's screenshot paths.
     site = Path(temp).resolve() / "tiller"
     shutil.copytree(ROOT / "site", site)
     (site / "screenshots").mkdir(exist_ok=True)

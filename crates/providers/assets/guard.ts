@@ -80,7 +80,14 @@ export function authorizePath(root: string, input: string, tool: string, access:
   return checkPath(root, input, tool, access) === true;
 }
 
-function isProjectDirectory(root: string, path: string) {
+export function authorizeGrepFile(root: string, input: string, access: string) {
+  const target = resolve(root, input);
+  const rel = relative(root, target);
+  const outside = rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
+  return outside ? outsideReadable(input, target, 'grep') : authorizePath(root, input, 'read', access);
+}
+
+export function isProjectDirectory(root: string, path: string) {
   const rel = relative(root, path);
   if (isAbsolute(rel) || rel.split(sep).some(part => part === ".." || reserved(part))) return false;
   try { return realpathSync(path) === path && lstatSync(path).isDirectory(); }
@@ -111,7 +118,7 @@ export default function guard(pi) {
     if (process.env.TILLER_NATIVE_MCP && nativeMcpResourceTools.has(toolName)) return;
     if (toolName.startsWith("mcp__")) return { block:true, reason:"Grant this tool to the open project in Connectors. Tiller requires an approval for the exact arguments." };
     if (process.env.TILLER_NATIVE_TOOL_SEARCH && toolName === "tool_search") return;
-    const path = typeof input.path === "string" ? input.path : toolName === "ls" ? "." : undefined;
+    const path = typeof input.path === "string" ? input.path : ["ls", "grep"].includes(toolName) ? "." : undefined;
     if (path === undefined) {
       return { block: true, reason: "This file tool requires a path." };
     }
@@ -120,6 +127,8 @@ export default function guard(pi) {
       return { block: true, reason: "Tiller's private state is outside the permissions for this run." };
     }
     if (toolName === "ls" && (access === "project" || access === "review") && isProjectDirectory(root, target)) return;
+    if (toolName === "grep" && access === "project" && process.env.TILLER_NATIVE_SESSION_DIR
+      && globalThis[Symbol.for("tiller.native.owner")]?.isolatedProjectGrep && isProjectDirectory(root, target)) return;
     const rel = relative(root, target);
     const outside = rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel);
     if (outside && (access === "project" || access === "review") && outsideReadable(path, target, toolName)) return;

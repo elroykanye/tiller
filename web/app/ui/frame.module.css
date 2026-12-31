@@ -18,7 +18,7 @@
 .quiet[aria-pressed='true'] { /* Painted by look.css's subtle-button pressed rule, which outranks .calm's subtle rules; kept for the CSS-module tests. */ color: var(--ink); background: var(--sunk); }
 .search { /* prototype .search: 460px (40vw at most), 28px, 13px text, the ground colour, a quiet line border. */
   width: min(460px, 40vw); display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 8px 0 10px;
-  border-radius: 8px; border: 1px solid var(--line); background: var(--ground); color: var(--ink-3); font-size: 13px; line-height: 1.55;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--ground); color: var(--ink-3); font-size: 13px; line-height: 1.55;
 }
 .searchLabel { flex: 1; text-align: left; }
 /* The search box's short label for a narrow window; "Ask before edits" stays in the narrow status bar too (sweep N4). */
@@ -35,7 +35,9 @@
 
 .side { /* prototype .side: no padding; the head, list and footer carry their own. */ height: 100%; display: flex; flex-direction: column; background: var(--surface); }
 .sideHead { /* prototype .side-h: 12px 12px 6px, 8px apart. */ display: flex; flex-direction: column; gap: 8px; padding: 12px 12px 6px; }
-.newTask { /* Ink on the teal fill: white in light, dark in dark, as the prototype's button. */ height: 32px; padding: 0 10px; font-weight: 600; font-size: 13px; line-height: 1.55; color: var(--on-teal); }
+.newTask { height: 32px; padding: 0 10px; border-radius: 11px; font-weight: 600; font-size: 13px; line-height: 1.55; background: var(--land); color: var(--ink); }
+.newTask:hover:not(:disabled) { background: color-mix(in srgb, var(--land) 80%, var(--teal)); }
+.newTask:disabled { opacity: .55; cursor: not-allowed; }
 .newTask [data-position='right'] { margin-left: auto; margin-right: 2px; padding-left: 12px; }
 .newTask kbd { background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 45%, transparent); }
 .sideList { /* prototype .tasks: 4px 8px 12px. */ flex: 1; min-height: 0; padding: 4px 8px 12px; }
@@ -45,7 +47,7 @@
   font: 400 11px/1.55 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3);
 }
 .groupLabel[data-name] { /* a project or lane name is shown as written, as the header shows it (sweep T16) */ text-transform: none; letter-spacing: normal; font-weight: 600; }
-.task { /* prototype .task: 8px 10px, 1px apart, 8px corners. */ display: flex; flex-direction: column; gap: 2px; width: 100%; margin: 1px 0; padding: 8px 10px; border-radius: 8px; line-height: 1.55; text-align: left; color: var(--ink-2); }
+.task { display: flex; flex-direction: column; gap: 2px; width: 100%; margin: 1px 0; padding: 8px 10px; border-radius: 11px; line-height: 1.55; text-align: left; color: var(--ink-2); }
 .task:hover { background: var(--raised); }
 .task[aria-current='true'] { background: var(--row-selected); color: var(--ink); box-shadow: var(--shadow-row); }
 .taskTitle :global(.c-sym) { margin-right: 0; }
@@ -133,6 +135,17 @@
   .tbLabel, .searchLabel { display: none; }
   .searchShort { display: inline; flex: 1; text-align: left; }
   .search { width: auto; }
+}
+@media (max-width: 760px) {
+  .search :global(kbd) { display: none; }
+  .titlebar { grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; padding-inline: 6px; }
+  .tbLeft { gap: 4px; overflow: hidden; }
+  .brand { flex-shrink: 0; }
+  .projectChip { min-width: 0; flex: 0 1 auto; }
+  .projectChip :global(.mantine-Button-label) { overflow: hidden; text-overflow: ellipsis; }
+  .searchShort { display: none; }
+  .search { padding-inline: 6px; }
+  .tbRight { gap: 0; }
 }
 
 .right { position: relative; }

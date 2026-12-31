@@ -5,6 +5,13 @@
 
 body { margin: 0; }
 .calm :where(*, *::before, *::after) { box-sizing: border-box; font-style: normal; transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .calm :where(a, .c-cbox, .c-field, button) {
+    transition: background-color .16s ease, color .16s ease, border-color .16s ease, box-shadow .16s ease;
+  }
+  .calm .c-sheet { animation: c-soft-appear .14s ease-out; }
+}
+@keyframes c-soft-appear { from { opacity: .92; } to { opacity: 1; } }
 /* The bare-button reset is for buttons not yet on Mantine; it must never undo a Mantine control's own look. */
 .calm :where(button:not([class*='mantine-'])) { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 .calm :focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
@@ -71,7 +78,7 @@ body { margin: 0; }
 
 /* overlays */
 .c-scrim { position: fixed; inset: 0; z-index: 50; display: grid; place-items: start center; padding-top: 12vh; background: var(--scrim); backdrop-filter: blur(3px); }
-.c-sheet { width: min(560px, calc(100vw - 32px)); max-height: 76vh; overflow: auto; background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-float); padding: 14px; }
+.c-sheet { width: min(560px, calc(100vw - 32px)); max-height: 76vh; overflow: auto; background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 18px; box-shadow: var(--shadow-float); padding: 14px; }
 .c-sheet-wide { width: min(860px, calc(100vw - 32px)); }
 .c-sheet-nt { /* prototype .sheet for newTask(): 820 wide, the head, body columns and foot flush to the edges */ width: min(820px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
 .c-sheet-nt > .c-sheet-head { /* prototype .sheet-h */ margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
@@ -134,8 +141,15 @@ body { margin: 0; }
 /* Conversation (DESIGN.md: Chat, Cards, Composer) */
 .c-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .c-feed { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 28px 12px; }
-.c-col { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
-.c-you { align-self: flex-end; max-width: 80%; background: var(--land); color: var(--ink); border-radius: 12px; padding: 9px 13px; font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; display: flex; gap: 8px; align-items: baseline; }
+.c-col { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+.c-message { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.c-message-avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 11px; background: var(--land); color: var(--teal); font-size: 15px; font-weight: 700; }
+.c-message-you .c-message-avatar { background: var(--sunk); color: var(--ink-2); font-size: 12px; }
+.c-message-content { min-width: 0; flex: 1; padding-top: 3px; }
+.c-message-name { color: var(--ink-2); font-size: 12px; font-weight: 700; line-height: 1.4; margin-bottom: 5px; }
+.c-message .c-you { align-self: auto; max-width: none; display: block; background: transparent; border-radius: 0; padding: 0; overflow-wrap: anywhere; }
+.c-message .c-chip-sm { margin-left: 8px; }
+.c-you { align-self: flex-end; max-width: 80%; background: var(--land); color: var(--ink); border-radius: 15px; padding: 9px 13px; font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; display: flex; gap: 8px; align-items: baseline; }
 .c-say { color: var(--ink); font-size: 13.5px; line-height: 1.6; }
 .c-say p { margin: 0; }
 .c-tool { /* prototype .tool: 13px ink-2, a 20px icon tile, the figure on the right. */ display: flex; align-items: center; gap: 9px; min-height: 24px; color: var(--ink-2); font-size: 13px; }
@@ -189,7 +203,7 @@ body { margin: 0; }
 
 .c-composer { /* prototype .composer: 0 28px 16px. */ padding: 0 28px 16px; container-type: inline-size; }
 .c-composer > .c-meta { /* A notice about the box sits on the box's column, not at the pane's far left (sweep T4). */ max-width: 760px; margin: 0 auto 6px; }
-.c-cbox { max-width: 760px; margin: 0 auto; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow-float); padding: 0; /* prototype .cbox: the textarea and the chip row carry the padding */ }
+.c-cbox { max-width: 760px; margin: 0 auto; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 16px; box-shadow: var(--shadow-float); padding: 0; /* The textarea and the chip row carry the padding. */ }
 .c-cbox:focus-within { border-color: var(--teal); box-shadow: var(--shadow-float), 0 0 0 3px var(--teal-soft); }
 .c-cbox textarea { display: block; width: 100%; height: 52px; padding: 12px 14px 4px; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink); font: 400 13.5px/1.5 var(--sans); }
 .c-cbox textarea:focus-visible { outline: none; /* The box around it shows focus; the shared outline drew a second frame inside. */ }
@@ -263,7 +277,7 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-srow:last-child { border-bottom: 0; }
 .c-srow-l { flex: 1; min-width: 0; }
 .c-srow .c-field { width: auto; max-width: 180px; }
-.c-toasts { /* prototype .toasts: bottom right, above the status bar. */ position: fixed; right: 16px; bottom: 40px; z-index: 60; display: flex; flex-direction: column; gap: 8px; }
+.c-toasts { /* Notifications stay below modal scrims. */ position: fixed; right: 16px; bottom: 40px; z-index: 40; display: flex; flex-direction: column; gap: 8px; }
 .c-toast { /* prototype .toast: 340px, raised, 11px 13px. */ width: 340px; display: flex; gap: 10px; padding: 11px 13px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-float); font-size: 13px; }
 .c-toast-icon { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--orange-soft); color: var(--orange); }
 .c-toast-body { flex: 1; min-width: 0; }
@@ -325,6 +339,12 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-settings-sheet > .c-settings-nav > input.c-field { width: auto; margin: 0 8px; }
 .c-settings-sheet > .c-settings-body { /* prototype .sbody */ padding: 6px 20px 16px; }
 .c-settings-sheet > .c-settings-nav > input.c-field { /* the nav scrolls, so the field must not shrink to fit */ flex: none; }
+@media (max-width: 640px) {
+  /* Bound both grid tracks: an auto-sized navigation track can otherwise
+     consume the full sheet even when the navigation itself is clipped. */
+  .c-settings.c-settings-sheet { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 38%) minmax(0, 1fr); }
+  .c-settings-sheet > .c-settings-nav { max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
+}
 .c-settings-sheet .c-settings-body .c-group-label { /* the same section title as .c-ssub */ padding-left: 0; margin: 28px 0 6px; font: 650 15px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); }
 .c-sheet-bare:has(> .c-palette-input) { /* prototype .palette: 620px, the field is the top edge, rows and footer inside */ width: min(620px, calc(100vw - 32px)); padding: 0; overflow: hidden; border-radius: 14px; }
 .c-sheet-bare > input.c-palette-input { height: 50px; padding: 0 18px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; box-shadow: none; font: 400 15px var(--sans); }
@@ -356,6 +376,7 @@ input[type='search'].c-field { /* No native search box: the caret and placeholde
 .c-home-title { /* prototype .t-display: the page's one headline. */ margin: 0 0 18px; text-align: center; font: 600 22px/1.3 var(--sans); color: var(--ink); }
 .c-home-box textarea { height: auto; min-height: 76px; }
 .c-home .c-cbox > .c-crow { /* At 900 the folder, subscription and mode choices wrap; Start chat stays inside the pane. */ flex-wrap: wrap; row-gap: 6px; }
+.c-home .c-cbox > .c-crow > .mantine-Button-root:last-child { margin-left: auto; }
 .c-home-box textarea:disabled { cursor: not-allowed; }
 .c-home-note { margin: 8px 2px 0; }
 .c-home .c-model-chip { /* Capped so folder, model, mode and Start chat share one row of the 760px composer (preview 3245ba7 wrapped Start chat). */ max-width: 225px; }
@@ -374,7 +395,10 @@ details:not(.c-code-browse):not(.c-inb-tf) > summary { display: inline-flex; ali
 details:not(.c-code-browse):not(.c-inb-tf) > summary::before { content: ''; flex: none; width: 12px; height: 12px; background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / 12px no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / 12px no-repeat;
-  transition: transform .15s ease; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  details:not(.c-code-browse):not(.c-inb-tf) > summary::before { transition: transform .15s ease; }
+}
 details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: rotate(90deg); }
 /* A menu's divider (TeamMenu '-'): a hairline across the list, so "Add project…" sits apart from the projects (sweep M3). */
 .c-palette-list > li[role='separator'] { list-style: none; height: 1px; margin: 4px 6px; padding: 0; background: var(--line); }
@@ -442,7 +466,7 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-decision-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .c-decision-choice { display: inline-flex; align-items: center; gap: 6px; }
 .c-decision-tag { /* The recommended choice's label, beside its button. */ padding: 1px 6px; border-radius: 6px; background: var(--teal-soft); color: var(--teal); font-size: 11px; font-weight: 600; }
-.c-popup { /* The decision popup: a card at the top right under the title bar, clear of the toasts and the composer. */ position: fixed; right: 20px; top: 52px; z-index: 300; width: 400px; max-width: calc(100vw - 40px); padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-float); }
+.c-popup { /* Decisions stay available above the workspace and below modal scrims. */ position: fixed; right: 20px; top: 52px; z-index: 45; width: 400px; max-width: calc(100vw - 40px); padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-float); }
 .c-needs-card { /* A decision inside Needs you: the same card, separated like rows. */ padding: 10px 4px; border-bottom: 1px solid var(--line); }
 .c-records { /* Records in the side panel (spec row 5): the tab choice, then one list that scrolls inside the panel. */ display: flex; flex-direction: column; gap: 10px; padding: 12px; min-width: 0; }
 .c-records > .c-records-list { /* The list scrolls in place, bounded to the window (the panel body is a ScrollArea that grows with its content), so the tabs and Older activity stay in view. 200px is the title bar, panel head, tabs and status bar. */ max-height: calc(100vh - 200px); overflow-y: auto; }
@@ -555,7 +579,8 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-step-think strong { color: var(--ink-2); font-weight: 600; }
 .c-step-row { /* A tool row that opens: the .c-tool line as a full-width button. */ width: 100%; padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
 .c-step-row:hover .c-tool-what b { /* The row reads as openable on hover. */ text-decoration: underline; }
-.c-step-chev { /* Turns down when its row or the folded line is open. */ flex: none; color: var(--ink-3); transition: transform .12s; }
+.c-step-chev { /* Turns down when its row or the folded line is open. */ flex: none; color: var(--ink-3); }
+@media (prefers-reduced-motion: no-preference) { .c-step-chev { transition: transform .12s; } }
 [aria-expanded='true'] > .c-step-chev { /* Open. */ transform: rotate(90deg); }
 .c-step-out { /* A tool's output: its last lines in monospace, scrolled within a capped box. */ margin: 4px 0 4px 29px; }
 .c-step-out pre { /* The output itself. */ margin: 0; max-height: 240px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--surface); font-family: var(--mono); font-size: 11.5px; line-height: 1.45; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -564,6 +589,7 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-steps-sum { /* "Thought for 12 s · 6 tools": one muted line that opens the steps. */ display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--ink-3); cursor: pointer; border-radius: 6px; }
 .c-steps-sum:hover { /* Openable. */ color: var(--ink-2); }
 .c-working { /* The agent row between Send and the reply (chat.tsx Working): the dots, what the engine reports, the model, the wait. */ margin: 4px 0 10px; color: var(--ink-2); }
+.c-working.c-message { margin: 0; }
 .c-working-line { /* One line, as the channel's "working on it" row; the gap spaces its parts, since a flex item drops leading spaces. */ display: flex; align-items: center; gap: 5px; margin: 0; font-size: 13px; }
 .c-working-stall { /* A stalled reply: the words and its two actions on one row. */ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .c-working-stall p { /* The stall sentence. */ margin: 0; font-size: 13px; }
@@ -631,12 +657,18 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-sconfirm { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
 .c-sunit { font-size: 12px; color: var(--ink-3); }
 .c-srow .mantine-Select-root { width: 180px; flex: none; }
+@media (max-width: 760px) {
+  .c-profile-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .c-profile-row > .c-srow-l { grid-column: 1 / -1; }
+  .c-profile-row .mantine-Select-root { width: 100%; min-width: 0; }
+}
 .c-sfile { position: relative; display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); font: 500 13px var(--sans); color: var(--ink); cursor: pointer; }
 .c-sfile:focus-within { outline: 2px solid var(--teal); outline-offset: 2px; }
 .c-sfile-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .c-settings-body details > summary { list-style: none; display: inline-flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--ink-2); cursor: pointer; }
 .c-settings-body details > summary::-webkit-details-marker { display: none; }
-.c-settings-body details > summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
+.c-settings-body details > summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
+@media (prefers-reduced-motion: no-preference) { .c-settings-body details > summary::before { transition: transform .15s ease; } }
 .c-settings-body details[open] > summary::before { transform: rotate(45deg); }
 @media (max-width: 640px) { .c-sfield { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 .c-markdown a, .c-markdown a:visited { /* Markdown links take the accent in both themes, never browser blue or purple (sweep K1). */ color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }
@@ -652,6 +684,11 @@ details[open]:not(.c-code-browse):not(.c-inb-tf) > summary::before { transform: 
 .c-provider-row { flex-wrap: wrap; align-items: center; cursor: default; }
 .c-provider-form { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .c-provider-form .mantine-TextInput-root { width: 240px; }
+.c-provider-setup { flex-basis: 100%; flex-wrap: wrap; margin: 8px 0 0; }
+.c-provider-setup > .c-meta { flex-basis: 100%; }
+.c-provider-setup ol { margin: 6px 0; padding-left: 20px; }
+.c-provider-setup p { margin: 4px 0; }
+.c-provider-setup .mantine-TextInput-root { max-width: 100%; }
 .c-variable-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; align-items: center; gap: 8px; }
 .c-variable-secret { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
 

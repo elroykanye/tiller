@@ -84,9 +84,38 @@ pub(super) struct PreviewInput {
     references: Vec<ProjectReference>,
 }
 
-pub(super) fn eligible(speaker: &str) -> bool {
-    // Every provider's replies count; only Tiller's own notices are left out.
-    speaker != "Tiller"
+pub(super) fn eligible(message: &tiller_core::Message) -> bool {
+    // Completed run replies can be displayed under Tiller's name. Ordinary
+    // Tiller notices remain excluded from inherited conversation context.
+    message.speaker != "Tiller" || message.context_reply
+}
+
+/// Older snapshots labelled run replies as Tiller. Match only a completed
+/// run's exact terminal event, never an unrelated notice or another chat.
+pub(super) fn mark_legacy_run_replies(chat: &mut Chat, runs: &[tiller_core::Run]) {
+    for run in runs.iter().filter(|run| run.chat_id == chat.id) {
+        let summary = if run.status == "Completed" {
+            run.events.last()
+        } else if run.status == "Imported"
+            && run
+                .events
+                .last()
+                .is_some_and(|event| event == "Imported run history. Original status: Completed.")
+        {
+            run.events.iter().rev().nth(1)
+        } else {
+            None
+        };
+        if let Some(summary) = summary.filter(|text| !text.is_empty())
+            && let Some(message) = chat.messages.iter_mut().rev().find(|message| {
+                message.speaker == "Tiller"
+                    && message.run_id.as_ref() == Some(&run.id)
+                    && &message.text == summary
+            })
+        {
+            message.context_reply = true;
+        }
+    }
 }
 
 pub(super) fn retained(chat: &Chat, end: usize) -> &[tiller_core::Message] {
@@ -112,7 +141,7 @@ pub(super) fn recent_activity_notices(chat: &Chat, end: usize) -> String {
 pub(super) fn inherited(chat: &Chat) -> String {
     if chat.context_seed || chat.retry_message.is_some() {
         let messages = retained(chat, chat.messages.len());
-        if !messages.iter().any(|message| eligible(&message.speaker)) {
+        if !messages.iter().any(eligible) {
             return String::new();
         }
         let introduction = if chat.context_start.is_some() {
@@ -163,7 +192,9 @@ pub(super) async fn preview(
         .iter()
         .position(|chat| chat.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Chat not found."))?;
-    let chat = &data.chats[index];
+    let mut chat_copy = data.chats[index].clone();
+    mark_legacy_run_replies(&mut chat_copy, &data.runs);
+    let chat = &chat_copy;
     if !runs_on(chat, &input.model) {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -179,7 +210,7 @@ pub(super) async fn preview(
     context.check_sources(&data, &id)?;
     let references = read_chat_references(&app, &data, index, &input.references)?.text;
     let native = app.engine.native_registry().get(&id).is_ok();
-    let (inherited, notices) = if native {
+    let (inherited, notices) = if native && !chat.context_seed {
         (String::new(), String::new())
     } else {
         (
@@ -244,7 +275,7 @@ pub(super) async fn trim(
         .iter()
         .enumerate()
         .rev()
-        .filter(|(_, message)| self::eligible(&message.speaker));
+        .filter(|(_, message)| self::eligible(message));
     let kept: Vec<_> = eligible.take(input.keep).collect();
     let floor = kept
         .last()
@@ -365,6 +396,8 @@ mod tests {
                 Json(ReplyAction::Retry {
                     model: model.into(),
                     expected_retry_identity: None,
+                    stop_nonce: None,
+                    escalation: None,
                 }),
             )
         };
@@ -448,6 +481,196 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(assemble(&runner).await["text"], "next draft");
+    }
+
+    #[test]
+    fn restored_run_reply_is_inherited_without_status_notices_or_cross_chat_matches() {
+        let mut chat: Chat = serde_json::from_value(json!({
+            "id":"chat-a", "title":"restored", "model":"Claude", "busy":false, "context_seed":true,
+            "messages":[
+                {"speaker":"You","text":"original request"},
+                {"speaker":"Tiller","text":"Queued a run on Claude.","run_id":"run-a"},
+                {"speaker":"Tiller","text":"previous assistant reply","run_id":"run-a"},
+                {"speaker":"Tiller","text":"unrelated notice","run_id":"run-b"}
+            ]
+        }))
+        .unwrap();
+        let mut run = tiller_core::Run {
+            id: "run-a".into(),
+            chat_id: "chat-a".into(),
+            status: "Imported".into(),
+            events: vec![
+                "previous assistant reply".into(),
+                "Imported run history. Original status: Completed.".into(),
+            ],
+            ..Default::default()
+        };
+        mark_legacy_run_replies(&mut chat, &[run.clone()]);
+        let context = inherited(&chat);
+        assert!(context.contains("original request"));
+        assert!(context.contains("previous assistant reply"));
+        assert!(!context.contains("Queued a run"));
+        assert!(!context.contains("unrelated notice"));
+        chat.messages[2].context_reply = false;
+        run.status = "Completed".into();
+        run.events = vec!["previous assistant reply".into()];
+        mark_legacy_run_replies(&mut chat, &[run.clone()]);
+        assert!(inherited(&chat).contains("previous assistant reply"));
+        chat.messages[2].context_reply = false;
+        run.events = vec!["a different terminal event".into()];
+        mark_legacy_run_replies(&mut chat, &[run.clone()]);
+        assert!(!inherited(&chat).contains("previous assistant reply"));
+        run.events = vec!["previous assistant reply".into()];
+        run.status = "Blocked".into();
+        mark_legacy_run_replies(&mut chat, &[run.clone()]);
+        assert!(!inherited(&chat).contains("previous assistant reply"));
+        run.status = "Completed".into();
+        run.chat_id = "other-chat".into();
+        mark_legacy_run_replies(&mut chat, &[run]);
+        assert!(!inherited(&chat).contains("previous assistant reply"));
+    }
+
+    #[tokio::test]
+    async fn prepared_native_session_keeps_unconsumed_import_context() {
+        let (temp, runner) = setup();
+        let id = Uuid::new_v4().to_string();
+        runner
+            .app
+            .engine
+            .native_registry()
+            .ensure_session(&id, temp.path())
+            .unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats[0].id = id.clone();
+            data.chats[0].reply_session = None;
+            data.chats[0].context_seed = true;
+        }
+        let Json(result) = preview(
+            State(runner.app.clone()),
+            Path(id),
+            headers(),
+            Json(PreviewInput {
+                text: "next".into(),
+                model: "GPT".into(),
+                references: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["native"], true);
+        assert!(
+            result["text"]
+                .as_str()
+                .unwrap()
+                .contains("recent retained marker")
+        );
+        assert!(
+            !result["text"]
+                .as_str()
+                .unwrap()
+                .contains("operational event")
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_session_preparation_persists_seed_and_binds_the_exact_project() {
+        let (temp, runner) = setup();
+        let project_dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let project: tiller_core::Project = serde_json::from_value(json!({
+            "id":"project-a", "name":"Project", "root":project_dir.path(), "check":""
+        }))
+        .unwrap();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats[0].id = id.clone();
+            data.chats[0].reply_session = None;
+            data.chats[0].context_seed = false;
+            super::super::prepare_restored_project_session(&runner.app, &mut data, 0, &project)
+                .unwrap();
+            super::super::prepare_restored_project_session(&runner.app, &mut data, 0, &project)
+                .unwrap();
+        }
+        let saved = tiller_core::load(&temp.path().join("state.json")).unwrap();
+        assert!(saved.chats[0].context_seed);
+        let registry = runner.app.engine.native_registry();
+        assert_eq!(
+            registry.get(&id).unwrap().cwd,
+            project_dir.path().canonicalize().unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(registry.directory(&id).unwrap().join("project-id")).unwrap(),
+            "project-a"
+        );
+        let other_dir = tempfile::tempdir().unwrap();
+        let mut other = project.clone();
+        other.root = other_dir.path().to_string_lossy().into_owned();
+        let mut data = runner.app.data.lock().await;
+        assert!(
+            super::super::prepare_restored_project_session(&runner.app, &mut data, 0, &other)
+                .is_err()
+        );
+        assert!(data.chats[0].context_seed);
+    }
+
+    #[tokio::test]
+    async fn imported_unknown_work_requires_an_exact_explicit_decision_without_replay() {
+        let (_temp, runner) = setup();
+        let id = Uuid::new_v4().to_string();
+        {
+            let mut data = runner.app.data.lock().await;
+            data.chats[0].id = id.clone();
+            data.chats[0].reply_session = None;
+            data.chats[0].imported_interruption = Some("choice-a".into());
+            save(&runner.app, &mut data).unwrap();
+        }
+        let input: Input = serde_json::from_value(json!({"text":"continue", "chat_model":"GPT", "run_model":"GPT", "auto":false, "manual":false})).unwrap();
+        let problem = send(
+            State(runner.app.clone()),
+            Path(id.clone()),
+            headers(),
+            Json(input),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(problem.0, StatusCode::CONFLICT);
+        let decision = |expected: &str| ReplyAction::AcknowledgeImportedInterruption {
+            expected_id: expected.into(),
+        };
+        assert_eq!(
+            reply_action(
+                State(runner.app.clone()),
+                Path(id.clone()),
+                headers(),
+                Json(decision("stale"))
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::CONFLICT
+        );
+        for _ in 0..2 {
+            let Json(result) = reply_action(
+                State(runner.app.clone()),
+                Path(id.clone()),
+                headers(),
+                Json(decision("choice-a")),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["accepted"], true);
+        }
+        let data = runner.app.data.lock().await;
+        assert!(data.chats[0].imported_interruption.is_none());
+        assert_eq!(
+            data.chats[0]
+                .messages
+                .iter()
+                .filter(|message| message.text.contains("previous request was not replayed"))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

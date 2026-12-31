@@ -1,14 +1,18 @@
 //! Files shared with say.sh and hear.sh. Each message has a date and physical line number.
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use regex::Regex;
-use rustix::fs::{Mode, OFlags, ResolveFlags, mkdirat, openat, openat2};
+#[cfg(unix)]
+use rustix::fs::{Mode, OFlags, mkdirat, openat};
+#[cfg(target_os = "linux")]
+use rustix::fs::{ResolveFlags, openat2};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     borrow::Cow,
     fs::File,
     io::{self, BufRead, BufReader, Write},
     ops::Range,
-    os::unix::fs::MetadataExt,
     path::Path,
     sync::LazyLock,
     time::SystemTime,
@@ -281,35 +285,165 @@ pub struct Entry {
     pub letter: Letter,
 }
 pub struct Channel {
+    #[cfg(unix)]
     dir: File,
+    #[cfg(windows)]
+    dir: cap_std::fs::Dir,
     pub relative_path: &'static str,
 }
+
+#[derive(Clone, Copy)]
+enum FileMode {
+    Read,
+    Append,
+    ReadWriteCreate,
+    WriteCreate,
+}
+
+#[cfg(target_os = "linux")]
+fn open_project_directory(root: &Path, flags: OFlags) -> io::Result<File> {
+    Ok(openat2(
+        rustix::fs::CWD,
+        root,
+        flags,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )?
+    .into())
+}
+
+#[cfg(target_os = "linux")]
+fn open_existing_channel(base: &File, path: &str, flags: OFlags) -> io::Result<File> {
+    Ok(openat2(
+        base,
+        path,
+        flags,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+    )?
+    .into())
+}
+
+// macOS has openat but not Linux's openat2. Keep each directory open and
+// reject a symlink at every component instead of resolving a joined path.
+#[cfg(target_os = "macos")]
+fn open_project_directory(root: &Path, flags: OFlags) -> io::Result<File> {
+    use std::path::Component;
+    let start = if root.is_absolute() { "/" } else { "." };
+    let mut dir = File::from(openat(
+        rustix::fs::CWD,
+        start,
+        flags | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?);
+    for component in root.components() {
+        let part = match component {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir => std::ffi::OsStr::new(".."),
+            Component::Normal(part) => part,
+            Component::Prefix(_) => return Err(invalid("Invalid project path.")),
+        };
+        dir = openat(&dir, part, flags | OFlags::NOFOLLOW, Mode::empty())?.into();
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "macos")]
+fn open_existing_channel(base: &File, path: &str, flags: OFlags) -> io::Result<File> {
+    use std::path::Component;
+    let mut dir = base.try_clone()?;
+    for component in Path::new(path).components() {
+        let Component::Normal(part) = component else {
+            return Err(invalid("Invalid channel path."));
+        };
+        dir = openat(&dir, part, flags | OFlags::NOFOLLOW, Mode::empty())?.into();
+    }
+    Ok(dir)
+}
+
+#[cfg(windows)]
+fn open_windows_project(root: &Path) -> io::Result<cap_std::fs::Dir> {
+    use cap_fs_ext::DirExt;
+    use std::path::{Component, PathBuf};
+
+    let mut components = root.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Err(invalid("Choose an absolute project folder."));
+    };
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return Err(invalid("Choose an absolute project folder."));
+    }
+    let mut anchor = prefix.as_os_str().to_os_string();
+    anchor.push("\\");
+    let mut dir =
+        cap_std::fs::Dir::open_ambient_dir(PathBuf::from(anchor), cap_std::ambient_authority())?;
+    for component in components {
+        match component {
+            Component::Normal(part) => dir = dir.open_dir_nofollow(part)?,
+            Component::CurDir => (),
+            _ => return Err(invalid("Choose a canonical project folder.")),
+        }
+    }
+    Ok(dir)
+}
+
+#[cfg(windows)]
+fn windows_single_link(file: &File) -> io::Result<bool> {
+    use std::{ffi::c_void, mem::MaybeUninit, os::windows::io::AsRawHandle};
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct FileInformation {
+        attributes: u32,
+        created: FileTime,
+        accessed: FileTime,
+        written: FileTime,
+        volume: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            handle: *mut c_void,
+            information: *mut FileInformation,
+        ) -> i32;
+    }
+    let mut information = MaybeUninit::<FileInformation>::uninit();
+    // SAFETY: the file owns a valid handle and information is writable storage
+    // for the Win32 BY_HANDLE_FILE_INFORMATION structure.
+    let okay =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) };
+    if okay == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a successful call initialized the complete structure.
+    let information = unsafe { information.assume_init() };
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    Ok(information.links == 1 && information.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
 impl Channel {
+    #[cfg(unix)]
     pub fn project(root: &Path, create: bool) -> io::Result<Self> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let base = openat2(
-            rustix::fs::CWD,
-            root,
-            flags,
-            Mode::empty(),
-            ResolveFlags::NO_SYMLINKS,
-        )?;
+        let base = open_project_directory(root, flags)?;
         let existing = "tasks/active/_SPRINT48-COMMS";
-        match openat2(
-            &base,
-            existing,
-            flags,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        ) {
+        match open_existing_channel(&base, existing, flags) {
             Ok(fd) => {
                 return Ok(Self {
-                    dir: fd.into(),
+                    dir: fd,
                     relative_path: existing,
                 });
             }
-            Err(rustix::io::Errno::NOENT) => (),
-            Err(e) => return Err(e.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
         }
         let mut parent = base;
         for name in [".tiller", "channel"] {
@@ -319,14 +453,59 @@ impl Channel {
                     Err(e) => return Err(e.into()),
                 }
             }
-            parent = openat(&parent, name, flags | OFlags::NOFOLLOW, Mode::empty())?;
+            parent = openat(&parent, name, flags | OFlags::NOFOLLOW, Mode::empty())?.into();
         }
         Ok(Self {
-            dir: parent.into(),
+            dir: parent,
             relative_path: ".tiller/channel",
         })
     }
-    fn file(&self, name: &str, flags: OFlags) -> io::Result<File> {
+    #[cfg(windows)]
+    pub fn project(root: &Path, create: bool) -> io::Result<Self> {
+        use cap_fs_ext::DirExt;
+        let base = open_windows_project(root)?;
+        let existing = "tasks/active/_SPRINT48-COMMS";
+        let legacy = (|| {
+            let mut dir = base.try_clone()?;
+            for name in ["tasks", "active", "_SPRINT48-COMMS"] {
+                dir = dir.open_dir_nofollow(name)?;
+            }
+            Ok::<_, io::Error>(dir)
+        })();
+        match legacy {
+            Ok(dir) => {
+                return Ok(Self {
+                    dir,
+                    relative_path: existing,
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        let mut dir = base;
+        for name in [".tiller", "channel"] {
+            if create {
+                match dir.create_dir(name) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            dir = dir.open_dir_nofollow(name)?;
+        }
+        Ok(Self {
+            dir,
+            relative_path: ".tiller/channel",
+        })
+    }
+    #[cfg(unix)]
+    fn file(&self, name: &str, mode: FileMode) -> io::Result<File> {
+        let flags = match mode {
+            FileMode::Read => OFlags::RDONLY,
+            FileMode::Append => OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
+            FileMode::ReadWriteCreate => OFlags::RDWR | OFlags::CREATE,
+            FileMode::WriteCreate => OFlags::WRONLY | OFlags::CREATE,
+        };
         let file = File::from(openat(
             &self.dir,
             name,
@@ -339,19 +518,74 @@ impl Channel {
         }
         Ok(file)
     }
+
+    #[cfg(windows)]
+    fn file(&self, name: &str, mode: FileMode) -> io::Result<File> {
+        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+        let mut options = cap_std::fs::OpenOptions::new();
+        match mode {
+            FileMode::Read => {
+                options.read(true);
+            }
+            FileMode::Append => {
+                options.write(true).append(true).create(true);
+            }
+            FileMode::ReadWriteCreate => {
+                options.read(true).write(true).create(true);
+            }
+            FileMode::WriteCreate => {
+                options.write(true).create(true);
+            }
+        }
+        options.follow(FollowSymlinks::No);
+        let file = self.dir.open_with(name, &options)?.into_std();
+        if !file.metadata()?.is_file() || !windows_single_link(&file)? {
+            return Err(invalid("Expected a regular channel file."));
+        }
+        Ok(file)
+    }
+
+    #[cfg(unix)]
+    fn cursor_dir(&self) -> io::Result<Self> {
+        match mkdirat(&self.dir, ".cursor", Mode::RWXU) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+            Err(e) => return Err(e.into()),
+        }
+        Ok(Self {
+            dir: openat(
+                &self.dir,
+                ".cursor",
+                OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+                Mode::empty(),
+            )?
+            .into(),
+            relative_path: ".cursor",
+        })
+    }
+
+    #[cfg(windows)]
+    fn cursor_dir(&self) -> io::Result<Self> {
+        use cap_fs_ext::DirExt;
+        match self.dir.create_dir(".cursor") {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+        Ok(Self {
+            dir: self.dir.open_dir_nofollow(".cursor")?,
+            relative_path: ".cursor",
+        })
+    }
     pub fn send(&self, msg: &Letter) -> io::Result<()> {
         msg.validate()?;
-        let lock = self.file(
-            ".chat.lock",
-            OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
-        )?;
+        #[cfg(unix)]
+        let lock = self.file(".chat.lock", FileMode::Append)?;
+        #[cfg(windows)]
+        let lock = self.file(".chat.lock", FileMode::ReadWriteCreate)?;
         lock.try_lock()
             .map_err(|_| io::Error::other("The channel is busy. Retry the message."))?;
         let now: DateTime<Utc> = SystemTime::now().into();
-        let mut out = self.file(
-            &format!("chat-{}.md", now.date_naive()),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
-        )?;
+        let mut out = self.file(&format!("chat-{}.md", now.date_naive()), FileMode::Append)?;
         let line = format!(
             "{} | {} -> {} | {} | {} | {}\n",
             now.format("%H:%M:%SZ"),
@@ -371,7 +605,7 @@ impl Channel {
         let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
         let mut entries = std::collections::VecDeque::new();
         for day in [today.pred_opt().unwrap(), today] {
-            let f = match self.file(&format!("chat-{day}.md"), OFlags::RDONLY) {
+            let f = match self.file(&format!("chat-{day}.md"), FileMode::Read) {
                 Ok(f) => f,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
@@ -421,32 +655,19 @@ impl Channel {
         if !agent(reader) || !["", "--peek", "--all"].contains(&mode) {
             return Err(invalid("Use hear ME [--peek|--all]."));
         }
-        let lock = self.file(".chat.lock", OFlags::RDWR | OFlags::CREATE)?;
+        let lock = self.file(".chat.lock", FileMode::ReadWriteCreate)?;
         lock.lock()?;
-        match mkdirat(&self.dir, ".cursor", Mode::RWXU) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => (),
-            Err(e) => return Err(e.into()),
-        }
-        let cursor = Channel {
-            dir: openat(
-                &self.dir,
-                ".cursor",
-                OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
-                Mode::empty(),
-            )?
-            .into(),
-            relative_path: ".cursor",
-        };
+        let cursor = self.cursor_dir()?;
         let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
         for day in [today.pred_opt().unwrap(), today] {
-            let file = match self.file(&format!("chat-{day}.md"), OFlags::RDONLY) {
+            let file = match self.file(&format!("chat-{day}.md"), FileMode::Read) {
                 Ok(f) => f,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             };
             let name = format!("{reader}-{day}");
             let mut value = String::new();
-            match cursor.file(&name, OFlags::RDONLY) {
+            match cursor.file(&name, FileMode::Read) {
                 Ok(f) => {
                     f.take(64).read_to_string(&mut value)?;
                 }
@@ -480,7 +701,7 @@ impl Channel {
             }
             output.flush()?;
             if mode != "--peek" && count != seen {
-                let mut f = cursor.file(&name, OFlags::CREATE | OFlags::WRONLY)?;
+                let mut f = cursor.file(&name, FileMode::WriteCreate)?;
                 f.seek(SeekFrom::Start(0))?;
                 f.set_len(0)?;
                 writeln!(f, "{count}")?;
@@ -540,6 +761,7 @@ mod human_recipient {
             std::env::temp_dir().join(format!("tiller-channel-human-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         let channel = Channel::project(&root, true).unwrap();
         channel.send(&letter("HUMAN")).unwrap();
         channel.send(&letter("ELROY")).unwrap();
@@ -554,7 +776,82 @@ mod human_recipient {
             .collect();
         assert_eq!(to, ["HUMAN", "HUMAN"]);
         assert!(text.lines().all(|l| l.contains("MGR -> HUMAN |")), "{text}");
+        drop(channel);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinked_channel_directories_and_hardlinked_files() {
+        use std::os::unix::fs::symlink;
+        let root =
+            std::env::temp_dir().join(format!("tiller-channel-links-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir_all(root.join("tasks/active")).unwrap();
+        symlink(&outside, root.join("tasks/active/_SPRINT48-COMMS")).unwrap();
+        assert!(Channel::project(&root, true).is_err());
+        assert!(!root.join(".tiller").exists());
+        std::fs::remove_file(root.join("tasks/active/_SPRINT48-COMMS")).unwrap();
+        symlink(&outside, root.join(".tiller")).unwrap();
+        assert!(Channel::project(&root, true).is_err());
+        assert!(!outside.join("channel").exists());
+        std::fs::remove_file(root.join(".tiller")).unwrap();
+        let channel = Channel::project(&root, true).unwrap();
+        let secret = outside.join("message");
+        std::fs::write(&secret, b"unchanged").unwrap();
+        std::fs::hard_link(&secret, root.join(".tiller/channel/.chat.lock")).unwrap();
+        assert!(channel.send(&letter("HUMAN")).is_err());
+        assert_eq!(std::fs::read(&secret).unwrap(), b"unchanged");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_junctions_and_hardlinked_channel_files() {
+        let raw = std::env::temp_dir().join(format!("tiller-channel-links-{}", std::process::id()));
+        std::fs::create_dir(&raw).unwrap();
+        let outside = raw.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let junction = raw.join(".tiller");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(status.success(), "Could not create the junction fixture");
+        let root = raw.canonicalize().unwrap();
+        assert!(Channel::project(&root, true).is_err());
+        assert!(Channel::project(&junction, true).is_err());
+        assert!(!outside.join("channel").exists());
+        std::fs::remove_dir(&junction).unwrap();
+        let legacy_parent = raw.join("tasks").join("active");
+        std::fs::create_dir_all(&legacy_parent).unwrap();
+        let legacy = legacy_parent.join("_SPRINT48-COMMS");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&legacy)
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "Could not create the legacy junction fixture"
+        );
+        assert!(Channel::project(&root, true).is_err());
+        assert!(!raw.join(".tiller").exists());
+        std::fs::remove_dir(&legacy).unwrap();
+        let channel = Channel::project(&root, true).unwrap();
+        let secret = outside.join("message");
+        std::fs::write(&secret, b"unchanged").unwrap();
+        std::fs::hard_link(&secret, raw.join(".tiller/channel/.chat.lock")).unwrap();
+        assert!(channel.send(&letter("HUMAN")).is_err());
+        assert_eq!(std::fs::read(&secret).unwrap(), b"unchanged");
+        drop(channel);
+        std::fs::remove_dir_all(&raw).unwrap();
     }
 
     #[test]

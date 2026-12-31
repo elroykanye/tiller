@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 operation = json.loads(os.environ.pop("TILLER_LOCAL_GIT"))
+scope = os.environ.pop("TILLER_GIT_SCOPE", "")
 git_command = ["/usr/bin/git", "--no-pager", "-c", "core.hooksPath=/dev/null",
                "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false"]
 git = git_command + ["--literal-pathspecs"]
@@ -27,7 +28,7 @@ def inspect():
                    for part in name.lower().split("/"))
 
     view = operation["view"]
-    paths = operation["paths"]
+    paths = operation["paths"] or (["."] if scope else [])
     if view == "status":
         statuses = capture("status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=all", "--", *paths)
         for record in statuses.split(b"\0"):
@@ -37,8 +38,14 @@ def inspect():
         filters = ["--cached"] if view == "staged_diff" else []
         flags = ["--no-ext-diff", "--no-textconv", "--no-renames"]
         files = capture("diff", *filters, *flags, "--name-only", "-z", "--", *paths).split(b"\0")
-        selected = [":(top,literal)" + os.fsdecode(path) for path in files if path and visible(path)]
-        excluded = [":(top,exclude,literal)" + os.fsdecode(path) for path in files if path and not visible(path)]
+        def in_scope(path):
+            name = os.fsdecode(path)
+            return not scope or name.startswith(scope + "/")
+        def visible_diff(path):
+            name = os.fsdecode(path)
+            return visible(os.fsencode(name[len(scope) + 1:] if scope else name))
+        selected = [":(top,literal)" + os.fsdecode(path) for path in files if path and in_scope(path) and visible_diff(path)]
+        excluded = [":(top,exclude,literal)" + os.fsdecode(path) for path in files if path and in_scope(path) and not visible_diff(path)]
         if selected:
             os.execv(git[0], git_command + ["diff", *filters, *flags, "--", *selected, *excluded])
     elif view == "log":
@@ -116,7 +123,9 @@ try:
     changes = capture("diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames",
                       "--name-only", "-z").split(b"\0")
     staged = {name for name in changes if name}
-    if not staged or staged != {os.fsencode(path) for path in operation["paths"]}:
+    expected_paths = {os.fsencode(scope + "/" + path if scope else path)
+                      for path in operation["paths"]}
+    if not staged or staged != expected_paths:
         sys.exit("The staged paths differ from the selected paths. Inspect git diff --cached before committing.")
     tree = capture("write-tree").strip()
     os.environ.update(GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email,

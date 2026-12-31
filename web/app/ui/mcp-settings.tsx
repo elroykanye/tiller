@@ -68,6 +68,9 @@ export function McpSettings({ project: selectedProject, compact = false, onChang
   const kind = draft.kind === 'stdio' ? 'stdio' : 'http';
   const command = draft.command ?? '';
   const args = draft.args ?? '';
+  const mounts = draft.mounts ?? '';
+  const mountPaths = mounts.split('\n').map((path) => path.trim()).filter(Boolean);
+  const invalidMounts = mountPaths.length > 20 || mountPaths.some((path) => new TextEncoder().encode(path).length > 2048 || !(/^(\/|~\/)/.test(path)) || /[\u0000-\u001f\u007f-\u009f]/.test(path));
   const trusted = draft.trusted === 'true';
   const variables: Variable[] = draft.variables ? JSON.parse(draft.variables) as Variable[] : [];
   const [adding, setAdding] = useState<string | null>(null);
@@ -237,7 +240,7 @@ export function McpSettings({ project: selectedProject, compact = false, onChang
     if (busy !== null || catalogStale) return;
     clearCompleted(); setBusy('new'); setProblem(null); setAddedServer(null);
     try { await serverAdd.run(async () => { try {
-      const server = kind === 'http' ? { name, type: 'http', url, piAccount: true } : { name, type: 'stdio', command, args: args.split('\n').filter(Boolean), trusted, ...(variables.length ? { values: variables } : {}) };
+      const server = kind === 'http' ? { name, type: 'http', url, piAccount: true } : { name, type: 'stdio', command, args: args.split('\n').filter(Boolean), trusted, ...(mountPaths.length ? { mounts: mountPaths } : {}), ...(variables.length ? { values: variables } : {}) };
       await request('connectors', server);
       setDraft((current) => clearSubmittedDraft(current, draft, [...new Set([...Object.keys(current), ...Object.keys(draft)])]));
       try { await read(); }
@@ -366,10 +369,28 @@ export function McpSettings({ project: selectedProject, compact = false, onChang
     {variableOperation.operation.subject && !catalog?.servers[variableOperation.operation.subject] && variableOperation.operation.error && <p role="alert" className="c-meta">{variableOperation.operation.error}</p>}
     {catalogStale && <Actions><Button variant="default" type="button" onClick={() => { void read().then(async () => { await readPi(piRoot); setProblem(null); }).catch(failed('page')); }}>Refresh MCP servers</Button></Actions>}
     {notice && <p className="c-meta" role="status">{notice}</p>}
-    <details open={!compact || !!keysError ? true : undefined} className="c-tools-section"><summary>Ready servers</summary>
+    {compact && keysError && <><p role="alert" className="c-meta">Could not check saved keys: {keysError}</p><Button variant="default" type="button" onClick={() => void readKeys()}>Retry saved keys</Button></>}
+    <details open={compact ? undefined : true} className="c-tools-section"><summary>Add a custom server</summary>
+    <Field label="Transport">{busy !== null ? <Text label="Transport" value={kind === 'http' ? 'Remote HTTP' : 'Local executable'} readOnly onChange={() => {}} /> : <Choice label="Transport" value={kind} onChange={(v) => setField('kind', v)} data={[{ value: 'http', label: 'Remote HTTP' }, { value: 'stdio', label: 'Local executable' }]} />}</Field>
+    <Field label="Name"><Text label="Name" value={name} readOnly={busy !== null} onChange={(v) => setField('name', v)} /></Field>
+    {kind === 'http' ? <Field label="Server URL"><Text label="Server URL" type="url" value={url} readOnly={busy !== null} onChange={(v) => setField('url', v)} /></Field> : <>
+      <Field label="Executable"><Text label="Executable" value={command} readOnly={busy !== null} onChange={(v) => setField('command', v)} /></Field>
+      <Field label="Arguments" hint="One per line."><LongText label="Arguments, one per line" value={args} readOnly={busy !== null} onChange={(v) => setField('args', v)} /></Field>
+      <Field label="Extra files or folders" hint="Optional. One absolute path or ~/ path per line. The server can read everything in each folder; choose only what it needs."><LongText label="Extra files or folders, one per line" value={mounts} readOnly={busy !== null} onChange={(v) => setField('mounts', v)} /></Field>
+      {invalidMounts && <p role="alert" className="c-meta">Enter up to 20 absolute or ~/ paths, one per line.</p>}
+      <VariableRows rows={variables} disabled={busy !== null} onChange={(v) => setField('variables', JSON.stringify(v))} />
+      <Field label="I trust this executable" hint="Tiller checks this command, but not what a script of yours downloads or starts by itself. The server gets this computer’s language, time zone and certificate settings and the variables above, and no others."><Toggle label="I trust this executable" checked={trusted} disabled={busy !== null} onChange={(v) => setField('trusted', String(v))} /></Field>
+    </>}
+    {problemAt('new')}
+    {serverAdd.operation.error && <p ref={showIt} role="alert" className="c-meta">{serverAdd.operation.error}</p>}
+    {addedServer && <p role="status" className="c-meta">Added {addedServer}. All tools are allowed by default; you can choose specific tools above.</p>}
+    <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted || !variablesReady(variables) || invalidMounts) || busy !== null || catalogStale} onClick={() => void add()}>Add server</Button>
+      {Object.values(draft).some(Boolean) && <Button variant="default" type="button" disabled={busy !== null} onClick={() => { serverAdd.clear(); setDraft({}); }}>Discard server draft</Button>}</Actions>
+    </details>
+    <details open={!compact ? true : undefined} className="c-tools-section"><summary>Ready servers</summary>
     <p className="c-meta">Servers that already exist, set up the way their makers publish them. Turn one on, then choose which tools each project may use.</p>
     {keysLoading && <p className="c-meta">Checking saved keys…</p>}
-    {keysError && <><p role="alert" className="c-meta">Could not check saved keys: {keysError}</p><Button variant="default" type="button" onClick={() => void readKeys()}>Retry saved keys</Button></>}
+    {!compact && keysError && <><p role="alert" className="c-meta">Could not check saved keys: {keysError}</p><Button variant="default" type="button" onClick={() => void readKeys()}>Retry saved keys</Button></>}
     {READY_SERVERS.map((ready) => {
       const on = ready.name in catalog.servers;
       const knownKeys = !!stored && !keysError && !keysLoading;
@@ -450,7 +471,6 @@ export function McpSettings({ project: selectedProject, compact = false, onChang
             {tools.some((tool) => !reported.includes(tool)) && <p className="c-meta">Previously allowed tools that the server no longer reports are shown below. Remove them if they should not be allowed if they return.</p>}
             {tools.map((tool) => <Checkbox key={tool} label={reported.includes(tool) ? tool : `${tool} (not reported by server)`} checked={grants.includes(tool)} disabled={busy !== null || draftChanged} onChange={(event) => { const on = event.currentTarget.checked; const next = on ? [...grants, tool] : grants.filter((item) => item !== tool); setGrants(next); if (grantBaseline) setToolDrafts((drafts) => ({ ...drafts, [toolDraftKey(server.name, project)]: JSON.stringify({ selected: next, baseline: grantBaseline }) })); }} />)}
           </>; })()}</Field>}
-          {savedDraft && <p className="c-meta">Unsaved tool selection is kept while Tiller is open.</p>}
           {draftChanged && <><p role="alert" className="c-meta">This selection was changed in another open editor. Load that draft to continue.</p><Button variant="default" type="button" onClick={() => { setGrants(savedDraft.selected); setGrantBaseline(savedDraft.baseline); }}>Load latest tool draft</Button></>}
           {project && grantBaseline && !sameToolExpectation(grantBaseline, toolExpectation(catalog, server.name, project)) && <><p role="alert" className="c-meta">Tool access changed while you were choosing. {describeToolExpectation(toolExpectation(catalog, server.name, project), true)} Your selection is still here.</p><Button variant="default" type="button" disabled={busy !== null || catalogStale || draftChanged} onClick={() => { const baseline = toolExpectation(catalog, server.name, project); setGrantBaseline(baseline); setToolDrafts((drafts) => ({ ...drafts, [toolDraftKey(server.name, project)]: JSON.stringify({ selected: grants, baseline }) })); setProblem(null); }}>Use my selection with current access</Button></>}
           <Actions>
@@ -458,6 +478,7 @@ export function McpSettings({ project: selectedProject, compact = false, onChang
             <Button variant="default" type="button" onClick={() => setGrantServer(null)}>Close</Button>
             {savedDraft && <Button variant="default" type="button" disabled={busy !== null || draftChanged} onClick={() => { const key = toolDraftKey(server.name, project); setToolDrafts((drafts) => { const next = { ...drafts }; delete next[key]; return next; }); setGrantServer(null); }}>Discard selection</Button>}
           </Actions>
+          {savedDraft && <p className="c-meta">Unsaved tool selection is kept while Tiller is open.</p>}
         </div>}
       </section>;
     })}
@@ -467,20 +488,5 @@ export function McpSettings({ project: selectedProject, compact = false, onChang
       {catalogStale && <p role="alert" className="c-meta">Refresh the server list before signing out.</p>}
       <Actions><Button variant="default" type="button" onClick={() => setLogout(null)}>Cancel</Button>
       <Button variant="filled" type="button" disabled={busy !== null || catalogStale} onClick={() => { const server = logout; setLogout(null); void action(server, 'logout'); }}>Sign out</Button></Actions></div>}
-    <details open={compact ? undefined : true} className="c-tools-section"><summary>Add a custom server</summary>
-    <Field label="Transport">{busy !== null ? <Text label="Transport" value={kind === 'http' ? 'Remote HTTP' : 'Local executable'} readOnly onChange={() => {}} /> : <Choice label="Transport" value={kind} onChange={(v) => setField('kind', v)} data={[{ value: 'http', label: 'Remote HTTP' }, { value: 'stdio', label: 'Local executable' }]} />}</Field>
-    <Field label="Name"><Text label="Name" value={name} readOnly={busy !== null} onChange={(v) => setField('name', v)} /></Field>
-    {kind === 'http' ? <Field label="Server URL"><Text label="Server URL" type="url" value={url} readOnly={busy !== null} onChange={(v) => setField('url', v)} /></Field> : <>
-      <Field label="Executable"><Text label="Executable" value={command} readOnly={busy !== null} onChange={(v) => setField('command', v)} /></Field>
-      <Field label="Arguments" hint="One per line."><LongText label="Arguments, one per line" value={args} readOnly={busy !== null} onChange={(v) => setField('args', v)} /></Field>
-      <VariableRows rows={variables} disabled={busy !== null} onChange={(v) => setField('variables', JSON.stringify(v))} />
-      <Field label="I trust this executable" hint="Tiller checks this command, but not what a script of yours downloads or starts by itself. The server gets this computer’s language, time zone and certificate settings and the variables above, and no others."><Toggle label="I trust this executable" checked={trusted} disabled={busy !== null} onChange={(v) => setField('trusted', String(v))} /></Field>
-    </>}
-    {problemAt('new')}
-    {serverAdd.operation.error && <p ref={showIt} role="alert" className="c-meta">{serverAdd.operation.error}</p>}
-    {addedServer && <p role="status" className="c-meta">Added {addedServer}. All tools are allowed by default; you can choose specific tools above.</p>}
-    <Actions><Button variant="filled" type="button" disabled={!name.trim() || (kind === 'http' ? !url.trim() : !command.trim() || !trusted || !variablesReady(variables)) || busy !== null || catalogStale} onClick={() => void add()}>Add server</Button>
-      {Object.values(draft).some(Boolean) && <Button variant="default" type="button" disabled={busy !== null} onClick={() => { serverAdd.clear(); setDraft({}); }}>Discard server draft</Button>}</Actions>
-    </details>
   </section>;
 }

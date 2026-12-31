@@ -11,19 +11,19 @@ export const colorSchemeManager = localStorageColorSchemeManager({ key: COLOR_SC
 const SANS = "Geist, Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 export const MONO = "'Geist Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace";
 
-/** Muted teal: shade 6 is the light accent (#2f7d74), shade 3 the dark one (#6cc0b4). */
-const teal: MantineColorsTuple = ['#e8f3f1', '#d2e8e4', '#a6d2ca', '#6cc0b4', '#4fa89c', '#3d9186', '#2f7d74', '#276a62', '#1f5650', '#17433e'];
+/** Soft green for light mode; retain the established dark-mode accent. */
+const teal: MantineColorsTuple = ['#e8f2e9', '#d7e9db', '#b8d5be', '#6cc0b4', '#78a98b', '#679b78', '#527d6a', '#446c59', '#355544', '#283f34'];
 /** Mantine's dark scale, from the night tokens: ink first, ground at 7 (Mantine's dark body). */
 const dark: MantineColorsTuple = ['#ececea', '#b0b0aa', '#8f8f88', '#3e403e', '#2f312f', '#2d2e2d', '#252625', '#191a19', '#1e1f1e', '#141514'];
 
 /** The Calm tokens per scheme (DESIGN.md colors). */
 export const TOKENS = {
   light: {
-    ground: '#f8f8f6', surface: '#f1f1ee', raised: '#fefefd', sunk: '#e9e9e5', line: '#e2e2dd', 'line-strong': '#cfcfc8',
-    ink: '#222220', 'ink-2': '#50504b', 'ink-3': '#6a6a63', teal: '#2f7d74', 'on-teal': '#ffffff', 'teal-soft': 'rgba(47,125,116,.10)',
-    orange: '#a9531f', 'orange-soft': 'rgba(169,83,31,.10)', moss: '#56793a', 'moss-soft': 'rgba(86,121,58,.10)', red: '#c44444', land: '#edf3f1',
-    'shadow-row': '0 1px 2px rgba(0,0,0,.06)', 'shadow-card': '0 1px 3px rgba(0,0,0,.05)',
-    'shadow-float': '0 12px 32px -12px rgba(0,0,0,.22), 0 2px 6px -2px rgba(0,0,0,.08)', 'row-selected': '#fefefd',
+    ground: '#f8f7f4', surface: '#eeefec', raised: '#fffefa', sunk: '#e6ebe3', line: '#dfe5dc', 'line-strong': '#c5d0c5',
+    ink: '#2e3533', 'ink-2': '#48564d', 'ink-3': '#5e6a62', teal: '#527d6a', 'on-teal': '#ffffff', 'teal-soft': 'rgba(82,125,106,.12)',
+    orange: '#a9531f', 'orange-soft': 'rgba(169,83,31,.10)', moss: '#56793a', 'moss-soft': 'rgba(86,121,58,.10)', red: '#c44444', land: '#e3eee5',
+    'shadow-row': '0 3px 12px rgba(47,70,52,.06)', 'shadow-card': '0 3px 12px rgba(47,70,52,.05)',
+    'shadow-float': '0 14px 45px rgba(47,70,52,.12), 0 2px 8px rgba(47,70,52,.05)', 'row-selected': '#fffefa',
   },
   dark: {
     ground: '#191a19', surface: '#1e1f1e', raised: '#252625', sunk: '#2d2e2d', line: '#2f312f', 'line-strong': '#3e403e',
@@ -67,7 +67,7 @@ export const theme = createTheme({
     Input: Input.extend({ vars: () => ({ wrapper: { '--input-height': '28px', '--input-fz': '12.5px', '--input-radius': '8px' } }) }),
     Kbd: Kbd.extend({ vars: () => ({ root: { '--kbd-fz': '11px', '--kbd-padding': '2px 5px' } }) }),
   },
-  // Static at rest: no hover or overlay motion (DESIGN.md "Don't animate hover, press or overlay entry").
+  // Motion is opt-in and disabled for people who prefer reduced motion.
   respectReducedMotion: true,
   focusRing: 'auto',
 });

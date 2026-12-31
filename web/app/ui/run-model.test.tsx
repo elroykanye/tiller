@@ -96,6 +96,12 @@ describe('the model comes from Pi', () => {
     expect(onStartTask).toHaveBeenCalledWith('Fix it', 'GPT');
   });
 
+  it('explains that a missing Claude Code installation does not block OpenCode Go', () => {
+    const problem = 'Claude Code is unavailable. Install Claude Code or enable its VS Code extension, then restart Tiller.';
+    render(<CalmFrame workspace={sampleWorkspace} team={team([{provider: 'opencode-go', id: 'glm-5.3'}], problem)} routes={{onStartTask: vi.fn()}} />);
+    expect(screen.getByText(/Your selected provider does not require Claude Code/)).toBeInTheDocument();
+  });
+
   it('with no models from Pi, the choice is an empty state with the reason and nothing starts', async () => {
     const user = userEvent.setup();
     const onStartTask = vi.fn();

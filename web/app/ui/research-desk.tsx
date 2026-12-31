@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../../lib/runner';
+import { isNativeDesktop } from '../../lib/desktop-origin';
 import { FileTree } from './file-tree';
 import { Button } from '@mantine/core';
 import { ChoiceMenu } from './choice-menu';
@@ -62,7 +63,7 @@ export function ResearchDesk({ project }: { project: string }) {
   const exportReport = async () => {
     setError(null);
     try {
-      if (window.location.protocol === 'tiller:') {
+      if (isNativeDesktop()) {
         await request('desktop/export-research', { project, format }, { 'x-tiller-desktop': 'export-research' });
       } else {
         const response = await fetch(`/api/projects/${encodeURIComponent(project)}/research-report?format=${encodeURIComponent(format)}`);

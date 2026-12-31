@@ -29,6 +29,92 @@ async function choose(label: string, option: string, n = 0) {
 }
 
 describe('New team', () => {
+  it('offers the recommended Go team without sending work until the user creates it', async () => {
+    const build = {provider:'opencode-go',id:'deepseek-v4.1-flash'};
+    const review = {provider:'opencode-go',id:'glm-5.3'};
+    const p = setup({models:[...models,build,review]});
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    expect(sent(p)).toHaveLength(0);
+    expect(screen.getByText(/shown providers' allowances or incur charges/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', {name:'Create team'}));
+    const spec = (sent(p)[0] as Extract<Command, {kind:'create'}>).spec;
+    expect(spec.managerModel).toEqual(build);
+    expect(spec.lanes.map(({name,model}) => ({name,model}))).toEqual([{name:'Build',model:build},{name:'Review',model:review}]);
+    expect(spec.jobs).toEqual([]);
+    expect(spec.limits.dailyTokens).toBe(0);
+  });
+
+  it('does not substitute another provider for a missing Go connection', () => {
+    const p = setup();
+    expect(screen.getByRole('radio', {name:/Recommended/})).toBeDisabled();
+    expect(screen.getByText(/Connect OpenCode Go to use this setup/)).toBeInTheDocument();
+    expect(sent(p)).toHaveLength(0);
+  });
+
+  it('opens Limits when a recommended team has an incomplete custom budget', async () => {
+    const build = {provider:'opencode-go',id:'deepseek-v4.1-flash'};
+    const review = {provider:'opencode-go',id:'glm-5.3'};
+    const p = setup({models:[build,review]});
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    await userEvent.click(screen.getByRole('button', {name:/Limits/}));
+    await choose('Daily token budget', 'Enter an amount');
+    await userEvent.click(screen.getByRole('button', {name:/Start from/}));
+    await userEvent.click(screen.getByRole('button', {name:'Create team'}));
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose a daily token budget');
+    expect(box('Daily token budget')).toBeInTheDocument();
+    expect(sent(p)).toHaveLength(0);
+  });
+
+  it('explains when the same available Go model must be used for both lanes', async () => {
+    const only = {provider:'opencode-go',id:'glm-5.3'};
+    const p = setup({models:[only]});
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    expect(screen.getByText(/preferred Go model is unavailable/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', {name:'Create team'}));
+    const spec = (sent(p)[0] as Extract<Command, {kind:'create'}>).spec;
+    expect(spec.lanes.map((lane)=>lane.model)).toEqual([only,only]);
+  });
+
+  it('preserves manual model changes when the selected recommendation is opened again', async () => {
+    const build = {provider:'opencode-go',id:'deepseek-v4.1-flash'};
+    const review = {provider:'opencode-go',id:'glm-5.3'};
+    const manual = {provider:'opencode-go',id:'glm-5.3-flash'};
+    const p = setup({models:[build,review,manual]});
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    await userEvent.click(screen.getByRole('button', {name:/Lanes/}));
+    await choose('Model', manual.id, 1);
+    await userEvent.click(screen.getByRole('button', {name:/Start from/}));
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    await userEvent.click(screen.getByRole('button', {name:/Lanes/}));
+    expect(box('Model',1)).toHaveValue(manual.id);
+    expect(sent(p)).toHaveLength(0);
+  });
+
+  it('does not create the recommended team if a selected model disappears', async () => {
+    const build = {provider:'opencode-go',id:'deepseek-v4.1-flash'};
+    const review = {provider:'opencode-go',id:'glm-5.3'};
+    const props: TeamWizardProps = {mode:'create',templates:[],models:[build,review],dispatch:vi.fn(),onClose:vi.fn(),timeZone:'UTC'};
+    const view = render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('radio', {name:/Recommended/}));
+    view.rerender(<TeamWizard {...props} models={[build]} />);
+    await userEvent.click(screen.getByRole('button', {name:'Create team'}));
+    expect(screen.getByRole('alert')).toHaveTextContent('no longer available');
+    expect(sent(props)).toHaveLength(0);
+  });
+
+  it('opens each step at the top without resetting scroll while editing it', async () => {
+    setup();
+    const steps = screen.getByRole('navigation', { name: 'Steps' });
+    const body = screen.getByRole('dialog', { name: 'New team' }).querySelector('.c-wzb') as HTMLElement;
+    await userEvent.click(within(steps).getByRole('button', { name: /Limits/ }));
+    body.scrollTop = 120;
+    await userEvent.click(within(steps).getByRole('button', { name: /Manager/ }));
+    expect(body.scrollTop).toBe(0);
+    body.scrollTop = 60;
+    await userEvent.type(screen.getByLabelText('Team name'), 'x');
+    expect(body.scrollTop).toBe(60);
+  });
+
   it('starts an empty team without token limits by default', async () => {
     const p = setup();
     await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
@@ -691,5 +777,54 @@ describe('sweep B18 and B19', () => {
     const del = screen.getByRole('button', { name: 'Delete team' });
     expect(del).toHaveAttribute('data-variant', 'light');
     expect(del.getAttribute('style') ?? '').not.toContain('color: var(--red)');
+  });
+});
+
+describe('project-aware lane defaults', () => {
+  it.each([[false, 'This folder'], [null, 'This folder'], [true, 'Git worktree']] as const)(
+    'uses the usable default when worktree availability is %s', async (available, expected) => {
+      setup({ worktreeAvailable: available });
+      await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+      await next(); await next();
+      await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
+      expect(box('Runs in')).toHaveValue(expected);
+    },
+  );
+
+  it('does not change an existing lane when the capability check finishes', async () => {
+    const props: TeamWizardProps = { mode: 'create', templates: [five], models, dispatch: vi.fn(), onClose: vi.fn(), worktreeAvailable: null };
+    const { rerender } = render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await next(); await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
+    expect(box('Runs in')).toHaveValue('This folder');
+    rerender(<TeamWizard {...props} worktreeAvailable />);
+    expect(box('Runs in')).toHaveValue('This folder');
+  });
+
+  it('offers worktrees for a nested committed project without a stale Git warning', async () => {
+    const builtIn: Template = { ...five, id: 'starter', name: 'Starter', builtin: true };
+    setup({ templates: [builtIn], worktreeAvailable: true, worktreeNested: true });
+    await userEvent.click(screen.getByRole('radio', { name: /Starter/ }));
+    expect(screen.queryByText(/Git tools do not yet support projects rooted in a repository subfolder/)).not.toBeInTheDocument();
+  });
+
+  it('does not rewrite a user-saved template', async () => {
+    const p = setup({ worktreeAvailable: false });
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    expect(screen.getByText(/this saved template uses worktrees/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    const created = sent(p)[0] as Extract<Command, { kind: 'create' }>;
+    expect(created.spec.lanes.every((lane) => lane.environment === 'worktree')).toBe(true);
+  });
+
+  it('uses the shared folder for built-in starter lanes when worktrees cannot be verified', async () => {
+    const builtIn: Template = { ...five, id: 'starter', name: 'Starter', builtin: true };
+    const p = setup({ templates: [builtIn], worktreeAvailable: false });
+    await userEvent.click(screen.getByRole('radio', { name: /Starter/ }));
+    expect(screen.getByText(/These lanes use the same project folder/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    const created = sent(p)[0] as Extract<Command, { kind: 'create' }>;
+    expect(created.spec.lanes.every((lane) => lane.environment === 'project')).toBe(true);
   });
 });

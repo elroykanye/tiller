@@ -3,7 +3,7 @@
 // (GET /api/connectors/approvals -> {approvals:[{id,project,owner,kind,request:{nonce,tool,input}}]},
 // crates/connectors/src/lib.rs:282-288,399-405; the request is written by crates/providers/assets/mcp-session.mjs:21-24).
 import { describe, expect, it, vi } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { teamScriptAttention, useAttention } from './attention';
 import { mockSnapshot } from './teams-mock';
 import type { TeamsClient } from './teams-client';
@@ -59,6 +59,20 @@ describe('what needs you from PA and connectors', () => {
     await waitFor(() => expect(result.current.some((item) => item.key === 'approval:.tmpAb1')).toBe(false));
   });
 
+  it('does not restore a stale approval after a newer refresh', async () => {
+    let finish!: (value: typeof approval[]) => void;
+    const approvals = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue([]);
+    const c = client({ approvals });
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(finish).toBeDefined());
+    act(() => window.dispatchEvent(new Event('tiller:connector-approval-changed')));
+    await waitFor(() => expect(approvals).toHaveBeenCalledTimes(2));
+    await act(async () => { finish([approval]); });
+    expect(result.current.some((item) => item.key === 'approval:.tmpAb1')).toBe(false);
+  });
+
   it('reads nothing while inactive, and nothing from an engine without these routes', async () => {
     const c = client();
     renderHook(() => useAttention(c, false, names));
@@ -84,8 +98,8 @@ describe('script runs waiting for you', () => {
   const chat = (over = {}) => ({ id: 's1', project_id: 'p1', title: 'Sync tickets', model: 'GPT', busy: true, role: 'Independent', messages: [], ...over });
   const run = { id: 'a1', session: 's1', entry: 'e1', epoch: 'ep1', call: 'c1', tool: 'script_run', path: '.', patch: 'Approve script_run:…', requested_ms: 1,
     input: { name: 'jira', arguments: ['--sprint'] }, approval_context: { pin: { executable: '/usr/bin/jira-cli', sha256: 'ab', keys: ['JIRA_TOKEN'] } } };
-  const scripted = (chats: unknown[], approvals: unknown[]) => ({
-    chats: vi.fn(async () => ({ chats, runs: [] })),
+  const scripted = (chats: unknown[], approvals: unknown[], runs: unknown[] = []) => ({
+    chats: vi.fn(async () => ({ chats, runs })),
     session: vi.fn(async () => ({ approvals })),
     answerEdit: vi.fn(async () => ({})),
   } as unknown as TeamsClient);
@@ -96,12 +110,58 @@ describe('script runs waiting for you', () => {
     await waitFor(() => expect(result.current.map((a) => a.key)).toEqual(['script:a1']));
     expect((c.session as ReturnType<typeof vi.fn>).mock.calls).toEqual([['p1', 's1']]);
     const a = result.current[0];
-    expect(a).toMatchObject({ who: 'Sync tickets', teamName: 'tiller', item: { title: 'Run script jira?', choices: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] } });
-    expect(a.item.proposed).toBe('Arguments: ["--sprint"] · Runs /usr/bin/jira-cli with keys JIRA_TOKEN');
+    expect(a).toMatchObject({ who: 'Sync tickets', teamName: 'tiller', item: { title: 'Run script jira?', choices: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }] } });
+    expect(a.item.proposed).toBe('Arguments: ["--sprint"] · Runs /usr/bin/jira-cli with keys JIRA_TOKEN · One-time request; expires after 10 minutes.');
     await a.answer('deny');
     expect(c.answerEdit).toHaveBeenCalledWith('p1', 's1', 'a1', { epoch: 'ep1', approved: false });
     await a.answer('allow');
     expect(c.answerEdit).toHaveBeenLastCalledWith('p1', 's1', 'a1', { epoch: 'ep1', approved: true });
+  });
+
+  it('finds script approval during an initial run even when chat busy is false', async () => {
+    const c = scripted([chat({ busy: false })], [run], [{ id: 'r1', chat_id: 's1', status: 'Running' }]);
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current.map((a) => a.key)).toEqual(['script:a1']));
+    expect(c.session).toHaveBeenCalledWith('p1', 's1');
+  });
+
+  it('submits only one decision while a script approval is pending', async () => {
+    let finish!: () => void;
+    const c = scripted([chat()], [run]);
+    vi.mocked(c.answerEdit!).mockImplementation(() => new Promise((resolve) => { finish = () => resolve({}); }));
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current).toHaveLength(1));
+    let first!: Promise<unknown>;
+    act(() => { first = result.current[0].answer('allow'); void result.current[0].answer('allow'); });
+    expect(c.answerEdit).toHaveBeenCalledTimes(1);
+    expect(result.current[0].pending).toBe(true);
+    await act(async () => { finish(); await first; });
+  });
+
+  it('keeps a script request available when its decision fails', async () => {
+    const c = scripted([chat()], [run]);
+    vi.mocked(c.answerEdit!).mockRejectedValueOnce(new Error('Could not save decision')).mockResolvedValue({});
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current).toHaveLength(1));
+    await act(async () => { await expect(result.current[0].answer('allow')).rejects.toThrow('Could not save decision'); });
+    expect(result.current[0].pending).toBe(false);
+    expect(result.current[0].key).toBe('script:a1');
+    await act(async () => { await result.current[0].answer('deny'); });
+    expect(c.answerEdit).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a pending request visible when its session cannot be refreshed', async () => {
+    const c = scripted([chat()], []);
+    vi.mocked(c.session!).mockResolvedValueOnce({ approvals: [run] } as never)
+      .mockRejectedValueOnce(new Error('Session unavailable'))
+      .mockResolvedValue({ approvals: [] } as never);
+    const { result } = renderHook(() => useAttention(c, true, names));
+    await waitFor(() => expect(result.current).toHaveLength(1));
+    act(() => window.dispatchEvent(new Event('tiller:connector-approval-changed')));
+    await waitFor(() => expect(result.current[0]?.item.proposed).toContain('Could not refresh'));
+    expect(result.current[0].key).toBe('script:a1');
+    act(() => window.dispatchEvent(new Event('tiller:connector-approval-changed')));
+    await waitFor(() => expect(result.current).toHaveLength(0));
   });
 });
 

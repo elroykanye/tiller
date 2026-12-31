@@ -8,7 +8,7 @@ import { clearSubmittedDraft, useSetupDraft } from './setup-draft';
 import { boundedSettingsRead } from './settings-read';
 
 type Chat = { id: string; title: string; archived?: boolean };
-type Task = { task_id: string; script: string; phase: string; elapsed_ms: number; status?: { success: boolean; code: number | null; stopped: boolean } | null };
+type Task = { task_id: string; script: string; phase: string; elapsed_ms: number; warning?: string | null; status?: { success: boolean; code: number | null; stopped: boolean } | null };
 type Output = { text: string; truncated: boolean; phase: string };
 type TaskAction = { pending: boolean; action: 'start' | 'stop'; message: string; error?: string };
 const actions = new Map<string, TaskAction>();
@@ -22,7 +22,7 @@ function useAction(chat: string) {
 
 /** "3 min 20 s" instead of a raw millisecond count. */
 const formatElapsed = (ms: number) => { const s = Math.round(ms / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
-const phaseLabel = (phase: string) => ({ starting: 'Waiting for first output', running: 'Running', exited: 'Exited', exited_silent: 'Exited without output' } as Record<string, string>)[phase] ?? phase;
+const phaseLabel = (phase: string) => ({ starting: 'Waiting for first output', running: 'Running', exited: 'Exited', exited_silent: 'Exited without output', unknown: 'Outcome unknown' } as Record<string, string>)[phase] ?? phase;
 
 export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
   const [chats, setChats] = useState<Chat[]>([]);
@@ -63,6 +63,23 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
       .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { live = false; };
   }, [chat, round, action]);
+  const hasActiveTask = !!tasks?.some((task) => task.phase === 'starting' || task.phase === 'running');
+  useEffect(() => {
+    if (!chat || !hasActiveTask || action?.pending) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const value = await boundedSettingsRead<{ tasks: Task[] }>(`chats/${encodeURIComponent(chat)}/background`);
+        if (live) setTaskList({ chat, round, action, tasks: value.tasks });
+      } catch {
+        // Keep the last known state and retry; the manual refresh still reports errors.
+      }
+      if (live) timer = setTimeout(() => void refresh(), 1_000);
+    };
+    timer = setTimeout(() => void refresh(), 1_000);
+    return () => { live = false; clearTimeout(timer); };
+  }, [chat, round, action, hasActiveTask]);
   const act = async (body: object, operation: 'start' | 'stop' | 'output', id?: string) => {
     if (!chat || outputBusy || actions.get(chat)?.pending) return;
     const epoch = current.current.epoch;
@@ -95,7 +112,8 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
     {chat && !tasks && !error && !action?.pending && <p className="c-meta">Reading tasks…</p>}
     {tasks?.length === 0 && <p className="c-meta">No background tasks for this chat.</p>}
     {tasks?.map((task) => <section key={task.task_id} aria-label={task.script}>
-      <p><code>{task.script}</code> · {phaseLabel(task.phase)} · {formatElapsed(task.elapsed_ms)}{task.status ? ` · ${task.status.stopped ? 'Stopped' : task.status.success ? 'Succeeded' : `Exit ${task.status.code ?? 'unknown'}`}` : ''}</p>
+      <p><code>{task.script}</code> · {phaseLabel(task.phase)}{task.phase === 'unknown' ? '' : ` · ${formatElapsed(task.elapsed_ms)}`}{task.status ? ` · ${task.status.stopped ? 'Stopped' : task.status.success ? 'Succeeded' : `Exit ${task.status.code ?? 'unknown'}`}` : ''}</p>
+      {task.warning && <p role="status" className="c-meta">{task.warning}</p>}
       <Actions><Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'output', task_id: task.task_id }, 'output', task.task_id)}>{output?.chat === chat && output.id === task.task_id ? 'Refresh output' : 'Show output'}</Button>
       {(task.phase === 'starting' || task.phase === 'running') && <Button variant="default" type="button" disabled={busy} onClick={() => setStopping({ chat, id: task.task_id })}>Stop</Button>}</Actions>
       {output?.chat === chat && output.id === task.task_id && <div>{output.value.text ? <pre className="c-diff-text">{output.value.text}</pre> : <p className="c-meta">No output reported yet.</p>}<p className="c-meta">Output is a snapshot; use Refresh output to check again.</p>{output.value.truncated && <p className="c-meta">Showing the end of the output.</p>}</div>}

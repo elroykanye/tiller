@@ -37,6 +37,8 @@ describe('the team New task sheet (plan 3.10, frame only)', () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand: vi.fn(), onStartTask: vi.fn(), chatModes: true }} />);
     const sheet = await open(user);
+    expect(within(sheet).getByRole('radio', { name: `In ${teams.teams[0].name}` })).toBeChecked();
+    await user.click(within(sheet).getByRole('radio', { name: 'On its own' }));
     expect(within(sheet).getByRole('button', { name: /^Model:/ })).toBeInTheDocument();
     expect(within(sheet).getByRole('radiogroup', { name: 'Permissions' })).toBeInTheDocument();
     await user.click(within(sheet).getByRole('radio', { name: `In ${teams.teams[0].name}` }));
@@ -49,6 +51,7 @@ describe('the team New task sheet (plan 3.10, frame only)', () => {
     const onStartTask = vi.fn();
     render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand: vi.fn(), onStartTask, chatModes: true }} />);
     const sheet = await open(user);
+    await user.click(within(sheet).getByRole('radio', { name: 'On its own' }));
     pickModel('sonnet', 'Claude', sheet);
     await user.click(within(sheet).getByRole('radio', { name: 'Plan' }));
     await user.type(within(sheet).getByLabelText('What should the agent do?'), 'Fix the restore{Control>}{Enter}{/Control}');
@@ -60,7 +63,7 @@ describe('the team New task sheet (plan 3.10, frame only)', () => {
     const onTeamCommand = vi.fn();
     render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand, onStartTask: vi.fn(), chatModes: true }} />);
     const sheet = await open(user);
-    await user.click(within(sheet).getByRole('radio', { name: `In ${teams.teams[0].name}` }));
+    expect(within(sheet).getByRole('radio', { name: `In ${teams.teams[0].name}` })).toBeChecked();
     await user.type(within(sheet).getByLabelText('What should the agent do?'), 'Notes{Control>}{Enter}{/Control}');
     expect(onTeamCommand).toHaveBeenCalledWith(teams.teams[0].id, { kind: 'add_task', title: 'Notes', sourceRef: null });
   });

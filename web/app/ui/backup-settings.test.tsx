@@ -79,6 +79,34 @@ it('keeps Export and Import apart in one button row, with the title left to the 
   expect(screen.queryByRole('heading', { name: 'Workspace backup' })).toBeNull();
 });
 
+it('finds imported projects after reopening settings and connects a chosen folder', async () => {
+  const imported = { id: 'old', name: 'Restored project', root: '', backup_folder: '/old/folder', archived: true };
+  const fetcher = vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith('/state')
+    ? { projects: [imported] }
+    : { projects: [{ ...imported, root: '/new/folder', backup_folder: null, archived: false }] })));
+  vi.stubGlobal('fetch', fetcher);
+  render(<BackupSettings />);
+  fireEvent.click(screen.getByRole('button', { name: 'Find imported projects' }));
+  expect(await screen.findByText('Original folder: /old/folder')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Project folder'), { target: { value: '/new/folder' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect folder' }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/projects/old', expect.objectContaining({ method: 'POST', body: JSON.stringify({ action: 'relocate', path: '/new/folder' }) })));
+  expect(await screen.findByText('No imported projects need a folder.')).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('Project connected');
+});
+
+it('can connect imported history to an already registered project', async () => {
+  const imported = { id: 'old', name: 'Restored', root: '', backup_folder: '/old', archived: true };
+  const active = { id: 'current', name: 'Current', root: '/current', archived: false };
+  const fetcher = vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith('/state') ? { projects: [imported, active] } : { projects: [active] })));
+  vi.stubGlobal('fetch', fetcher);
+  render(<BackupSettings />);
+  fireEvent.click(screen.getByRole('button', { name: 'Find imported projects' }));
+  fireEvent.change(await screen.findByLabelText('Or connect to an existing project'), { target: { value: 'current' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect history' }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/projects/old', expect.objectContaining({ body: JSON.stringify({ action: 'link_backup', project_id: 'current' }) })));
+});
+
 
 it('keeps an import in progress and its result visible after leaving and returning', async () => {
   let finish!: (response: Response) => void;

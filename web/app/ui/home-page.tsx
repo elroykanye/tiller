@@ -43,6 +43,21 @@ export function CalmHome({ readProjects = readStateProjects, search, selection, 
       .catch((e: unknown) => setRead({ error: e instanceof Error ? e.message : String(e) }));
   }, [readProjects, search, selection]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let live = true;
+    let latest = 0;
+    const refreshProjects = () => {
+      const request = ++latest;
+      void readProjects().then((projects) => { if (live && request === latest) setRead((previous) => {
+        const current = previous && 'project' in previous ? previous.project : null;
+        return { projects, project: current === null || projects.some((item) => item.id === current && !item.archived)
+          ? current : resolveProject(search, selection, projects) };
+      }); }).catch((error: unknown) => { if (live && request === latest) setRead((previous) => previous && 'project' in previous
+        ? previous : { error: error instanceof Error ? error.message : String(error) }); });
+    };
+    window.addEventListener('tiller:projects-changed', refreshProjects);
+    return () => { live = false; window.removeEventListener('tiller:projects-changed', refreshProjects); };
+  }, [readProjects, search, selection]);
 
   const choice = useMemo<ProjectChoice | undefined>(() => {
     if (!read || 'error' in read) return undefined;
@@ -59,8 +74,8 @@ export function CalmHome({ readProjects = readStateProjects, search, selection, 
     : { title: 'No project yet', detail: 'Add a project folder to start a task or a team.', addProject: true };
   // The project view remounts on switch, but an accepted send can still finish after that.
   return <ChatDraftProvider>
-    {read && 'project' in read && read.project
-      ? <LiveCalm key={read.project} project={read.project} client={client} pollMs={pollMs} projects={choice} />
+    {read && 'project' in read
+      ? <LiveCalm key={read.project ?? 'no-project'} project={read.project ?? ''} client={client} pollMs={pollMs} projects={choice} />
       : <CalmFrame workspace={NO_PROJECT} empty={empty} projects={choice} />}
   </ChatDraftProvider>;
 }

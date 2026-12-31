@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 use tiller_providers::{

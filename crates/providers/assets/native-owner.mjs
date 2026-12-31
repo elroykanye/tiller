@@ -4,11 +4,12 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {assignmentHeader,installMail,notificationHeader,reviewHeader,service,watchFolder} from './native-mail.mjs';
 import {clean} from './redact-text.mjs';
-import {authorizePath,currentRootGrant} from './guard.ts';
-import {registerProjectShell} from './native-shell.mjs';
+import {authorizePath,authorizeGrepFile,currentRootGrant,isProjectDirectory} from './guard.ts';
+import {registerManagedVince,registerProjectShell} from './native-shell.mjs';
 import {installNativeLive} from './native-live.mjs';
 const sdk=pathToFileURL(process.env.WORKBENCH_PI_SDK);
 const piSdk=await import(sdk);
+const {ensureTool}=await import(new URL('./utils/tools-manager.js',sdk));
 const npmRoot=fileURLToPath(new URL('../../../npm/',sdk));
 const {applyEditsToNormalizedContent,detectLineEnding,generateUnifiedPatch,normalizeToLF,restoreLineEndings}=await import(new URL('./core/tools/edit-diff.js',sdk));
 const {splitBom}=await import(new URL('./utils/text.js',sdk));
@@ -105,6 +106,16 @@ export default function nativeOwner(pi) {
   const teamBinding=existsSync(bindingFile)?JSON.parse(readFileSync(bindingFile,'utf8')):undefined;
   const dockerImage=teamBinding?.docker_image;
   if(teamBinding?.environment==='docker'&&!/^sha256:[a-f0-9]{64}$/.test(dockerImage??''))throw Error('Missing Docker lane image.');
+  if(!dockerImage && ['project','review'].includes(process.env.TILLER_TOOL_ACCESS)
+    && registerManagedVince(pi,piSdk,root,process.env.TILLER_PRIVATE_STATE,{commandCache:join(lease.dir,'command-cache')})){
+    for(const name of ['vince_project_context','vince_task_status','vince_validate_task'])lease.tools.add(name);
+  }else if(dockerImage && process.env.TILLER_VINCE_HELPER && ['project','review'].includes(process.env.TILLER_TOOL_ACCESS)){
+    for(const name of ['vince_project_context','vince_task_status','vince_validate_task']){
+      lease.tools.add(name);
+      pi.registerTool({name,label:name,description:'Vince is not available inside this Docker lane.',parameters:{type:'object',properties:{},additionalProperties:true},
+        async execute(){throw Error('Vince is not available inside this Docker lane.');}});
+    }
+  }
   const commandRoots=new Map();
   if(process.env.TILLER_TOOL_ACCESS==='project'
     && registerProjectShell(pi,piSdk,root,process.env.TILLER_PRIVATE_STATE,call=>{
@@ -112,11 +123,12 @@ export default function nativeOwner(pi) {
       commandRoots.delete(call);
       return roots;
     },{dockerImage,commandCache:join(lease.dir,'command-cache'),npmDownloads:join(lease.dir,'npm-downloads'),
-      npmRoot:existsSync(join(npmRoot,'bin/npm-cli.js'))?npmRoot:undefined})){
+      npmRoot:existsSync(join(npmRoot,'bin/npm-cli.js'))?npmRoot:undefined,isProjectDirectory,authorizeGrepFile,ensureRg:()=>ensureTool('rg')})){
     lease.tools.add('bash');
     lease.tools.add('git_stage');
     lease.tools.add('git_commit');
     lease.tools.add('git_inspect');
+    lease.isolatedProjectGrep=process.platform==='linux'&&!dockerImage;
   }
   const approvals=join(lease.dir,'approvals');
   mkdirSync(approvals,{recursive:true,mode:0o700});
@@ -173,6 +185,13 @@ export default function nativeOwner(pi) {
     lease.setActivity({tool:tools.at(-1)?.name??null,active_tools:tools.slice(0,64),active_tool_count:tools.length,
       model:ctx.model?.id,context:usage?{tokens:usage.tokens,window:usage.contextWindow,percent:usage.percent}:null,updated_ms:Date.now()});
   }
+  function saveContext(ctx){
+    const context=ctx.getContextUsage();
+    lease.saveContext({tokens:context?.tokens??null,window:context?.contextWindow??ctx.model?.contextWindow??null,percent:context?.percent??null,model:ctx.model?.id??null,at:Date.now()});
+  }
+  // Pi deliberately reports an unknown token count immediately after compaction:
+  // the last model usage was measured before the conversation was shortened.
+  pi.on('session_compact',(_,ctx)=>{activity(ctx);saveContext(ctx);});
   pi.on('before_agent_start',event=>{
     let task=event.prompt || '';
     const prefix=[assignmentHeader,notificationHeader,reviewHeader].find(header=>task.startsWith(header));
@@ -193,8 +212,7 @@ export default function nativeOwner(pi) {
   pi.on('agent_settled',(_,ctx)=>{
     const metadata=JSON.parse(readFileSync(join(lease.dir,'session.json'),'utf8'));
     const usage=sessionUsage(ctx.sessionManager.getEntries(),metadata.origin?.entry);
-    const context=ctx.getContextUsage();
-    lease.saveContext({tokens:context?.tokens??null,window:context?.contextWindow??ctx.model?.contextWindow??null,percent:context?.percent??null,model:ctx.model?.id??null,at:Date.now()});
+    saveContext(ctx);
     if(usage)lease.saveUsage({...usage,model:ctx.model?.id,at:Date.now()});
     activeTools.clear();
     lease.setActivity({task:null,tool:null,active_tools:[],active_tool_count:0});lease.setBusy(false);});
@@ -206,7 +224,7 @@ export default function nativeOwner(pi) {
     const edit=event.toolName==='write'||event.toolName==='edit';
     const full=edit?resolve(root,event.input.path):undefined;
     let grant;
-    if (!['script_list','read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
+    if (!['script_list','read','ls','grep','review_record','public_page','list_agents','read_memory','external_inbox','notebook_list','inspect_project','vince_project_context','vince_task_status','vince_validate_task','background_list','background_output','cron_list','pace_loop','continue_lane','artifact_list','artifact_open','verdict_show','version_reservations','watch_list','cluster_inventory','project_roots'].includes(event.toolName)) {
       try{
         const authorization=await service(lease,ctx.sessionManager.getSessionId(),ctx.sessionManager.getLeafId(),'check_effect',{tool:event.toolName,path:full,image:dockerImage,command:event.toolName==='bash'?event.input.command:undefined,tool_input:['prepare_npm_dependencies','script_run'].includes(event.toolName)?event.input:undefined},'gate:'+event.toolCallId);
         reviewRequired=authorization.review_required===true;
@@ -214,8 +232,8 @@ export default function nativeOwner(pi) {
         autoEdits=authorization.auto_edits===true;
         approvalContext=authorization.approval_context;
         grant=authorization.root;
-        if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName)&&authorization.command_roots?.length)
-          commandRoots.set(event.toolCallId,authorization.command_roots);
+        if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName))
+          commandRoots.set(event.toolCallId,{roots:authorization.command_roots??[],gitSource:authorization.git_source});
       }catch(error){
         pi.appendEntry(error.tillerTransport ? 'tiller.authorization-unavailable' : 'tiller.permission-denied',
           {tool:event.toolName,call:event.toolCallId});
@@ -228,8 +246,11 @@ export default function nativeOwner(pi) {
       const id=randomUUID();
       const detail=event.toolName==='bash' ? event.input.command : JSON.stringify(event.input);
       const contextDetail=event.toolName==='script_run' && approvalContext ? '\nExecutable: '+approvalContext.pin.executable+'\nSHA-256: '+approvalContext.pin.sha256+'\nKeys: '+JSON.stringify(approvalContext.pin.keys) : approvalContext ? '\nLockfile SHA-256: '+approvalContext.sha256+'\nArchives: '+approvalContext.archives+'\nPackages: '+JSON.stringify(approvalContext.packages)+(approvalContext.morePackages?' (more in package-lock.json)':'') : '';
+      const commandScope=event.toolName==='bash'
+        ? (dockerImage?'\nChanges inside the container will not be saved to the project.':'\nThe project is read-only for this command. Use file edits to make persistent changes.')
+        : '';
       const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
-        tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,approval_context:approvalContext,patch:'Approve '+event.toolName+':\n'+detail+contextDetail,requested_ms:Date.now()};
+        tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,approval_context:approvalContext,patch:'Approve '+event.toolName+':\n'+detail+contextDetail+commandScope,requested_ms:Date.now()};
       const decision=await askApproval(payload,ctx);
       if(decision!=='approved'){
         pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id,reason:decision});
@@ -237,7 +258,8 @@ export default function nativeOwner(pi) {
           const reason=decision==='expired'?'The script approval expired. Ask to run it again to receive a new request.':decision==='interrupted'?'The script request was interrupted. Ask to run it again when ready.':'You denied this script request. It was not run.';
           return {block:true,reason};
         }
-        return {block:true,reason:'Command denied or approval expired.'};
+        const reason=decision==='expired'?'The command approval expired. Ask to run it again for a new request.':decision==='interrupted'?'The command request was interrupted. Ask to run it again when ready.':'You denied this command. It was not run.';
+        return {block:true,reason};
       }
     }
     if(!edit)return;

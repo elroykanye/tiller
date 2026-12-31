@@ -29,6 +29,8 @@ Pi and Node.js are bundled. You need a provider account or API key. For Claude, 
 
 A single chat is often enough to fix a typo. For a change to a parser, you might want one agent to implement the change and another to check how it handles empty input. [Set up a team](docs/USER-GUIDE.md#teams) with a manager and a lane for each job. Give the reviewer the exact revision to check and ask for the command, input and result. A lane finishing its work tells you very little about which cases it tried.
 
+You can also connect [MCP servers and other tools](docs/USER-GUIDE.md#mcp-servers-and-connectors) and adjust context compaction in Settings.
+
 ## Project resources
 
 - [User guide](docs/USER-GUIDE.md) and [troubleshooting](docs/USER-GUIDE.md#troubleshooting)

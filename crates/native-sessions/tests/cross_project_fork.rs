@@ -8,7 +8,7 @@ fn cross_project_inheritance_requires_an_exact_grant_without_tool_access() {
     let profile = tempdir().unwrap();
     let source = tempdir().unwrap();
     let target = tempdir().unwrap();
-    let registry = Registry::at(profile.path());
+    let registry = Registry::at(&profile.path().join("tiller-profile"));
     let parent = registry.create(source.path()).unwrap();
     let child = registry.create(target.path()).unwrap();
     let source_dir = registry.directory(&parent.id).unwrap();

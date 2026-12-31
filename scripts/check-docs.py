@@ -1,4 +1,4 @@
-"""Check public Markdown and Pages sources. Dependencies are pinned in docs.yml."""
+"""Check public Markdown and Pages sources."""
 import json
 import re
 import subprocess

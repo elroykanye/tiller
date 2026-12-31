@@ -116,6 +116,9 @@ pub struct TurnPermissions {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
+    /// A completed run reply displayed under Tiller's name, rather than a status notice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context_reply: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,6 +297,11 @@ pub struct Chat {
     /// Saved before dispatch; retained when the provider outcome is uncertain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_attempt: Option<ChatPendingAttempt>,
+    /// A portable backup captured work whose outcome was not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_interruption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_interruption_ack: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempt_settlements: Vec<ChatAttemptSettlement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -310,6 +318,10 @@ pub struct Chat {
 pub struct ChatPendingAttempt {
     pub dispatch_id: String,
     pub request_id: String,
+    /// Client identity permitted to request Stop for this particular attempt.
+    /// Retries retain the original message request ID but must not reuse this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_request_id: Option<String>,
     pub message_index: usize,
     pub transcript_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -553,6 +565,14 @@ pub struct Workbench {
 }
 
 pub fn load(file: &FsPath) -> io::Result<Workbench> {
+    load_with_directory_sync(file, |directory| fs::File::open(directory)?.sync_all())
+}
+
+/// Recover workspace state using the host's directory-sync implementation.
+pub fn load_with_directory_sync(
+    file: &FsPath,
+    sync_directory: impl Fn(&FsPath) -> io::Result<()>,
+) -> io::Result<Workbench> {
     let primary = read_state(file);
     match primary {
         Ok((_, data)) => Ok(data),
@@ -565,9 +585,13 @@ pub fn load(file: &FsPath) -> io::Result<Workbench> {
             match read_state(&file.with_extension("previous.json")) {
                 Ok((backup, data)) => {
                     if problem.kind() == io::ErrorKind::InvalidData {
-                        replace_state(&file.with_extension("corrupt.json"), &fs::read(file)?)?;
+                        replace_state_with_sync(
+                            &file.with_extension("corrupt.json"),
+                            &fs::read(file)?,
+                            &sync_directory,
+                        )?;
                     }
-                    replace_state(file, &backup)?;
+                    replace_state_with_sync(file, &backup, &sync_directory)?;
                     Ok(data)
                 }
                 Err(backup)
@@ -592,6 +616,18 @@ fn read_state(file: &FsPath) -> io::Result<(Vec<u8>, Workbench)> {
 }
 
 pub fn store(file: &FsPath, data: &Workbench) -> io::Result<()> {
+    store_with_directory_sync(file, data, |directory| {
+        fs::File::open(directory)?.sync_all()
+    })
+}
+
+/// Persist workspace state, using the host's directory-sync implementation.
+/// The sync remains best-effort after a visible rename, matching `store`.
+pub fn store_with_directory_sync(
+    file: &FsPath,
+    data: &Workbench,
+    sync_directory: impl Fn(&FsPath) -> io::Result<()>,
+) -> io::Result<()> {
     let bytes = if data
         .chats
         .iter()
@@ -612,7 +648,11 @@ pub fn store(file: &FsPath, data: &Workbench) -> io::Result<()> {
     match read_state(file) {
         Ok((previous, _)) if previous == bytes => return Ok(()),
         Ok((previous, _)) => {
-            replace_state(&file.with_extension("previous.json"), &previous)?;
+            replace_state_with_sync(
+                &file.with_extension("previous.json"),
+                &previous,
+                &sync_directory,
+            )?;
         }
         Err(error)
             if matches!(
@@ -621,10 +661,14 @@ pub fn store(file: &FsPath, data: &Workbench) -> io::Result<()> {
             ) => {}
         Err(error) => return Err(error),
     }
-    replace_state(file, &bytes)
+    replace_state_with_sync(file, &bytes, &sync_directory)
 }
 
-fn replace_state(file: &FsPath, bytes: &[u8]) -> io::Result<()> {
+fn replace_state_with_sync(
+    file: &FsPath,
+    bytes: &[u8],
+    sync_directory: &impl Fn(&FsPath) -> io::Result<()>,
+) -> io::Result<()> {
     let directory = file
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -635,7 +679,7 @@ fn replace_state(file: &FsPath, bytes: &[u8]) -> io::Result<()> {
     pending.persist(file).map_err(|error| error.error)?;
     // A visible rename cannot be rolled back. Treat a directory sync failure as a durability issue
     // rather than a failed mutation that would leave the caller's in-memory state behind the file.
-    let _ = fs::File::open(directory).and_then(|directory| directory.sync_all());
+    let _ = sync_directory(directory);
     Ok(())
 }
 
@@ -646,6 +690,7 @@ pub fn add_message(
     run_id: Option<String>,
 ) {
     chat.messages.push(Message {
+        context_reply: false,
         attempt_id: None,
         native_entry: None,
         native_text_bytes: None,
@@ -681,6 +726,48 @@ pub fn fixture_build_goal(goal: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Workbench, fs, load, store};
+    #[test]
+    fn host_sync_runs_after_each_published_state_without_rolling_it_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("state.json");
+        let count = std::cell::Cell::new(0);
+        let sync = |parent: &std::path::Path| {
+            assert_eq!(parent, directory.path());
+            assert!(file.exists());
+            count.set(count.get() + 1);
+            Err(std::io::Error::other("simulated sync failure"))
+        };
+        let original = Workbench::default();
+        super::store_with_directory_sync(&file, &original, &sync).unwrap();
+        assert_eq!(count.get(), 1);
+        super::store_with_directory_sync(&file, &original, &sync).unwrap();
+        assert_eq!(count.get(), 1);
+        let mut next = original;
+        next.projects.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"changed", "name":"Changed", "root":"/tmp/example", "check":""
+            }))
+            .unwrap(),
+        );
+        super::store_with_directory_sync(&file, &next, &sync).unwrap();
+        assert_eq!(count.get(), 3);
+        assert_eq!(load(&file).unwrap().projects[0].id, "changed");
+        assert!(
+            load(&directory.path().join("state.previous.json"))
+                .unwrap()
+                .projects
+                .is_empty()
+        );
+        fs::write(&file, b"{interrupted").unwrap();
+        count.set(0);
+        let restored = super::load_with_directory_sync(&file, &sync).unwrap();
+        assert!(restored.projects.is_empty());
+        assert_eq!(count.get(), 2);
+        assert_eq!(
+            fs::read(directory.path().join("state.corrupt.json")).unwrap(),
+            b"{interrupted"
+        );
+    }
     #[test]
     fn restores_the_previous_workspace_when_the_primary_is_corrupt() {
         let directory = tempfile::tempdir().unwrap();

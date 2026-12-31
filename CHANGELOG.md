@@ -2,6 +2,20 @@
 
 All notable changes to Tiller are listed here. Versions follow [semantic versioning](https://semver.org/), and while Tiller is below 1.0 a minor version can change behaviour.
 
+## 0.3.0 - Unreleased
+
+### Changed
+
+- Tiller uses a Tauri desktop shell and a softer workbench interface. Linux is the first supported platform in the 0.3 cross-platform series; Windows and macOS support is still in development.
+- Team budgets are optional, and context compaction settings help manage long conversations.
+- OpenCode Go setup in Accounts explains the required workspace key and refreshes Pi's models after saving it.
+- Release-tagged Linux packages are signed automatically with the dedicated Tiller release key.
+
+### Fixed
+
+- Project folder searches use the isolated project view, excluding protected files and linked paths.
+- Stop, Retry, draft recovery and background-task handling have been improved for Linux desktop sessions.
+
 ## 0.2.1 - 2026-12-20
 
 ### Fixed

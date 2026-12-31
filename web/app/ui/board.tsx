@@ -8,9 +8,10 @@ import { TeamChannel, teamClock } from './channel';
 import { Icon } from './team-icons';
 import { ConfirmSheet, TeamMenu, type MenuItem } from './team-overlays';
 import { Button, TextInput } from '@mantine/core';
+import { gitApprovalTitle, isGitApproval } from './git-approval';
 import {
   JOBS, LANE_SYMBOL, MANAGER_LABEL, STATE_LABEL, CARD_LABEL, askCount, budgetHot, budgetSteps, budgetText, cardState,
-  envLabel, gptUsage, inboxWho, laneDisplayState, laneModelText, modeLabel, openInbox, providerName, readableNumbers, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
+  envLabel, gptUsage, inboxWho, laneCanResume, laneDisplayState, laneModelText, modeLabel, openInbox, providerName, readableNumbers, removable, removeBlockedReason, ruleTag, teamDecisions, retryTaskCommand, retryTaskLabel, retryTaskReason,
   nextLaneSpec, sourceLabel, teamManagerState, type Dispatch, type LaneShown, type ManagerShown,
 } from './team-model';
 
@@ -18,6 +19,8 @@ import {
 export type EditAnswerLabel = 'Allowed' | 'Rejected' | 'Allowed, and this lane edits without asking';
 
 export interface TeamBoardProps {
+  worktreeAvailable?: boolean | null;
+  onCheckWorktree?: () => void;
   /** The team to draw, from snapshot.teams; null shows the empty board. */
   team: Team | null;
   /** Every team in the project, for the team switcher in the heading. */
@@ -57,19 +60,33 @@ type Overlay =
   | null;
 
 /** Add lane names the lane first (sweep B1): one misclick must not create a lane. */
-function AddLaneSheet({ team, onAdd, onClose }: { team: Team; onAdd: (name: string) => void; onClose: () => void }) {
-  const spec = nextLaneSpec(team);
+function AddLaneSheet({ team, worktreeAvailable, adding, onAdd, onClose }: { team: Team; worktreeAvailable: boolean | null; adding: boolean; onAdd: (name: string) => void | Promise<unknown>; onClose: () => void }) {
+  const spec = nextLaneSpec(team, worktreeAvailable === true);
   const [name, setName] = useState(spec.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const trimmed = name.trim();
   const taken = team.lanes.some((l) => l.name.toLowerCase() === trimmed.toLowerCase());
-  const ok = !!trimmed && !taken;
+  const ok = !!trimmed && !taken && worktreeAvailable !== null && !busy && !adding;
+  const submit = async () => {
+    if (!ok || pending.current) return;
+    pending.current = true;
+    setBusy(true); setError('');
+    try { await onAdd(trimmed); if (mounted.current) onClose(); }
+    catch (failure) { if (mounted.current) setError(failure instanceof Error ? failure.message : String(failure)); }
+    finally { pending.current = false; if (mounted.current) setBusy(false); }
+  };
   return (
     <ConfirmSheet title="Add a lane" onClose={onClose}
-      actions={[{ label: 'Add lane', primary: true, disabled: !ok, onClick: () => onAdd(trimmed) }]}>
-      <p>The new lane starts idle, on {laneModelText({ model: spec.model, session: null })} in its own worktree. Change its model, scope and limits in its settings.</p>
+      actions={[{ label: busy || adding ? 'Adding…' : 'Add lane', primary: true, disabled: !ok, closeOnClick: false, onClick: () => { void submit(); } }]}>
+      <p>{worktreeAvailable === null ? 'Checking the project folder…' : <>The new lane starts idle, on {laneModelText({ model: spec.model, session: null })} {worktreeAvailable ? 'in its own worktree' : 'in this project folder'}. Change its model, scope and limits in its settings.</>}</p>
       <TextInput label="Lane name" value={name} onChange={(e) => setName(e.currentTarget.value)}
         error={taken ? `A lane is already called ${trimmed}.` : undefined}
-        onKeyDown={(e) => { if (e.key === 'Enter' && ok) { onClose(); onAdd(trimmed); } }} />
+        onKeyDown={(e) => { if (e.key === 'Enter' && ok) { e.preventDefault(); void submit(); } }} />
+      {error && <p className="c-chan-err" role="alert">{error}</p>}
     </ConfirmSheet>
   );
 }
@@ -92,6 +109,8 @@ export function TeamBoard(props: TeamBoardProps) {
   const { team, dispatch, selectedLaneId, onSelectLane, onOpenTask, onOpenChat, onNewTeam, onTeamSettings, pendingEdits = [], onAnswerEdit } = props;
   const now = props.now ?? Date.now();
   const [overlay, setOverlay] = useState<Overlay>(null);
+  const [addingLane, setAddingLane] = useState(false);
+  const addingLaneRef = useRef(false);
   const [drop, setDrop] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<{ text: string; nonce: number } | null>(null);
   // Audit #12: the lane details' Message lands in the same composer as the lane menu's, addressed to that lane.
@@ -166,7 +185,7 @@ export function TeamBoard(props: TeamBoardProps) {
 
   const laneMenu = (l: Lane, anchor: HTMLElement) => {
     const ds = shown[l.id];
-    const held = ds === 'paused' || ds === 'stopped';
+    const held = laneCanResume(l, ds);
     const stopped = ds === 'stopped' ? 'already stopped' : undefined;
     setOverlay({ kind: 'menu', label: `${l.name} menu`, anchor, items: [
       { label: `Message ${l.name}`, sub: '@', onSelect: () => messageLane(l) },
@@ -189,7 +208,7 @@ export function TeamBoard(props: TeamBoardProps) {
     ...(t.laneId ? [{ label: 'Backlog', onSelect: () => dispatch({ kind: 'move_task', taskId: t.id, laneId: null }) }] : []),
   ] });
 
-  const addLane = () => setOverlay({ kind: 'add_lane' });
+  const addLane = () => { props.onCheckWorktree?.(); setOverlay({ kind: 'add_lane' }); };
   const working = team.lanes.filter((l) => l.taskId && shown[l.id] !== 'stopped').length;
   const handOverAll = () => setOverlay({ kind: 'confirm', title: `Hand over and stop every lane in ${team.name}?`,
     body: <>
@@ -239,16 +258,17 @@ export function TeamBoard(props: TeamBoardProps) {
   const editCard = (e: EditPrompt) => {
     const lane = team.lanes.find((l) => l.id === e.laneId);
     const script = e.tool === 'script_run';
-    const title = script ? `Run script ${typeof e.input?.name === 'string' ? e.input.name : ''}?`.replace(' ?', '?') : `Apply edit to ${e.path}`;
+    const git = isGitApproval(e.tool);
+    const title = git ? gitApprovalTitle(e.tool) : script ? `Run script ${typeof e.input?.name === 'string' ? e.input.name : ''}?`.replace(' ?', '?') : `Apply edit to ${e.path}`;
     return (
       <article key={e.id} className="c-inb" aria-label={title}>
         <div className="c-inb-who"><b>{lane?.name ?? 'Manager'}</b> asks{lane && <span className="c-rule-tag" data-tip={`lane permissions: ${modeLabel(lane.mode)}`}>lane permissions: {modeLabel(lane.mode)}</span>}</div>
         <b>{title}</b>
-        {script && <><p className="c-meta">This request applies only to this exact script and arguments. It expires 10 minutes after it was requested.</p><pre className="c-meta" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.patch}</pre></>}
+        {(script || git) && <><p className="c-meta">{script ? 'This request applies only to this exact script and arguments.' : 'This request applies only to this exact Git action.'} It expires 10 minutes after it was requested.</p><pre className="c-meta" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{e.patch}</pre></>}
         <div className="c-inb-acts">
           {onAnswerEdit && <>
-            <Button variant="filled" type="button" onClick={() => onAnswerEdit(e.id, 'Allowed')}>{script ? 'Allow once' : 'Allow'}</Button>
-            {lane && !script && <Button variant="default" type="button" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
+            <Button variant="filled" type="button" onClick={() => onAnswerEdit(e.id, 'Allowed')}>{script || git ? 'Allow once' : 'Allow'}</Button>
+            {lane && !script && !git && <Button variant="default" type="button" aria-label={`Allow, and let ${lane.name} edit without asking`} data-tip={`Allow, and let ${lane.name} edit without asking`}
  onClick={() => onAnswerEdit(e.id, 'Allowed, and this lane edits without asking')}>Allow all edits</Button>}
             <Button variant="default" type="button" onClick={() => onAnswerEdit(e.id, 'Rejected')}>Reject</Button>
           </>}
@@ -290,7 +310,7 @@ export function TeamBoard(props: TeamBoardProps) {
     const ds = shown[l.id];
     const ts = team.tasks.filter((t) => t.laneId === l.id && t.state !== 'backlog');
     const live = ts.filter((t) => t.state !== 'complete' || ts.length < 4);
-    const held = ds === 'paused' || ds === 'stopped';
+    const held = laneCanResume(l, ds);
     const waitingN = openInbox(team).filter((i) => i.laneId === l.id).length + edits.filter((e) => e.laneId === l.id).length;
     const capUsed = l.budget.limit > 0 && l.budget.used >= l.budget.limit;
     const provider = l.session?.model?.provider ?? ('provider' in l.model ? l.model.provider : undefined);
@@ -301,10 +321,10 @@ export function TeamBoard(props: TeamBoardProps) {
       // at once (crates/teams/src/commands.rs request_stop), so it has nothing to hand over; one stopped mid-task was cut off.
       : ds === 'stopped' ? (l.handover?.trim() ? `Stopped. Its last handover: ${l.handover.trim()}`
         : l.taskId ? 'Stopped mid-task, so it wrote no handover.' : 'Stopped. It had nothing in progress to hand over.')
-      : 'Idle. The manager gives it the next backlog item.';
+      : ds === 'running' ? 'Working on a message.' : 'Idle. The manager gives it the next backlog item.';
     const status = l.status && l.status.toLowerCase() !== STATE_LABEL[ds] ? l.status : '';
     return (
-      <section key={l.id} className="c-lane" aria-label={`Lane ${l.name}`} data-state={ds}
+      <section key={l.id} className="c-lane" aria-label={`Lane ${l.name}`} tabIndex={0} data-state={ds}
         data-selected={selectedLaneId === l.id} data-lit={seen.current[l.id] !== ds} data-drop={drop === l.id}
         onMouseOver={() => markSeen(l.id)} onFocus={() => markSeen(l.id)}
         onDragOver={(e) => { e.preventDefault(); if (drop !== l.id) setDrop(l.id); }}
@@ -383,7 +403,7 @@ export function TeamBoard(props: TeamBoardProps) {
       </div>
       <div className="c-board-body">
         <div className="c-lanes">
-          <section className="c-lane c-lane-mgr" aria-label="Manager">
+          <section className="c-lane c-lane-mgr" aria-label="Manager" tabIndex={0}>
             <div className="c-lh">{team.manager && onOpenChat
               ? <button type="button" className="c-lname" data-tip="Open the manager's chat" onClick={() => onOpenChat(team.manager!.id, `${team.name} · Manager`, team.manager!.projectId ?? team.projectId)}>Manager</button>
               : <span className="c-lname">Manager</span>}</div>
@@ -395,6 +415,12 @@ export function TeamBoard(props: TeamBoardProps) {
             {planPending && <div className="c-lnote">The plan to approve is in the team channel.</div>}
             {mst === 'plan_stopped' && <div className="c-lnote">The Manager stopped without a plan. Request a new plan in the team channel.</div>}
             {open.map(inboxCard)}
+            {team.inbox.filter((item) => item.reviewRecovery).map((item) => <article className="c-inb" key={`recovery:${item.id}`}>
+              <b>Check the interrupted review</b>
+              <p>Tiller has not confirmed the review outcome yet. No second request was sent. Inspect the reviewer session before continuing.</p>
+              {onOpenChat && item.reviewRecovery!.projectId && <Button type="button" variant="default" onClick={() => onOpenChat(item.reviewRecovery!.reviewer, 'Interrupted review', item.reviewRecovery!.projectId!)}>Open reviewer</Button>}
+              {!item.reviewRecovery!.projectId && <p>The reviewer project is unavailable. Reopen it before inspecting the session.</p>}
+            </article>)}
             {edits.map(editCard)}
             {team.tasks.map((task) => {
               const retry = task.editApproval ? retryTaskCommand(team, task) : null;
@@ -419,7 +445,7 @@ export function TeamBoard(props: TeamBoardProps) {
  disabled={!team.lanes.length} onClick={(e) => assignMenu(t, e.currentTarget)}>Assign <Icon name="down" /></Button>
               </div>
             ))}
-            {!backlog.length && <div className="c-lnote">Empty. The manager reads more from the work source each hour.</div>}
+            {!backlog.length && <div className="c-lnote">No tasks in the backlog.</div>}
             <div className="c-sect"><span>Standing jobs</span></div>
             {team.jobs.map((j) => <div key={j} className="c-job"><i />{JOBS.find((x) => x.id === j)?.label ?? j}</div>)}
             {!team.jobs.length && <div className="c-lnote">None.</div>}
@@ -431,8 +457,13 @@ export function TeamBoard(props: TeamBoardProps) {
           onOpenManager={team.manager && onOpenChat ? () => onOpenChat(team.manager!.id, `${team.name} · Manager`, team.manager!.projectId ?? team.projectId) : undefined} />
       </div>
       {overlay?.kind === 'menu' && <TeamMenu label={overlay.label} items={overlay.items} anchor={overlay.anchor} onClose={close} />}
-      {overlay?.kind === 'add_lane' && <AddLaneSheet team={team} onClose={close}
-        onAdd={(name) => dispatch({ kind: 'add_lane', spec: { ...nextLaneSpec(team), name } })} />}
+      {overlay?.kind === 'add_lane' && <AddLaneSheet team={team} worktreeAvailable={props.worktreeAvailable === undefined ? false : props.worktreeAvailable} adding={addingLane} onClose={close}
+        onAdd={async (name) => {
+          if (addingLaneRef.current) return;
+          addingLaneRef.current = true; setAddingLane(true);
+          try { await dispatch({ kind: 'add_lane', spec: { ...nextLaneSpec(team, props.worktreeAvailable === true), name } }); }
+          finally { addingLaneRef.current = false; setAddingLane(false); }
+        }} />}
       {overlay?.kind === 'confirm' && <ConfirmSheet title={overlay.title} actions={overlay.actions} onClose={close}>{overlay.body}</ConfirmSheet>}
     </div>
   );

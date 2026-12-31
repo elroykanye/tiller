@@ -27,7 +27,7 @@ export function CommentBox({ comment, onDelete, busy = false, where = false }: {
   );
 }
 
-export const FILE_LETTER = { modified: 'M', added: 'A', deleted: 'D' } as const;
+export const FILE_LETTER = { modified: 'M', added: 'A', deleted: 'D', changed: '•' } as const;
 
 /** Unmeasured counts read as a dash, never as zero. */
 export function FileCounts({ added, removed }: { added: number | null; removed: number | null }) {
@@ -39,7 +39,7 @@ export function FileCounts({ added, removed }: { added: number | null; removed: 
 // A changed file as the prototype .rf row: the status letter, the path (its end kept in view) and the line counts, on one line.
 // The side panel and the Changes tab list draw the same row.
 export function FileRow({ status, path, added, removed }: { status: keyof typeof FILE_LETTER; path: string; added: number | null; removed: number | null }) {
-  return <><span className="c-rf-b" data-status={status}>{FILE_LETTER[status]}</span>{' '}<span className="c-rf-name" data-tip={path}><bdi>{path}</bdi></span>{' '}<FileCounts added={added} removed={removed} /></>;
+  return <><span className="c-rf-b" data-status={status} aria-label={status === 'changed' ? 'Changed; file status not measured' : undefined}>{FILE_LETTER[status]}</span>{' '}<span className="c-rf-name" data-tip={path}><bdi>{path}</bdi></span>{' '}<FileCounts added={added} removed={removed} /></>;
 }
 
 export function ChangesView({ changes, branch, applied, reviewing, onReview, initialPath = null, comments = [], onAddComment, onDeleteComment, onSendComments, sendingComments = false }: {

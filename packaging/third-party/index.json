@@ -1,5 +1,20 @@
 {
   "cargo": {
+    "alloc-stdlib@0.3.0": {
+      "files": [{ "file": "alloc-stdlib-0.3.0.txt", "origin": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE" }]
+    },
+    "dlopen2@0.8.2": {
+      "files": [{ "file": "dlopen2.txt", "origin": "https://github.com/OpenByteDev/dlopen2/blob/cc80e4a0a90d499b677fdf7743699b4b3a43a989/LICENSE" }]
+    },
+    "dlopen2_derive@0.4.3": {
+      "files": [{ "file": "dlopen2.txt", "origin": "https://github.com/OpenByteDev/dlopen2/blob/cc80e4a0a90d499b677fdf7743699b4b3a43a989/LICENSE" }]
+    },
+    "libappindicator-sys@0.10.0": {
+      "files": [{ "file": "libappindicator-0.10.0-mit.txt", "origin": "https://docs.rs/crate/libappindicator/0.10.0/source/LICENSE-MIT (same upstream revision)" }]
+    },
+    "selectors@0.41.0": {
+      "files": [{ "file": "mpl-2.0.txt", "origin": "https://www.mozilla.org/en-US/MPL/2.0/" }]
+    },
     "include_dir@0.7.4": {
       "files": [
         {

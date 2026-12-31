@@ -317,6 +317,61 @@ pub(super) async fn docker_images(
     }
     Ok(Json(json!({"images":images})))
 }
+// This read-only annotation never changes the approval or delivery fence.
+fn annotate_premium_review_recovery(team: &mut Value, registry: &tiller_native_sessions::Registry, _project: &str) {
+    if let Some(inbox) = team["inbox"].as_array_mut() {
+        for item in inbox {
+            if item["kind"] != "premium_review" || item["admission"]["state"] != "active" { continue; }
+            let Some(reviewer) = item["admission"]["reviewer"].as_str().map(str::to_owned) else { continue };
+            let Ok(dir) = registry.directory(&reviewer) else { continue };
+            let intent = fs::read(dir.join("premium-dispatch-intent.json")).ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if dir.join("premium-recovery-notified").is_file()
+                && intent.as_ref().is_some_and(|saved| saved["version"] == 1
+                    && saved["reviewer"] == reviewer && saved["decision"] == item["id"]
+                    && saved["delivery"] == item["admission"]["delivery"]
+                    && saved["head"] == item["admission"]["head"]
+                    && saved["provider"] == item["admission"]["model"]["provider"]
+                    && saved["model"] == item["admission"]["model"]["id"]) {
+                let project_id = fs::read_to_string(dir.join("project-id")).ok().filter(|id| !id.is_empty());
+                item["reviewRecovery"] = json!({"reviewer":reviewer,"projectId":project_id});
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod premium_recovery_view_tests {
+    use super::*;
+
+    #[test]
+    fn marker_is_visible_only_while_its_approval_is_active() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(temp.path());
+        let session = registry.create(temp.path()).unwrap();
+        registry.bind_project(&session.id, "p").unwrap();
+        let mut team = json!({"inbox":[{"id":"decision","kind":"premium_review","admission":{"state":"active","reviewer":session.id,"delivery":"peer:reviewer","head":"head","model":{"provider":"openai-codex","id":"model"}}}]});
+        annotate_premium_review_recovery(&mut team, &registry, "p");
+        assert!(team["inbox"][0]["reviewRecovery"].is_null());
+        let dir = registry.directory(&session.id).unwrap();
+        fs::write(dir.join("premium-recovery-notified"), "").unwrap();
+        fs::write(dir.join("premium-dispatch-intent.json"), json!({"version":1,"reviewer":session.id,"decision":"decision","delivery":"peer:reviewer","head":"head","provider":"openai-codex","model":"model"}).to_string()).unwrap();
+        let mut later = team.clone();
+        later["inbox"][0]["id"] = json!("different-decision");
+        annotate_premium_review_recovery(&mut later, &registry, "p");
+        assert!(later["inbox"][0]["reviewRecovery"].is_null());
+        annotate_premium_review_recovery(&mut team, &registry, "p");
+        assert_eq!(team["inbox"][0]["reviewRecovery"]["reviewer"], session.id);
+        fs::remove_file(dir.join("project-id")).unwrap();
+        let mut missing_project = team.clone();
+        annotate_premium_review_recovery(&mut missing_project, &registry, "other-project");
+        assert!(missing_project["inbox"][0]["reviewRecovery"]["projectId"].is_null());
+        let mut settled = json!({"inbox":[{"kind":"premium_review","admission":{"state":"settled","reviewer":session.id}}]});
+        annotate_premium_review_recovery(&mut settled, &registry, "p");
+        assert!(settled["inbox"][0]["reviewRecovery"].is_null());
+    }
+}
+
 pub(super) async fn snapshot(
     State(app): State<Arc<App>>,
     Path(project): Path<String>,
@@ -388,6 +443,7 @@ pub(super) async fn snapshot(
         .collect();
     let wake_processes = app.native_wake_processes.lock().await.clone();
     for team in board["teams"].as_array_mut().unwrap() {
+        annotate_premium_review_recovery(team, &registry, &project);
         if team["planningStopped"] != true
             && let Some(channel) = team["channel"].as_array_mut()
         {
@@ -502,7 +558,7 @@ pub(super) async fn snapshot(
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     );
     let data = app.data.lock().await;
-    board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":chat_titles::of_run(&data,r),"status":r.status,"baseBranch":r.base_branch,"baseRevision":r.base_revision,"reviewPending":r.review_pending,"review":r.review_receipt.as_ref().map(|x|x.verdict.clone())})).collect::<Vec<_>>());
+    board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":chat_titles::of_run(&data,r),"status":r.status,"initialGeneration":r.initial_generation,"importedInterruption":data.chats.iter().any(|chat| chat.id == r.chat_id && chat.imported_interruption.is_some()) && data.runs.iter().rev().find(|candidate| candidate.chat_id == r.chat_id).is_some_and(|latest| latest.id == r.id),"baseBranch":r.base_branch,"baseRevision":r.base_revision,"reviewPending":r.review_pending,"review":r.review_receipt.as_ref().map(|x|x.verdict.clone())})).collect::<Vec<_>>());
     Ok(Json(board))
 }
 
@@ -537,6 +593,106 @@ fn resolve_starter_models(board: &mut Value, catalog: &Value) {
 #[cfg(test)]
 mod starter_model_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn premium_settlement_replays_after_checkpoint_changes_without_a_second_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("project"); fs::create_dir(&work).unwrap();
+        let runner = Runner::open(&tmp.path().join("runtime"), "tiller://app".into()).unwrap();
+        let app = &runner.app; let registry = app.engine.native_registry();
+        let author = registry.create(&work).unwrap(); let reviewer = registry.create(&work).unwrap();
+        registry.bind_project(&author.id, "project").unwrap(); registry.bind_project(&reviewer.id, "project").unwrap();
+        let dir = registry.directory(&reviewer.id).unwrap();
+        let manager = "manager"; let key = format!("peer:{}", reviewer.id);
+        let nonce = Uuid::new_v4().to_string(); let epoch = Uuid::new_v4().to_string(); let operation = Uuid::new_v4().to_string();
+        let point = json!({"entryId":"checkpoint","commit":"head","cwd":work,"sessionId":author.id});
+        let scope = chat_workflow::TeamReviewScope { manager:manager.into(), team_project:"project".into(), team:"team".into(),
+            task:"task".into(), checkpoint:"checkpoint".into(), head:"head".into(), ticket:"task".into(),
+            target_project:"project".into(), reviewer:reviewer.id.clone(), delivery:key.clone(), exact_model:Some("approved".into()),
+            exact_provider:Some("claude-code-cli".into()), premium_decision:Some("decision".into()) };
+        fs::write(dir.join("team-review.json"), serde_json::to_vec(&scope).unwrap()).unwrap();
+        assert!(reserve_premium_review_start(app, &reviewer.id).unwrap());
+        assert!(reserve_premium_review_start(app, &reviewer.id).is_err(), "a second owner must not be reserved");
+        let intent: Value = serde_json::from_slice(&fs::read(dir.join("premium-dispatch-intent.json")).unwrap()).unwrap();
+        assert_eq!(intent["decision"], "decision");
+        assert_eq!(intent["reviewer"], reviewer.id);
+        undo_unstarted_premium_review(app, &reviewer.id).unwrap();
+        assert!(reserve_premium_review_start(app, &reviewer.id).unwrap(), "a proven failed spawn may be attempted again");
+        let delivery = json!({"type":"custom_message","customType":"tiller.delivery","id":"delivery","parentId":null,
+            "details":{"key":key,"source":manager,"tillerMailNonce":nonce}});
+        let terminal = json!({"type":"message","id":"terminal","parentId":"delivery","message":{"role":"assistant",
+            "provider":"claude-code-cli","model":"approved","stopReason":"stop"}});
+        let transcript = [json!({"type":"session","id":reviewer.id,"cwd":work}),delivery.clone(),terminal];
+        fs::write(dir.join(format!("fixture_{}.jsonl",reviewer.id)), transcript.iter().map(|row|format!("{row}\n")).collect::<String>()).unwrap();
+        let saved = json!({"version":1,"operation":"delivery_settled","session":reviewer.id,"entry":"terminal","deliveryEntry":"delivery",
+            "key":key,"nonce":nonce,"epoch":epoch,"request":"request","args":{"key":key,"delivery_entry":"delivery","aborted":false}});
+        let observed = json!({"version":1,"session":reviewer.id,"key":key,"nonce":nonce,"operationId":operation});
+        let started = observed.clone();
+        let admission = json!({"version":1,"session":reviewer.id,"key":key,"nonce":nonce,"epoch":epoch});
+        let completed = json!({"version":1,"session":reviewer.id,"key":key,"nonce":nonce,"request":"request"});
+        let recovery = dir.join("mail/recovery"); fs::create_dir_all(&recovery).unwrap();
+        let kh = format!("{:x}", Sha256::digest(key.as_bytes())); let rh = format!("{:x}", Sha256::digest(b"request"));
+        for (name, value) in [(format!("settlement-{rh}.json"),&saved),(format!("completed-{rh}.json"),&completed),
+            (format!("admission-{kh}.json"),&admission),(format!("observed-{kh}.json"),&observed),(format!("started-{kh}.json"),&started)] {
+            fs::write(recovery.join(name), value.to_string()).unwrap();
+        }
+        let store = Store::open(&app.runtime.join("teams")).unwrap();
+        let team = json!({"id":"team","revision":1,"state":"active","manager":{"id":manager},"limits":{"timezone":"UTC"},
+            "budget":{},"lanes":[],"channel":[],"tasks":[{"id":"task","state":"ready_for_review","checkpoint":point}],
+            "inbox":[{"id":"decision","kind":"premium_review","sessionId":manager,"taskId":"task","status":"answered",
+                "admission":{"state":"active","reviewer":reviewer.id,"delivery":key,"head":"head","model":{"provider":"claude-code-cli","id":"approved"}}}]});
+        let db = rusqlite::Connection::open(app.runtime.join("teams/teams-v1.sqlite3")).unwrap();
+        db.execute("INSERT INTO teams VALUES(?,?,?)",rusqlite::params!["project","team",team.to_string()]).unwrap();
+        assert_eq!(premium_review_dispatch_ready(app, &reviewer.id).await.unwrap(), Some(key.clone()), "a previous start can only recover");
+        let mut forged = observed.clone(); forged["operationId"] = json!(Uuid::new_v4().to_string());
+        fs::write(recovery.join(format!("observed-{kh}.json")), forged.to_string()).unwrap();
+        assert!(release_premium_review(app, &reviewer.id, &saved, &delivery, &forged).is_err());
+        assert_eq!(store.team("project","team").unwrap()["inbox"][0]["admission"]["state"],"active");
+        fs::write(recovery.join(format!("observed-{kh}.json")), observed.to_string()).unwrap();
+        assert!(release_premium_review(app, &reviewer.id, &saved, &delivery, &observed).unwrap());
+        let mut changed = store.team("project","team").unwrap(); changed["tasks"][0]["checkpoint"]["commit"] = json!("new-head");
+        db.execute("UPDATE teams SET data=? WHERE project='project' AND id='team'",[changed.to_string()]).unwrap();
+        assert!(release_premium_review(app, &reviewer.id, &saved, &delivery, &observed).unwrap());
+        assert_eq!(premium_review_dispatch_ready(app, &reviewer.id).await.unwrap(), Some(key.clone()), "settled work can only clean up");
+        assert_eq!(store.team("project","team").unwrap()["inbox"][0]["admission"]["state"],"settled");
+    }
+
+    #[test]
+    fn premium_release_rejects_forged_or_mismatched_settlement() {
+        let nonce = "00000000-0000-0000-0000-000000000001";
+        let operation = "00000000-0000-0000-0000-000000000002";
+        let epoch = "00000000-0000-0000-0000-000000000004";
+        let saved = json!({"version":1,"operation":"delivery_settled","session":"reviewer","key":"peer:reviewer","nonce":nonce,"epoch":epoch,"request":"request","deliveryEntry":"delivery","args":{"key":"peer:reviewer","delivery_entry":"delivery","aborted":false}});
+        let delivery = json!({"type":"custom_message","customType":"tiller.delivery","id":"delivery","details":{"key":"peer:reviewer","source":"manager","tillerMailNonce":nonce}});
+        let observed = json!({"version":1,"session":"reviewer","key":"peer:reviewer","nonce":nonce,"operationId":operation});
+        let started = observed.clone();
+        let admission = json!({"version":1,"session":"reviewer","key":"peer:reviewer","nonce":nonce,"epoch":epoch});
+        let completed = json!({"version":1,"session":"reviewer","key":"peer:reviewer","nonce":nonce,"request":"request"});
+        let check = |s:&Value,d:&Value,o:&Value,t:&Value,a:&Value,c:&Value| matching_premium_evidence("reviewer","manager","peer:reviewer",s,d,o,t,a,c);
+        assert!(check(&saved,&delivery,&observed,&started,&admission,&completed));
+        for (which, field) in [(0,"nonce"),(1,"id"),(2,"operationId"),(3,"operationId"),(4,"key"),(5,"request")] {
+            let mut rows = [saved.clone(),delivery.clone(),observed.clone(),started.clone(),admission.clone(),completed.clone()];
+            rows[which][field] = if field == "operationId" { json!("00000000-0000-0000-0000-000000000003") } else { json!("forged") };
+            assert!(!check(&rows[0],&rows[1],&rows[2],&rows[3],&rows[4],&rows[5]));
+        }
+    }
+
+    #[test]
+    fn gateway_review_uses_only_a_configured_available_independent_model() {
+        let author = tiller_teams::Model { provider: "opencode-go".into(), id: "deepseek-v4.1-flash".into() };
+        let mut team = json!({"lanes":[
+            {"model":{"provider":"opencode-go","id":"deepseek-v4.1-flash"}},
+            {"model":{"provider":"opencode-go","id":"glm-5.3"}},
+            {"model":{"provider":"openai-codex","id":"premium"}}
+        ]});
+        let available = vec![json!({"provider":"opencode-go","id":"glm-5.3"}), json!({"provider":"openai-codex","id":"premium"})];
+        let reviewer = configured_gateway_reviewer(&team, &author, &available).unwrap();
+        assert_eq!(reviewer.provider, "opencode-go");
+        assert_eq!(reviewer.id, "glm-5.3");
+        assert!(configured_gateway_reviewer(&team, &author, &[available[1].clone()]).unwrap_err().contains("No premium provider"));
+        team["lanes"][1]["model"]["id"] = json!("unknown");
+        assert!(configured_gateway_reviewer(&team, &author, &available).is_err());
+    }
 
     #[test]
     fn starter_models_use_pi_defaults_and_leave_unknown_and_saved_models_alone() {
@@ -650,26 +806,20 @@ mod starter_model_tests {
     }
 
     #[tokio::test]
-    async fn the_opposite_vendor_of_another_provider_is_a_connected_subscription() {
+    async fn another_provider_never_silently_switches_to_a_subscription() {
         let runtime = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
         let team = json!({"managerModel":{"provider":"openrouter","id":"vendor/large"},"tasks":[],"lanes":[]});
         let lane = json!({"id":"review","model":{"strategy":"opposite_vendor"}});
-        for (catalog, expected) in [
-            (
-                json!({"gpt":["g"],"default_gpt":"g","claude":["c"],"default_claude":"c"}),
-                "openai-codex",
-            ),
-            (
-                json!({"gpt":[],"default_gpt":"","claude":["c"],"default_claude":"c"}),
-                "claude-code-cli",
-            ),
+        for catalog in [
+            json!({"gpt":["g"],"default_gpt":"g","claude":["c"],"default_claude":"c"}),
+            json!({"gpt":[],"default_gpt":"","claude":["c"],"default_claude":"c"}),
         ] {
             *runner.app.model_catalog.lock().await = Some((std::time::Instant::now(), catalog));
-            let model = desired_model(&runner.app, &team, Some(&lane))
+            let problem = desired_model(&runner.app, &team, Some(&lane))
                 .await
-                .unwrap();
-            assert_eq!(model.provider, expected);
+                .unwrap_err();
+            assert!(problem.contains("no premium provider was started"));
         }
     }
 
@@ -693,6 +843,119 @@ mod starter_model_tests {
 #[cfg(test)]
 mod channel_reply_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dispatcher_binds_only_an_undelivered_legacy_claim() {
+        for evidence in [false, true] {
+            let runtime = tempfile::tempdir().unwrap();
+            let project_dir = tempfile::tempdir().unwrap();
+            let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+            let registry = runner.app.engine.native_registry();
+            let session = registry.create(project_dir.path()).unwrap();
+            let claim = Uuid::new_v4().to_string();
+            let team_id = Uuid::new_v4().to_string();
+            let task_id = Uuid::new_v4().to_string();
+            let lane_id = Uuid::new_v4().to_string();
+            let team = json!({"id":team_id,"state":"active","source":{"kind":"conversation"},"plan":null,"revision":1,
+                "limits":{"timezone":"UTC"},"budget":{"used":0,"limit":0},"channel":[],
+                "lanes":[{"id":lane_id,"state":"running","taskId":task_id,"budget":{"used":0,"limit":0},"session":{"id":session.id}}],
+                "tasks":[{"id":task_id,"state":"running","laneId":lane_id,"claim":claim,"claimProtocol":"supervised-v1"}]});
+            let root = runtime.path().join("teams");
+            Store::open(&root).unwrap();
+            rusqlite::Connection::open(root.join("teams-v1.sqlite3"))
+                .unwrap()
+                .execute(
+                    "INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                    rusqlite::params!["project", team_id, team.to_string()],
+                )
+                .unwrap();
+            if evidence {
+                let dir = registry.directory(&session.id).unwrap();
+                fs::write(dir.join(format!("unknown-launch-{claim}")), b"unknown").unwrap();
+            }
+            let project = serde_json::from_value(
+                json!({"id":"project","name":"Project","root":project_dir.path()}),
+            )
+            .unwrap();
+            dispatch(&runner.app, &project, &team).await.unwrap();
+            let saved = Store::open(&root)
+                .unwrap()
+                .team("project", &team_id)
+                .unwrap();
+            if evidence {
+                assert!(saved["tasks"][0]["operatorOrigin"].is_null());
+                assert_eq!(saved["tasks"][0]["unknownClaim"], claim);
+            } else {
+                assert_eq!(
+                    saved["tasks"][0]["operatorOrigin"],
+                    format!("team-task:{task_id}")
+                );
+                assert_eq!(saved["tasks"][0]["claim"], claim);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_origin_recovery_refuses_any_delivery_or_launch_evidence() {
+        let claim = Uuid::new_v4().to_string();
+        let key = format!("peer:{claim}");
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        for kind in [
+            "none",
+            "mail",
+            "receipt",
+            "held",
+            "admission",
+            "settlement",
+            "disposition",
+            "launch",
+            "archive",
+            "reservation",
+            "unresolved",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let registry = tiller_native_sessions::Registry::at(root.path());
+            let session = registry.create(root.path()).unwrap();
+            let dir = registry.directory(&session.id).unwrap();
+            let mail = dir.join("mail");
+            let recovery = mail.join("recovery");
+            fs::create_dir_all(&recovery).unwrap();
+            fs::create_dir_all(mail.join("held")).unwrap();
+            let evidence = match kind {
+                "mail" => Some((
+                    mail.join(tiller_native_sessions::mail_filename::envelope(&key)),
+                    "{}",
+                )),
+                "receipt" => Some((
+                    mail.join(tiller_native_sessions::mail_filename::receipt(&key)),
+                    "{}",
+                )),
+                "held" => Some((
+                    mail.join("held")
+                        .join(tiller_native_sessions::mail_filename::envelope(&key)),
+                    "{}",
+                )),
+                "admission" => Some((recovery.join(format!("admission-{digest}.json")), "{}")),
+                "settlement" => Some((recovery.join("settlement-fixture.json"), "{}")),
+                "disposition" => {
+                    Some((recovery.join(format!("no-redelivery-{digest}.json")), "{}"))
+                }
+                "reservation" => Some((dir.join("claim-reservation.json"), "{}")),
+                "launch" => Some((dir.join(format!("unknown-launch-{claim}")), "unknown")),
+                "archive" => Some((dir.join(format!("claim-attempt-{claim}-old.json")), "{}")),
+                "unresolved" => Some((dir.join("admission-unresolved.json"), "{}")),
+                _ => None,
+            };
+            if let Some((path, contents)) = evidence {
+                fs::write(path, contents).unwrap();
+            }
+            assert_eq!(
+                legacy_origin_evidence_clear(&registry, &session.id, &dir, &claim).unwrap_or(false),
+                kind == "none",
+                "{kind}"
+            );
+        }
+    }
 
     #[test]
     fn cross_project_reply_requires_the_exact_live_team_assignment() {
@@ -836,6 +1099,17 @@ mod channel_reply_tests {
             "old-plan"
         );
         assert_eq!(task_origin(&team, &json!({})), "new-plan");
+        assert_eq!(
+            task_origin(&team, &json!({"operatorOrigin":"team-task:one"})),
+            "team-task:one"
+        );
+        assert_eq!(
+            task_origin(
+                &team,
+                &json!({"planEntryId":"old-plan","operatorOrigin":"team-task:one"})
+            ),
+            "old-plan"
+        );
     }
 }
 #[derive(Deserialize)]
@@ -1196,14 +1470,7 @@ pub(super) async fn command(
                     .directory(session)
                     .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?
                     .join("writer.lock");
-                use std::os::unix::fs::OpenOptionsExt;
-                let writer = fs::File::options()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(path)
+                let writer = tiller_native_sessions::open_session_lock(&path)
                     .map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
                 if !writer
                     .metadata()
@@ -1450,21 +1717,36 @@ fn platform(model: &tiller_teams::Model) -> Result<&str, String> {
     }
 }
 
-/// The subscription an independent review of this model runs on: the other one, or for any other provider the first
-/// one Pi has a model for.
-fn opposite(author: &tiller_teams::Model, catalog: Option<&Value>) -> Result<&'static str, String> {
+/// A relative subscription review never silently changes a third-party provider to a paid account.
+fn opposite(author: &tiller_teams::Model, _catalog: Option<&Value>) -> Result<&'static str, String> {
     Ok(match platform(author)? {
         "GPT" => "Claude",
         "Claude" => "GPT",
-        _ => {
-            let gpt = catalog.is_none_or(|value| {
-                value["gpt"]
-                    .as_array()
-                    .is_some_and(|models| !models.is_empty())
-            });
-            if gpt { "GPT" } else { "Claude" }
-        }
+        _ => return Err("Choose an exact review model before starting; no premium provider was started.".into()),
     })
+}
+
+fn configured_gateway_reviewer(
+    team: &Value,
+    author: &tiller_teams::Model,
+    available: &[Value],
+) -> Result<tiller_teams::Model, String> {
+    let mut choices = Vec::new();
+    for lane in team["lanes"].as_array().into_iter().flatten() {
+        let Ok(candidate) = serde_json::from_value::<tiller_teams::Model>(lane["model"].clone()) else { continue };
+        if !super::team_pulls::is_opencode_go(&candidate.provider)
+            || !super::team_pulls::opposite_vendor((&author.provider, Some(&author.id)), (&candidate.provider, Some(&candidate.id)))
+            || !available.iter().any(|row| row["provider"] == candidate.provider && row["id"] == candidate.id)
+        {
+            continue;
+        }
+        if !choices.contains(&candidate) { choices.push(candidate); }
+    }
+    if choices.len() == 1 {
+        Ok(choices.remove(0))
+    } else {
+        Err("Choose one available independent OpenCode Go review model in the team settings. No premium provider was started.".into())
+    }
 }
 
 fn record(
@@ -1750,6 +2032,9 @@ async fn bind(
         "team_draft_outbound",
         "team_jira_options",
     ];
+    if environment != "docker" {
+        tools.extend(["vince_project_context", "vince_task_status", "vince_validate_task"]);
+    }
     if lane.is_none() {
         // Fresh reviewer children inherit this profile; review_record itself
         // still checks that the caller is a reviewer with an exact commit.
@@ -1976,7 +2261,6 @@ fn claim_recovery_guards<'a>(
     fs::File,
     fs::File,
 )> {
-    use std::os::unix::fs::OpenOptionsExt;
     let wakes = app.native_wakes.lock().unwrap_or_else(|e| e.into_inner());
     if wakes.contains_key(session) {
         return None;
@@ -1984,25 +2268,17 @@ fn claim_recovery_guards<'a>(
     // Recovery may inspect an unresolved marker, but must leave it in place.
     // Holding the raw lock only permits recording an unknown outcome; it is
     // never proof that a detached descendant has stopped.
-    let admission = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(registry.directory(session).ok()?.join("admission.lock"))
-        .ok()?;
+    let admission = tiller_native_sessions::open_session_lock(
+        &registry.directory(session).ok()?.join("admission.lock"),
+    )
+    .ok()?;
     if !admission.metadata().ok()?.is_file() || admission.try_lock().is_err() {
         return None;
     }
-    let writer = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(registry.directory(session).ok()?.join("writer.lock"))
-        .ok()?;
+    let writer = tiller_native_sessions::open_session_lock(
+        &registry.directory(session).ok()?.join("writer.lock"),
+    )
+    .ok()?;
     if !writer.metadata().ok()?.is_file() || writer.try_lock().is_err() {
         return None;
     }
@@ -2190,20 +2466,75 @@ fn has_pending_settlement(dir: &FsPath, key: &str) -> io::Result<bool> {
     }
 }
 
-fn read_claim_evidence(path: &FsPath) -> Option<Vec<u8>> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+// Called only while holding the wake, admission and writer guards. An old
+// claim may be given an origin only when every durable delivery signal is absent.
+fn legacy_origin_evidence_clear(
+    registry: &tiller_native_sessions::Registry,
+    session: &str,
+    dir: &FsPath,
+    claim: &str,
+) -> io::Result<bool> {
+    if Uuid::parse_str(claim).is_err() {
+        return Ok(false);
     }
-    let mut bytes = Vec::new();
-    file.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= 1024 * 1024).then_some(bytes)
+    let key = format!("peer:{claim}");
+    let mail = dir
+        .join("mail")
+        .join(tiller_native_sessions::mail_filename::envelope(&key));
+    let paths = [
+        mail.clone(),
+        mail.with_extension("received"),
+        dir.join("mail/held")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
+        dir.join("mail/held")
+            .join(tiller_native_sessions::mail_filename::receipt(&key)),
+        dir.join(format!("claim-attempt-{claim}.json")),
+        dir.join(format!("unknown-launch-{claim}")),
+        dir.join(format!("claim-cleanup-{claim}.json")),
+        dir.join("claim-reservation.json"),
+        dir.join("admission-unresolved.json"),
+    ];
+    for path in paths {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    let archived = format!("claim-attempt-{claim}-");
+    for entry in fs::read_dir(dir)? {
+        if entry?.file_name().to_string_lossy().starts_with(&archived) {
+            return Ok(false);
+        }
+    }
+    if registry.no_redelivery(session, &key)?
+        || claim_has_admission(dir, &key)?
+        || has_pending_settlement(dir, &key)?
+    {
+        return Ok(false);
+    }
+    Ok(!registry
+        .entries(session)?
+        .iter()
+        .any(|entry| entry["customType"] == "tiller.delivery" && entry["details"]["key"] == key))
+}
+
+fn read_claim_evidence(path: &FsPath) -> Option<Vec<u8>> {
+    tiller_native_sessions::read_single_link_limited(path, 1024 * 1024).ok()
+}
+
+#[test]
+fn claim_evidence_rejects_a_hard_linked_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let evidence = dir.path().join("evidence.json");
+    let alias = dir.path().join("alias.json");
+    fs::write(&evidence, b"receipt").unwrap();
+    assert_eq!(
+        read_claim_evidence(&evidence).as_deref(),
+        Some(&b"receipt"[..])
+    );
+    fs::hard_link(&evidence, &alias).unwrap();
+    assert!(read_claim_evidence(&evidence).is_none());
 }
 
 fn verified_claim_cleanup(app: &App, session: &str, claim: &str) -> Option<String> {
@@ -2217,7 +2548,10 @@ fn verified_claim_cleanup(app: &App, session: &str, claim: &str) -> Option<Strin
     let admission: Value = serde_json::from_slice(&admission_bytes).ok()?;
     let nonce = admission["nonce"].as_str()?;
     Uuid::parse_str(nonce).ok()?;
-    let envelope_bytes = read_claim_evidence(&dir.join("mail").join(format!("{key}.json")))?;
+    let envelope_bytes = read_claim_evidence(
+        &dir.join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
+    )?;
     let intent: Value = serde_json::from_slice(&read_claim_evidence(
         &dir.join(format!("claim-attempt-{claim}.json")),
     )?)
@@ -2367,6 +2701,35 @@ pub(super) fn active_lane_claim(app: &App, session: &str) -> Result<Option<Strin
     Ok(Some(claim.to_owned()))
 }
 
+/// Called with the decision, admission, and writer guards held, before a new
+/// helper is prepared. Keep the exact claim unresolved rather than retrying a
+/// missing directory or asserting that any earlier work was stopped.
+#[cfg(target_os = "linux")]
+pub(super) fn block_missing_lane_folder(app: &App, session: &str, claim: &str) -> Result<(), String> {
+    if active_lane_claim(app, session)?.as_deref() != Some(claim) {
+        return Err("The lane assignment changed.".into());
+    }
+    let (binding, team) = member(app, session)?;
+    let lane_id = binding.lane.as_deref().ok_or("This session is not a lane.")?;
+    let lane = team["lanes"].as_array().into_iter().flatten()
+        .find(|lane| lane["id"] == lane_id && lane["session"]["id"] == session)
+        .ok_or("The lane session changed.")?;
+    let task_id = lane["taskId"].as_str().ok_or("The lane assignment changed.")?;
+    let key = format!("peer:{claim}");
+    let registry = app.engine.native_registry();
+    let entries = registry.entries(session).map_err(|_| "Could not read the lane history.")?;
+    let entry = entries.iter().rev()
+        .find(|row| row["customType"] == "tiller.delivery" && row["details"]["key"] == key)
+        .and_then(|row| row["id"].as_str()).map(str::to_owned);
+    record(app, &binding.project, &binding.team, &format!("missing-lane-folder-{claim}"),
+        tiller_teams::RuntimeEvent::ClaimOutcomeUnknown {
+            lane_id: lane_id.into(), session_id: session.into(), task_id: task_id.into(),
+            claim: claim.into(), received_entry: entry,
+            reason: Some("The lane's working folder is missing. Earlier work may have changed the project or still be running. Inspect the lane and restore its folder before deciding how to continue; Tiller has not resent this assignment.".into()),
+        })?;
+    Ok(())
+}
+
 /// Startup only: preserve a received claim whose writer was lost as unknown.
 /// A missing owner alone cannot prove that the writer's descendants have exited.
 async fn recover_interrupted(app: &App) {
@@ -2467,7 +2830,10 @@ async fn recover_interrupted(app: &App) {
             {
                 continue;
             }
-            match fs::read(dir.join("mail").join(format!("{key}.received"))) {
+            match fs::read(
+                dir.join("mail")
+                    .join(tiller_native_sessions::mail_filename::receipt(&key)),
+            ) {
                 Ok(bytes) => {
                     let Ok(receipt) = serde_json::from_slice::<Value>(&bytes) else {
                         continue;
@@ -2491,6 +2857,7 @@ async fn recover_interrupted(app: &App) {
                     task_id: task_id.into(),
                     claim: claim.into(),
                     received_entry: entry.map(str::to_owned),
+                    reason: None,
                 },
                 evidence_now() as i64,
             );
@@ -2552,7 +2919,13 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                     ),
                 )
             };
-            let text = if kind == "decision"
+            let text = if kind == "decision" && item["kind"] == "premium_review" {
+                if item["answer"] == "decline" {
+                    format!("The operator declined the premium review. Continue without sending the task to a premium provider. {}", json!({"taskId":item["taskId"]}))
+                } else {
+                    format!("The operator chose a premium model for this exact review. Call team_request_review with this taskId to start only that approved review. {}", json!({"taskId":item["taskId"],"checkpointEntryId":item["checkpointEntryId"]}))
+                }
+            } else if kind == "decision"
                 && item["pullActionId"].is_string()
                 && item["answer"] == "allow"
             {
@@ -2600,8 +2973,11 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                         .map_err(|e| e.to_string())?
                     {
                         let prior: Value = serde_json::from_slice(
-                            &fs::read(dir.join("mail").join(format!("{key}.json")))
-                                .map_err(|e| e.to_string())?,
+                            &fs::read(
+                                dir.join("mail")
+                                    .join(tiller_native_sessions::mail_filename::envelope(&key)),
+                            )
+                            .map_err(|e| e.to_string())?,
                         )
                         .map_err(|e| e.to_string())?;
                         if prior["source"] == source
@@ -2616,7 +2992,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                     }
                     if dir
                         .join("mail")
-                        .join(format!("{key}.received"))
+                        .join(tiller_native_sessions::mail_filename::receipt(&key))
                         .try_exists()
                         .map_err(|e| e.to_string())?
                     {
@@ -2649,7 +3025,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
                 .directory(target)
                 .map_err(|e| e.to_string())?
                 .join("mail")
-                .join(format!("{key}.json"));
+                .join(tiller_native_sessions::mail_filename::envelope(&key));
             if registry
                 .no_redelivery(target, &key)
                 .map_err(|e| e.to_string())?
@@ -2707,8 +3083,7 @@ async fn deliver_board_mail(app: &Arc<App>, team: &Value) -> Result<(), String> 
 /// Recover only a previously committed team event. Keep original evidence in
 /// place so an interrupted reconciliation can be repeated without replaying it.
 fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
-    use std::io::{Read, Write};
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write;
     let registry = app.engine.native_registry();
     let dir = registry.directory(session).map_err(|e| e.to_string())?;
     let _admission = match registry.lock_admission(session) {
@@ -2716,13 +3091,7 @@ fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
         Err(e) => return Err(e.to_string()),
     };
-    let writer = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join("writer.lock"))
+    let writer = tiller_native_sessions::open_session_lock(&dir.join("writer.lock"))
         .map_err(|e| e.to_string())?;
     if !writer.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Invalid session writer lock".into());
@@ -2737,21 +3106,8 @@ fn reconcile_historical_mail(app: &App, session: &str) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     };
     let read = |path: &FsPath| -> Result<Value, String> {
-        let file = fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
+        let bytes = tiller_native_sessions::read_single_link_limited(path, 1024 * 1024)
             .map_err(|e| e.to_string())?;
-        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-            return Err("Invalid saved mail evidence".into());
-        }
-        let mut bytes = Vec::new();
-        file.take(1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > 1024 * 1024 {
-            return Err("Saved mail evidence is too large".into());
-        }
         serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     };
     let history = registry.entries(session).map_err(|e| e.to_string())?;
@@ -2866,8 +3222,10 @@ fn manager_team_status(
     waking: bool,
     process_running: bool,
 ) -> &'static str {
-    if process_running {
-        return "working";
+    // A headless wake process may stay alive to receive later mail. Once its
+    // owner has registered, its busy state is the authoritative activity signal.
+    if process_running && owner.is_none() {
+        return "starting";
     }
     if team["state"] == "planning" && team["planningStopped"] != true {
         let status = manager_status(owner, waking, false);
@@ -2877,7 +3235,11 @@ fn manager_team_status(
             "starting"
         };
     }
-    manager_status(owner, waking, team["planningStopped"] == true)
+    manager_status(
+        owner,
+        waking && owner.is_none(),
+        team["planningStopped"] == true,
+    )
 }
 fn manager_status(owner: Option<&Value>, waking: bool, parked: bool) -> &'static str {
     if owner.is_some_and(|o| {
@@ -3028,7 +3390,7 @@ fn manager_pulse(
             .ok_or("Invalid manager timer delivery")?;
         if !directory
             .join("mail")
-            .join(format!("{key}.received"))
+            .join(tiller_native_sessions::mail_filename::receipt(&key))
             .exists()
         {
             registry
@@ -3062,7 +3424,9 @@ fn manager_pulse(
         else {
             continue;
         };
-        if !old.bytes().all(|byte| byte.is_ascii_digit()) || name == format!("{key}.json") {
+        if !old.bytes().all(|byte| byte.is_ascii_digit())
+            || name == tiller_native_sessions::mail_filename::envelope(&key)
+        {
             continue;
         }
         let receipt = mail.join(format!("team-job-pulse-{old}.received"));
@@ -3347,12 +3711,18 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         due.extend(deadline_reminders(t, now));
         for (key, text) in due {
             let key = format!("team-job-{key}");
-            if !dir.join(format!("{key}.json")).exists() {
+            if !dir
+                .join(tiller_native_sessions::mail_filename::envelope(&key))
+                .exists()
+            {
                 registry
                     .enqueue(team, &key, "service", None, &text)
                     .map_err(|e| e.to_string())?;
             }
-            if !dir.join(format!("{key}.received")).exists() {
+            if !dir
+                .join(tiller_native_sessions::mail_filename::receipt(&key))
+                .exists()
+            {
                 native_sessions::wake_addressed(app, team).await;
             }
         }
@@ -3373,7 +3743,9 @@ async fn advance(app: &Arc<App>, project: &Project, t: &Value) -> Result<(), Str
         let registry = app.engine.native_registry();
         let dir = registry.directory(team).map_err(|e| e.to_string())?;
         let key = plan_key(t);
-        let mail = dir.join("mail").join(format!("{key}.json"));
+        let mail = dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key));
         if mail.exists() {
             if !mail.with_extension("received").exists() {
                 native_sessions::wake_addressed(app, team).await;
@@ -3540,8 +3912,11 @@ pub(super) fn decide_team_mail(
             .find(|item| item["id"] == item_id)
             .ok_or("Original team message is unavailable")?;
         let envelope: Value = serde_json::from_reader(
-            fs::File::open(dir.join("mail").join(format!("{key}.json")))
-                .map_err(|e| e.to_string())?,
+            fs::File::open(
+                dir.join("mail")
+                    .join(tiller_native_sessions::mail_filename::envelope(&key)),
+            )
+            .map_err(|e| e.to_string())?,
         )
         .map_err(|_| "Invalid original delivery")?;
         let source = if kind == "letter" {
@@ -3595,7 +3970,7 @@ pub(super) fn decide_team_mail(
             .directory(successor)
             .map_err(|e| e.to_string())?
             .join("mail")
-            .join(format!("{key}.json"));
+            .join(tiller_native_sessions::mail_filename::envelope(&key));
         match fs::symlink_metadata(path) {
             Ok(_) => return Err("This message already reached a replacement session. Inspect that session before deciding.".into()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {},
@@ -3609,7 +3984,11 @@ pub(super) fn decide_team_mail(
         .find(|item| item["id"] == item_id)
         .ok_or("Original team message is unavailable")?;
     let envelope: Value = serde_json::from_reader(
-        fs::File::open(dir.join("mail").join(format!("{key}.json"))).map_err(|e| e.to_string())?,
+        fs::File::open(
+            dir.join("mail")
+                .join(tiller_native_sessions::mail_filename::envelope(&key)),
+        )
+        .map_err(|e| e.to_string())?,
     )
     .map_err(|_| "Invalid original delivery")?;
     let source = if kind == "letter" {
@@ -3779,6 +4158,207 @@ pub(super) fn validate_team_review_scope(
     }
     Ok(())
 }
+
+fn matching_premium_evidence(reviewer: &str, manager: &str, key: &str, saved: &Value, delivery: &Value, observed: &Value, started: &Value, admission: &Value, completed: &Value) -> bool {
+    let (Some(nonce), Some(request), Some(operation), Some(epoch)) = (saved["nonce"].as_str(), saved["request"].as_str(), observed["operationId"].as_str(), saved["epoch"].as_str()) else { return false };
+    Uuid::parse_str(nonce).is_ok() && Uuid::parse_str(operation).is_ok() && Uuid::parse_str(epoch).is_ok()
+        && saved["version"] == 1 && saved["operation"] == "delivery_settled" && saved["session"] == reviewer && saved["key"] == key
+        && observed["version"] == 1 && observed["session"] == reviewer && observed["key"] == key && observed["nonce"] == nonce
+        && started["version"] == 1 && started["session"] == reviewer && started["key"] == key && started["nonce"] == nonce && started["operationId"] == operation
+        && admission["version"] == 1 && admission["session"] == reviewer && admission["key"] == key && admission["nonce"] == nonce && admission["epoch"] == epoch
+        && completed["version"] == 1 && completed["session"] == reviewer && completed["request"] == request && completed["key"] == key && completed["nonce"] == nonce
+        && delivery["type"] == "custom_message" && delivery["customType"] == "tiller.delivery"
+        && delivery["id"] == saved["deliveryEntry"] && delivery["details"]["key"] == key
+        && delivery["details"]["source"] == manager && delivery["details"]["tillerMailNonce"] == nonce
+        && saved["args"]["key"] == key && saved["args"]["delivery_entry"] == saved["deliveryEntry"]
+}
+
+/// Verify the durable Pi settlement again at the release boundary. A wake,
+/// idle notification or an uncorrelated terminal entry is not a receipt.
+pub(super) fn release_premium_review(app: &App, reviewer: &str, saved: &Value, delivery: &Value, observed: &Value) -> Result<bool, String> {
+    use std::io::Read;
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
+    let scope: chat_workflow::TeamReviewScope = match fs::read(dir.join("team-review.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Invalid review scope")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let Some(decision) = scope.premium_decision.as_deref() else { return Ok(false) };
+    if scope.reviewer != reviewer || scope.delivery != format!("peer:{reviewer}") { return Err("Review identity changed".into()); }
+    let request = saved["request"].as_str().filter(|value| !value.is_empty() && value.len() <= 128).ok_or("Invalid settlement request")?;
+    let key = saved["key"].as_str().ok_or("Missing delivery key")?;
+    let nonce = saved["nonce"].as_str().filter(|value| Uuid::parse_str(value).is_ok()).ok_or("Invalid delivery nonce")?;
+    let operation = observed["operationId"].as_str().filter(|value| Uuid::parse_str(value).is_ok()).ok_or("Missing terminal operation")?;
+    let entry = saved["entry"].as_str().filter(|value| !value.is_empty()).ok_or("Missing terminal entry")?;
+    if saved["version"] != 1 || saved["operation"] != "delivery_settled" || saved["session"] != reviewer
+        || key != scope.delivery || observed["version"] != 1 || observed["session"] != reviewer
+        || observed["key"] != key || observed["nonce"] != nonce
+        || delivery["type"] != "custom_message" || delivery["customType"] != "tiller.delivery"
+        || delivery["id"] != saved["deliveryEntry"] || delivery["details"]["key"] != key
+        || delivery["details"]["source"] != scope.manager || delivery["details"]["tillerMailNonce"] != nonce {
+        return Err("Review settlement does not match the admitted delivery".into());
+    }
+    let recovery = dir.join("mail/recovery");
+    let read = |name: &str| -> Result<Value, String> {
+        let file = tiller_native_sessions::open_evidence_no_follow(&recovery.join(name)).map_err(|_| "Review settlement evidence is unavailable")?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() { return Err("Invalid review settlement evidence".into()); }
+        let mut bytes = Vec::new(); file.take(1024*1024+1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes.len() > 1024*1024 { return Err("Review settlement evidence is too large".into()); }
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid review settlement evidence".into())
+    };
+    let request_hash = format!("{:x}", Sha256::digest(request.as_bytes()));
+    let key_hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let stored = read(&format!("settlement-{request_hash}.json"))?;
+    let witnessed = read(&format!("observed-{key_hash}.json"))?;
+    let started = read(&format!("started-{key_hash}.json"))?;
+    let admission = read(&format!("admission-{key_hash}.json"))?;
+    let completed = read(&format!("completed-{request_hash}.json"))?;
+    if &stored != saved || &witnessed != observed || !matching_premium_evidence(reviewer, &scope.manager, key, saved, delivery, observed, &started, &admission, &completed) {
+        return Err("Review settlement evidence changed".into());
+    }
+    let entries = registry.entries(reviewer).map_err(|_| "Review transcript is unavailable")?;
+    let mut current = Some(entry);
+    let mut terminal = None;
+    let mut found_delivery = false;
+    for _ in 0..entries.len() {
+        let Some(row) = current.and_then(|id| entries.iter().find(|row| row["id"] == id)) else { break };
+        if row["id"] == delivery["id"] { found_delivery = true; break; }
+        if terminal.is_none() && row["type"] == "message" && row["message"]["role"] == "assistant" { terminal = Some(row); }
+        current = row["parentId"].as_str();
+    }
+    let terminal = terminal.ok_or("Matching terminal review evidence is unavailable")?;
+    let reason = terminal["message"]["stopReason"].as_str().ok_or("Missing terminal result")?;
+    if !found_delivery || !matches!(reason, "stop" | "error" | "aborted")
+        || saved["args"]["aborted"].as_bool() != Some(reason == "aborted")
+        || terminal["message"]["provider"].as_str() != scope.exact_provider.as_deref()
+        || terminal["message"]["model"].as_str() != scope.exact_model.as_deref() {
+        return Err("Matching terminal review evidence is unavailable".into());
+    }
+    let team = Store::open(&app.runtime.join("teams")).and_then(|store| store.team(&scope.team_project, &scope.team)).map_err(|e| format!("{e:?}"))?;
+    let item = team["inbox"].as_array().into_iter().flatten().find(|item| item["id"] == decision && item["admission"]["reviewer"] == reviewer
+        && item["admission"]["delivery"] == key && item["admission"]["model"]["provider"].as_str() == scope.exact_provider.as_deref()
+        && item["admission"]["model"]["id"].as_str() == scope.exact_model.as_deref()).ok_or("Review admission changed")?;
+    if item["admission"]["state"] == "active" {
+        validate_team_review_scope(app, &scope)?;
+    } else if item["admission"]["state"] != "settled" || item["admission"]["terminalEntry"] != entry || item["admission"]["operationId"] != operation {
+        return Err("Review settlement changed".into());
+    }
+    let receipt = format!("premium-settle-{:x}", Sha256::digest(format!("{reviewer}/{key}/{operation}").as_bytes()));
+    record(app, &scope.team_project, &scope.team, &receipt, tiller_teams::RuntimeEvent::PremiumReviewReleased {
+        session_id:scope.manager, reviewer:reviewer.into(), delivery:key.into(), terminal_entry:entry.into(), operation_id:operation.into(),
+    })?;
+    Ok(true)
+}
+
+pub(super) async fn premium_review_dispatch_ready(app: &App, reviewer: &str) -> Result<Option<String>, String> {
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
+    let bytes = match fs::read(dir.join("team-review.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let scope: chat_workflow::TeamReviewScope = serde_json::from_slice(&bytes).map_err(|_| "Invalid review scope")?;
+    let Some(decision) = scope.premium_decision.as_deref() else { return Ok(None) };
+    if scope.reviewer != reviewer { return Err("Review identity changed".into()); }
+    let team = Store::open(&app.runtime.join("teams")).and_then(|store| store.team(&scope.team_project, &scope.team)).map_err(|e| format!("{e:?}"))?;
+    let item = team["inbox"].as_array().into_iter().flatten().find(|item| item["id"] == decision
+        && item["admission"]["reviewer"] == reviewer
+        && item["admission"]["delivery"] == scope.delivery && item["admission"]["head"] == scope.head
+        && item["admission"]["model"]["provider"].as_str() == scope.exact_provider.as_deref()
+        && item["admission"]["model"]["id"].as_str() == scope.exact_model.as_deref()).ok_or("The approved review admission is unavailable")?;
+    if item["admission"]["state"] == "settled" { return Ok(Some(scope.delivery)); }
+    if item["admission"]["state"] != "active" { return Err("The approved review admission is unavailable".into()); }
+    validate_team_review_scope(app, &scope)?;
+    // A prior owner may have made a provider call even if it died before the
+    // delivery receipt was saved. Never start a second owner in that case.
+    if dir.join("premium-dispatch-intent.json").try_exists().map_err(|e| e.to_string())? {
+        return Ok(Some(scope.delivery));
+    }
+    let cwd = registry.get(reviewer).map_err(|e| e.to_string())?.cwd;
+    let current_root = active_working_folder(app, &scope.target_project, "").await.map_err(|_| "The review project is unavailable")?;
+    if current_root != cwd { return Err("The project folder changed after approval. No premium review was started.".into()); }
+    if project::revision(&cwd, "HEAD").await? != scope.head || !project::clean_checkout(&cwd).await? {
+        return Err("The project changed after approval. No premium review was started.".into());
+    }
+    Ok(None)
+}
+
+/// Revalidate after the durable start intent is saved, immediately before spawn.
+pub(super) async fn verify_premium_review_start(app: &App, reviewer: &str) -> Result<(), String> {
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
+    let scope: chat_workflow::TeamReviewScope = serde_json::from_slice(&fs::read(dir.join("team-review.json")).map_err(|e| e.to_string())?)
+        .map_err(|_| "Invalid review scope")?;
+    if scope.premium_decision.is_none() { return Ok(()); }
+    validate_team_review_scope(app, &scope)?;
+    let team = Store::open(&app.runtime.join("teams")).and_then(|store| store.team(&scope.team_project, &scope.team)).map_err(|e| format!("{e:?}"))?;
+    if !team["inbox"].as_array().into_iter().flatten().any(|item| item["id"].as_str() == scope.premium_decision.as_deref()
+        && item["admission"]["state"] == "active" && item["admission"]["reviewer"] == reviewer
+        && item["admission"]["delivery"] == scope.delivery && item["admission"]["head"] == scope.head
+        && item["admission"]["model"]["provider"].as_str() == scope.exact_provider.as_deref()
+        && item["admission"]["model"]["id"].as_str() == scope.exact_model.as_deref()) {
+        return Err("The approved review admission changed".into());
+    }
+    let cwd = registry.get(reviewer).map_err(|e| e.to_string())?.cwd;
+    let root = active_working_folder(app, &scope.target_project, "").await.map_err(|_| "The review project is unavailable")?;
+    if root != cwd || project::revision(&cwd, "HEAD").await? != scope.head || !project::clean_checkout(&cwd).await? {
+        return Err("The project changed after approval. No premium review was started.".into());
+    }
+    Ok(())
+}
+
+/// Persist before spawning Pi, including startup hooks. A crash afterwards is
+/// unknown and can only enter the recovery-only path, never a second request.
+pub(super) fn reserve_premium_review_start(app: &App, reviewer: &str) -> Result<bool, String> {
+    use std::io::Write;
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
+    let bytes = match fs::read(dir.join("team-review.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let scope: chat_workflow::TeamReviewScope = serde_json::from_slice(&bytes).map_err(|_| "Invalid review scope")?;
+    let Some(decision) = scope.premium_decision.as_deref() else { return Ok(false) };
+    if scope.reviewer != reviewer { return Err("Review identity changed".into()); }
+    let path = dir.join("premium-dispatch-intent.json");
+    let mut options = fs::OpenOptions::new(); options.write(true).create_new(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    let mut file = options.open(&path).map_err(|_| "The previous premium review needs recovery; no new request was started")?;
+    let intent = json!({"version":1,"reviewer":reviewer,"decision":decision,"delivery":scope.delivery,
+        "head":scope.head,"provider":scope.exact_provider,"model":scope.exact_model});
+    file.write_all(intent.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "Could not save the premium review start")?;
+    #[cfg(unix)]
+    fs::File::open(&dir).and_then(|file| file.sync_all()).map_err(|_| "Could not save the premium review start")?;
+    Ok(true)
+}
+
+/// Only call after `Command::spawn` failed: the OS did not create a child.
+pub(super) fn undo_unstarted_premium_review(app: &App, reviewer: &str) -> Result<(), String> {
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
+    let scope: chat_workflow::TeamReviewScope = match fs::read(dir.join("team-review.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Invalid review scope")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let Some(decision) = scope.premium_decision.as_deref() else { return Ok(()) };
+    let path = dir.join("premium-dispatch-intent.json");
+    let file = tiller_native_sessions::open_evidence_no_follow(&path).map_err(|_| "Review start evidence is unavailable")?;
+    let intent: Value = serde_json::from_reader(file).map_err(|_| "Invalid review start evidence")?;
+    if intent["version"] != 1 || intent["reviewer"] != reviewer || intent["decision"] != decision
+        || intent["delivery"] != scope.delivery || intent["head"] != scope.head
+        || intent["provider"].as_str() != scope.exact_provider.as_deref() || intent["model"].as_str() != scope.exact_model.as_deref() {
+        return Err("Review start evidence changed".into());
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    fs::File::open(dir).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 
 pub(super) fn cross_project_review_reply(app: &App, source: &str, target: &str, key: &str) -> bool {
     let registry = app.engine.native_registry();
@@ -4027,8 +4607,21 @@ pub(super) async fn effect(
                 json!({"allowed":true,"command_review_required":true,"approval_context":context}),
             ));
         }
+        // A lane checkout shares Git metadata with its source project. Give
+        // only the Git broker that source, not a general command-folder grant.
+        let git_source = if matches!(tool, "git_inspect" | "git_stage" | "git_commit")
+            && binding.environment.as_deref() == Some("worktree")
+            && registry.worktree_peers(session, &binding.team)
+        {
+            let project_id = lane["projectId"].as_str().unwrap_or(&binding.project);
+            let data = app.data.lock().await;
+            data.projects.iter().find(|project| project.id == project_id)
+                .map(|project| project.root.clone())
+        } else {
+            None
+        };
         if tool == "git_inspect" && binding.environment.as_deref() != Some("docker") {
-            return Ok(Some(json!({"allowed":true,"command_roots":[]})));
+            return Ok(Some(json!({"allowed":true,"command_roots":[],"git_source":git_source})));
         }
         if tool == "prepare_npm_dependencies" && binding.environment.as_deref() != Some("docker") {
             if !matches!(
@@ -4060,7 +4653,7 @@ pub(super) async fn effect(
                 team["rules"]["cmd"].as_str().unwrap_or(""),
             )?;
             return Ok(Some(
-                json!({"allowed":true,"command_review_required":review,"command_roots":[]}),
+                json!({"allowed":true,"command_review_required":review,"command_roots":[],"git_source":git_source}),
             ));
         }
         if tool == "bash" {
@@ -4296,7 +4889,7 @@ pub(super) fn board_gate(
         .directory(session)
         .map_err(|e| e.to_string())?
         .join("mail");
-    let path = dir.join(format!("{key}.json"));
+    let path = dir.join(tiller_native_sessions::mail_filename::envelope(&key));
     let envelope: Value =
         serde_json::from_reader(fs::File::open(&path).map_err(|_| "Missing team message")?)
             .map_err(|_| "Invalid team message")?;
@@ -4529,6 +5122,7 @@ pub(super) fn assignment_gate(
                         task_id: current_task["id"].as_str().ok_or("Missing task ID")?.into(),
                         claim: claim.into(),
                         received_entry: None,
+                        reason: None,
                     },
                 )?;
                 return Ok(json!({"allowed":false,"waiting_for_slot":true}));
@@ -4651,6 +5245,7 @@ fn channel_reply(reply: &Value) -> Option<(String, bool)> {
 fn task_origin<'a>(team: &'a Value, task: &'a Value) -> &'a Value {
     task.get("planEntryId")
         .filter(|id| id.is_string())
+        .or_else(|| task.get("operatorOrigin").filter(|id| id.is_string()))
         .unwrap_or(&team["plan"]["entryId"])
 }
 
@@ -4885,10 +5480,77 @@ pub(super) async fn native(
             }
             let author_model: tiller_teams::Model = serde_json::from_value(point["model"].clone())
                 .map_err(|_| "The author model is unavailable")?;
-            let provider = {
+            let mut premium_decision = None;
+            let (provider, exact_model) = if super::team_pulls::is_opencode_go(&author_model.provider) {
+                let entries = reg.entries(author).map_err(|_| "Could not check the author's saved model. No review was started.")?;
+                if super::team_pulls::checkpoint_model(&entries, point).is_none() {
+                    return Err("Could not confirm the checkpoint's actual model. No review was started.".into());
+                }
+                let models = app.engine.subscription_models().await.map_err(|_| "Could not check available review models. No review was started.")?;
+                let existing = latest["inbox"].as_array().into_iter().flatten().find(|item| {
+                            item["kind"] == "premium_review" && item["sessionId"] == session
+                                && item["taskId"] == task_id && item["checkpointEntryId"] == checkpoint
+                                && item["reviewHead"] == head
+                                && item["checkpointSnapshot"] == *point && item["reviewTicket"] == ticket
+                        });
+                let may_use_go = existing.is_none_or(|item| item["status"] == "answered" && item["answer"] == "decline");
+                let configured = may_use_go.then(|| configured_gateway_reviewer(&latest, &author_model, &models.available)).and_then(Result::ok);
+                let chosen = match configured {
+                    Some(chosen) => chosen,
+                    None => {
+                        if let Some(item) = existing {
+                            if item["admission"]["state"] == "settled" {
+                                return Err("This approved review has already settled. No second review was started.".into());
+                            }
+                            if item["status"] == "pending" {
+                                return Ok(json!({"approval_required":true,"message":"Waiting for your decision. No premium review was started."}));
+                            }
+                            if item["status"] != "answered" || item["answer"] == "decline" {
+                                return Err("The operator did not approve a premium review. Continue without it.".into());
+                            }
+                            let index = item["answer"].as_str().and_then(|answer| answer.strip_prefix("model-"))
+                                .and_then(|index| index.parse::<usize>().ok()).ok_or("Invalid review decision")?;
+                            let chosen: tiller_teams::Model = serde_json::from_value(item["premiumModels"][index].clone())
+                                .map_err(|_| "The approved model is unavailable")?;
+                            if !models.available.iter().any(|row| row["provider"] == chosen.provider && row["id"] == chosen.id) {
+                                return Err("The approved model is no longer available. No review was started.".into());
+                            }
+                            premium_decision = Some(item["id"].as_str().ok_or("Invalid review decision")?.to_owned());
+                            chosen
+                        } else {
+                            let mut choices = Vec::<tiller_teams::Model>::new();
+                            for row in &models.available {
+                                let (Some(provider), Some(id)) = (row["provider"].as_str(), row["id"].as_str()) else { continue };
+                                if !matches!(provider, "openai-codex" | "claude-code-cli") || !tiller_providers::valid_model_id(id) { continue; }
+                                let model = tiller_teams::Model { provider: provider.into(), id: id.into() };
+                                if !choices.contains(&model) { choices.push(model); }
+                                if choices.len() == 50 { break; }
+                            }
+                            if choices.is_empty() { return Err("No independent review model is available. No premium review was started.".into()); }
+                            let key = format!("premium-review-{:x}", Sha256::digest(
+                                serde_json::to_vec(&json!([session, task_id, point, ticket])).map_err(|_| "Invalid review scope")?));
+                            record(app, &binding.project, &binding.team, &key, tiller_teams::RuntimeEvent::PremiumReviewRequested {
+                                session_id: session.into(), entry_id: entry.into(), task_id: task_id.into(),
+                                checkpoint_entry: checkpoint.into(), head: head.into(), checkpoint: point.clone(), ticket: ticket.into(), models: choices,
+                            })?;
+                            return Ok(json!({"approval_required":true,"message":"Choose whether to use a premium model for this review. No premium review was started."}));
+                        }
+                    }
+                };
+                (chosen.provider, Some(chosen.id))
+            } else {
                 let cached = app.model_catalog.lock().await;
-                opposite(&author_model, cached.as_ref().map(|(_, value)| value))?
+                (opposite(&author_model, cached.as_ref().map(|(_, value)| value))?.to_owned(), None)
             };
+            if let Some(decision_id) = premium_decision.as_deref() {
+                let model = tiller_teams::Model { provider: provider.clone(), id: exact_model.clone().ok_or("Missing approved model")? };
+                let reviewer = chat_workflow::team_reviewer_id(session, &binding.project, &binding.team, &author_project, task_id, checkpoint, head).to_string();
+                let key = format!("premium-admit-{:x}", Sha256::digest(decision_id.as_bytes()));
+                record(app, &binding.project, &binding.team, &key, tiller_teams::RuntimeEvent::PremiumReviewAdmitted {
+                    session_id: session.into(), decision_id: decision_id.into(), task_id: task_id.into(), checkpoint_entry: checkpoint.into(),
+                    head: head.into(), checkpoint: point.clone(), ticket: ticket.into(), model, reviewer,
+                })?;
+            }
             let reviewer = chat_workflow::spawn_team_reviewer(
                 app,
                 session,
@@ -4899,8 +5561,10 @@ pub(super) async fn native(
                 checkpoint,
                 head,
                 ticket,
-                provider,
+                &provider,
+                exact_model.as_deref(),
                 entry,
+                premium_decision.as_deref(),
             )
             .await?;
             let review_id = reviewer["chat_id"]
@@ -5576,7 +6240,9 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         let key = format!("peer:{claim}");
         let session = session.ok_or("Assigned lane has no Pi session")?;
         let dir = reg.directory(session).map_err(|e| e.to_string())?;
-        let mail = dir.join("mail").join(format!("{key}.json"));
+        let mail = dir
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&key));
         let receipt = mail.with_extension("received");
         let writer = reg.owner(session).map_err(|e| e.to_string())?;
         let received = receipt.try_exists().map_err(|e| e.to_string())?;
@@ -5670,6 +6336,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                     task_id: task["id"].as_str().unwrap().into(),
                     claim: claim.into(),
                     received_entry: entry,
+                    reason: None,
                 },
             )?;
             return Ok(());
@@ -5692,6 +6359,40 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         }
         if received || !active || l["state"] != "running" {
             continue;
+        }
+        if task_origin(team, task).as_str().is_none() {
+            // Older operator tasks could already have a claim when the old
+            // dispatcher failed before creating mail. Bind that exact claim
+            // only while no writer or delivery evidence can race this check.
+            // owner() probes the writer lock itself, so do it before taking
+            // the guards: probing while holding our own lock looks busy.
+            if writer.is_some() {
+                continue;
+            }
+            let _decision = app.decision_update.lock().await;
+            let Some(_guards) = claim_recovery_guards(app, &reg, session) else {
+                continue;
+            };
+            if !legacy_origin_evidence_clear(&reg, session, &dir, claim).unwrap_or(false) {
+                continue;
+            }
+            let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
+            match store.record(
+                &p.id,
+                team_id,
+                &format!("bind-origin-{claim}"),
+                tiller_teams::RuntimeEvent::BindClaimOrigin {
+                    lane_id: lane.into(),
+                    session_id: session.into(),
+                    task_id: task["id"].as_str().ok_or("Missing task id")?.into(),
+                    claim: claim.into(),
+                },
+                evidence_now() as i64,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(Error::Conflict(_) | Error::Forbidden(_)) => continue,
+                Err(error) => return Err(format!("{error:?}")),
+            }
         }
         if mail.try_exists().map_err(|e| e.to_string())? {
             native_sessions::wake_addressed(app, session).await;
@@ -6312,7 +7013,9 @@ mod manager_pulse_tests {
         let first = manager_pulse(&registry, &session.id, 1_000_000, 300_000, true)
             .unwrap()
             .unwrap();
-        let mail = directory.join("mail").join(format!("{first}.json"));
+        let mail = directory
+            .join("mail")
+            .join(tiller_native_sessions::mail_filename::envelope(&first));
         fs::remove_file(&mail).unwrap();
         assert_eq!(
             manager_pulse(&registry, &session.id, 1_000_001, 300_000, false).unwrap(),
@@ -6320,7 +7023,9 @@ mod manager_pulse_tests {
         );
         assert!(mail.exists());
         fs::write(
-            directory.join("mail").join(format!("{first}.received")),
+            directory
+                .join("mail")
+                .join(tiller_native_sessions::mail_filename::receipt(&first)),
             "ok",
         )
         .unwrap();
@@ -6337,7 +7042,7 @@ mod manager_pulse_tests {
         assert!(
             !directory
                 .join("mail")
-                .join(format!("{first}.received"))
+                .join(tiller_native_sessions::mail_filename::receipt(&first))
                 .exists()
         );
         assert!(
@@ -6381,6 +7086,42 @@ mod manager_pulse_tests {
 #[cfg(test)]
 mod manager_defect_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_lane_folder_blocks_only_the_matching_claim_without_replaying() {
+        let runtime = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let registry = app.engine.native_registry();
+        let session = registry.create(folder.path()).unwrap();
+        let team_id = Uuid::new_v4().to_string();
+        let lane_id = Uuid::new_v4().to_string();
+        let task_id = Uuid::new_v4().to_string();
+        let claim = Uuid::new_v4().to_string();
+        let team = json!({"id":team_id,"state":"active","source":{"kind":"conversation"},"plan":null,"revision":1,
+            "limits":{"timezone":"UTC"},"budget":{"used":0,"limit":0},"channel":[],
+            "lanes":[{"id":lane_id,"state":"running","taskId":task_id,"budget":{"used":0,"limit":0},"session":{"id":session.id}}],
+            "tasks":[{"id":task_id,"state":"running","laneId":lane_id,"claim":claim,"claimProtocol":"supervised-v1"}]});
+        let root = runtime.path().join("teams");
+        Store::open(&root).unwrap();
+        rusqlite::Connection::open(root.join("teams-v1.sqlite3")).unwrap()
+            .execute("INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                rusqlite::params!["project", team_id, team.to_string()]).unwrap();
+        fs::write(registry.directory(&session.id).unwrap().join("team-binding.json"),
+            json!({"project":"project","team":team_id,"lane":lane_id}).to_string()).unwrap();
+        fs::remove_dir(folder.path()).unwrap();
+
+        assert!(block_missing_lane_folder(app, &session.id, &Uuid::new_v4().to_string()).is_err());
+        assert_eq!(Store::open(&root).unwrap().team("project", &team_id).unwrap()["tasks"][0]["state"], "running");
+        block_missing_lane_folder(app, &session.id, &claim).unwrap();
+        let saved = Store::open(&root).unwrap().team("project", &team_id).unwrap();
+        assert_eq!(saved["tasks"][0]["state"], "blocked");
+        assert_eq!(saved["tasks"][0]["unknownClaim"], claim);
+        assert_eq!(saved["lanes"][0]["state"], "interrupted");
+        assert!(saved["lanes"][0]["status"].as_str().unwrap().contains("working folder is missing"));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -6448,6 +7189,52 @@ mod manager_defect_tests {
         );
         assert!(!dir.join("claim-reservation.json").exists());
         assert!(!recover_unstarted_claim(app, &session, &claim).unwrap());
+    }
+
+    #[tokio::test]
+    async fn worktree_lane_git_receives_its_source_without_a_command_folder_grant() {
+        let runtime = tempfile::tempdir().unwrap();
+        let source = runtime.path().join("source");
+        let checkout = runtime.path().join("checkout");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&checkout).unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let project = "fixture-project";
+        let team_id = "7e0aa639-d6ee-4b56-b9bd-31a36e8b7240";
+        let session = "3853ae9e-1f01-4407-b321-1026b4a1594d";
+        let team = json!({
+            "id":team_id,"projectId":project,"state":"active","revision":1,
+            "plan":{"entryId":"plan"},"rules":{"cmd":"manager"},
+            "lanes":[{"id":"lane","taskId":"task","state":"running",
+                "mode":"allow_all","session":{"id":session}}],
+            "tasks":[{"id":"task","laneId":"lane","state":"running","claim":"claim"}]
+        });
+        let store_dir = app.runtime.join("teams");
+        Store::open(&store_dir).unwrap();
+        rusqlite::Connection::open(store_dir.join("teams-v1.sqlite3"))
+            .unwrap().execute("INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                rusqlite::params![project, team_id, team.to_string()]).unwrap();
+        app.data.lock().await.projects.push(serde_json::from_value(json!({
+            "id":project,"name":"Fixture","root":source
+        })).unwrap());
+        let registry = app.engine.native_registry();
+        registry.ensure_session(team_id, &source).unwrap();
+        registry.ensure_session(session, &checkout).unwrap();
+        registry.link_worktree(session, team_id).unwrap();
+        let dir = registry.directory(session).unwrap();
+        fs::write(dir.join("team-binding.json"), json!({
+            "project":project,"team":team_id,"lane":"lane","environment":"worktree"
+        }).to_string()).unwrap();
+        fs::write(dir.join("allowed-tools.json"), b"[\"git_inspect\",\"git_stage\",\"bash\"]").unwrap();
+        let delivery = json!({"details":{"key":"peer:claim","source":team_id,"origin_entry":"plan"}});
+        let result = effect(app, session, "git_inspect", Some(&delivery), None, &json!({}),
+                            "entry", "request", &checkout).await.unwrap().unwrap();
+        assert_eq!(result["git_source"], source.to_string_lossy().as_ref());
+        assert_eq!(result["command_roots"], json!([]));
+        let shell = effect(app, session, "bash", Some(&delivery), None, &json!({}),
+                           "entry", "request", &checkout).await.unwrap().unwrap();
+        assert!(shell["git_source"].is_null());
     }
 
     #[tokio::test]
@@ -7008,7 +7795,7 @@ mod manager_defect_tests {
                 true,
                 true
             ),
-            "working"
+            "starting"
         );
         assert_eq!(
             manager_team_status(
@@ -7017,7 +7804,7 @@ mod manager_defect_tests {
                 true,
                 true
             ),
-            "working"
+            "starting"
         );
         assert_eq!(
             manager_team_status(
@@ -7044,6 +7831,28 @@ mod manager_defect_tests {
                 true
             ),
             "working"
+        );
+        assert_eq!(
+            manager_team_status(
+                &json!({"state":"active"}),
+                Some(&json!({"busy":false})),
+                true,
+                true
+            ),
+            "idle"
+        );
+        assert_eq!(
+            manager_team_status(
+                &json!({"state":"active"}),
+                Some(&json!({"busy":true})),
+                true,
+                true
+            ),
+            "working"
+        );
+        assert_eq!(
+            manager_team_status(&json!({"state":"active"}), None, true, true),
+            "starting"
         );
         assert_eq!(manager_status(None, true, false), "starting");
         assert_eq!(manager_status(None, false, true), "stopped");

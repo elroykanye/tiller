@@ -47,6 +47,13 @@ export const modelsProblemOf = (catalog: PiModels): string | null =>
  *  Pi's list has not arrived yet: a start said "No models" for seconds while both keys were saved (walk, 16 Dec). */
 export const noModelsText = (problem?: string | null) => problem ? `No models: ${problem}` : 'Loading models…';
 
+/** Keep a subscription warning clear when the selected model belongs to a different provider. */
+export function modelProblemForPick(problem: string, pick: RunPick): string {
+  if (problem.startsWith('Claude Code is unavailable.') && pick.provider !== 'claude-code-cli' && pick.provider !== 'openai-codex')
+    return 'Claude Code is unavailable. Your selected provider does not require Claude Code.';
+  return problem;
+}
+
 /** The Pi provider behind a chat's model as the engine reports it: a family, or the provider's own id. */
 export function providerOfFamily(family: string): string | null {
   return Object.keys(FAMILY).find((p) => FAMILY[p] === family) ?? (family || null);

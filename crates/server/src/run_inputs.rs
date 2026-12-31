@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Path as FsPath, PathBuf},
     sync::Arc,
 };
@@ -140,11 +139,7 @@ fn read_records(path: &FsPath) -> io::Result<Vec<PreparedTurn>> {
         Err(problem) if problem.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(problem) => return Err(problem),
     }
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc_flags())
-        .open(path)
-    {
+    let file = match tiller_native_sessions::open_evidence_no_follow(path) {
         Ok(file) => file,
         Err(problem) if problem.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(problem) => return Err(problem),
@@ -154,10 +149,6 @@ fn read_records(path: &FsPath) -> io::Result<Vec<PreparedTurn>> {
         return Err(io::Error::other("Run input record is unavailable"));
     }
     Ok(serde_json::from_reader(file.take(MAX_FILE + 1))?)
-}
-
-fn libc_flags() -> i32 {
-    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32
 }
 
 pub(super) fn record(
@@ -200,7 +191,7 @@ pub(super) fn record(
     serde_json::to_writer(output.as_file(), &entries)?;
     output.as_file().sync_all()?;
     output.persist(&path).map_err(|error| error.error)?;
-    let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+    let _ = super::sync_directory(parent);
     Ok(())
 }
 

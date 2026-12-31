@@ -108,7 +108,7 @@ const sideKept = (label, before, what) => {
     throw Error(`${what} changed the side panel: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
   return after;
 };
-async function realClick(el, label, at = 'centre') {
+async function realClick(el, label, at = 'centre', sameTarget = () => false) {
   if (!el) throw Error('Real click: no ' + label + ' on screen');
   const r = el.getBoundingClientRect();
   const x = Math.round(at === 'left-edge' ? r.left + 2 : at === 'right-edge' ? r.right - 3 : r.left + r.width / 2);
@@ -116,7 +116,7 @@ async function realClick(el, label, at = 'centre') {
   const under = document.elementFromPoint(x, y);
   let received = null, inside = false;
   // Containment is read when the click arrives: a control may swap its own icon in response.
-  const seen = e => { if (e.isTrusted && received === null) { received = e.target; inside = el.contains(e.target); } };
+  const seen = e => { if (e.isTrusted && received === null) { received = e.target; inside = el.contains(e.target) || sameTarget(e.target); } };
   window.addEventListener('click', seen, true);
   window.ipc.postMessage(`POINT ${x} ${y}`);
   await waitFor(() => received, `A real pointer click on ${label} (${at}, ${x},${y}) reached nothing; under the pointer: ${describeEl(under)}`, 40);
@@ -2384,7 +2384,10 @@ async function soloTask() {
   // The task can change from running to an error while the frame is captured,
   // replacing its DOM node. Click the current row, not the detached old node.
   const row = await waitFor(findRow, 'The solo task disappeared before its click');
-  await realClick(row, 'the solo task in the task list');
+  const taskId = row.dataset.task;
+  if (!taskId) throw Error('The solo task has no identity for the pointer check');
+  await realClick(row, 'the solo task in the task list', 'centre', target =>
+    target.closest('nav[aria-label="Tasks"] [data-task]')?.dataset.task === taskId);
   const log = await waitFor(() => main.querySelector('[role="log"][aria-label="Conversation"]'), 'The solo task did not open its own conversation');
   await waitFor(() => log.textContent.includes(title), 'The solo conversation does not show the task you started: ' + log.textContent.slice(0, 200));
   await shot('solo-conversation');

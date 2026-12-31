@@ -2,6 +2,7 @@
 // (lib/teams-api.ts). Copy and rules follow the approved prototype (tasks/active/_HARNESS/tiller-redesign/prototype.html).
 // Nothing here makes up a number: an unknown stays unknown and the screen says so.
 import { counted } from './words';
+import { gitApprovalTitle, isGitApproval } from './git-approval';
 import type {
   Authority, Budget, Command, EditPrompt, InboxItem, Job, Lane, LaneSpec, ModelChoice, Rule, Rules, Source, Task, Team,
 } from '../../lib/teams-api';
@@ -9,7 +10,7 @@ import { formatTokens } from './teams-adapter';
 import type { TaskState } from './sample';
 
 export type LaneShown = 'running' | 'waiting' | 'queued' | 'paused' | 'pausing' | 'stopped' | 'interrupted' | 'idle';
-export type ManagerShown = 'running' | 'waiting' | 'paused' | 'planning' | 'plan_stopped' | 'stopped';
+export type ManagerShown = 'running' | 'idle' | 'starting' | 'unknown' | 'waiting' | 'paused' | 'planning' | 'plan_stopped' | 'stopped';
 
 export function gptUsage(budget: Budget): number {
   const providers = budget.providerUsage?.providers;
@@ -29,12 +30,12 @@ export const STATE_LABEL: Record<LaneShown, string> = {
   stopped: 'stopped', interrupted: 'interrupted',
 };
 export const MANAGER_LABEL: Record<ManagerShown, string> = {
-  paused: 'paused', waiting: 'waiting on you', running: 'working', planning: 'planning', plan_stopped: 'stopped · no plan', stopped: 'stopped',
+  paused: 'paused', waiting: 'waiting on you', running: 'working', idle: 'idle', starting: 'starting', unknown: 'status unavailable', planning: 'planning', plan_stopped: 'stopped · no plan', stopped: 'stopped',
 };
 /** The drawn symbol (DESIGN.md, Shapes) that goes with each lane state; always paired with its word. */
 export const LANE_SYMBOL: Record<LaneShown | ManagerShown, TaskState> = {
   running: 'running', waiting: 'needs', queued: 'queued', paused: 'paused', pausing: 'paused', stopped: 'stopped',
-  interrupted: 'stopped', idle: 'done', planning: 'queued', plan_stopped: 'stopped',
+  interrupted: 'stopped', idle: 'done', starting: 'queued', unknown: 'queued', planning: 'queued', plan_stopped: 'stopped',
 };
 export const CARD_LABEL: Record<TaskState, string> = {
   idle: 'Ready', needs: 'Needs you', running: 'Running', review: 'Ready to review', stopped: 'Stopped', done: 'Done', queued: 'Queued',
@@ -86,7 +87,7 @@ export const openInbox = (team: Team): InboxItem[] => team.inbox.filter((i) => i
 export const needsYouCount = (team: Team): number => openInbox(team).length;
 
 /** One thing waiting on a person: a plan, stopped planning, an inbox question or an edit to answer. */
-export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'plan_stopped' | 'inbox' | 'edit' | 'edit_retry' };
+export type Decision = { key: string; teamId: string; title: string; taskId: string | null; kind: 'plan' | 'plan_stopped' | 'inbox' | 'edit' | 'edit_retry' | 'review_recovery' };
 
 /**
  * Everything in a team that waits on a person, as the board's Needs you section shows it. The bell reads this same list,
@@ -100,13 +101,16 @@ export function teamDecisions(team: Team, pendingEdits: EditPrompt[]): Decision[
   const inbox = openInbox(team).filter((i) => i.kind !== 'plan')
     .map((i): Decision => ({ key: `inbox:${i.id}`, teamId: team.id, title: i.title, taskId: i.taskId, kind: 'inbox' }));
   const edits = pendingEdits.filter((e) => e.teamId === team.id).map((e): Decision => ({
-    key: `edit:${e.id}`, teamId: team.id, title: e.tool === 'script_run' ? `Run script ${typeof e.input?.name === 'string' ? e.input.name : ''}?`.replace(' ?', '?') : `Apply edit to ${e.path}`, kind: 'edit',
+    key: `edit:${e.id}`, teamId: team.id, title: isGitApproval(e.tool) ? gitApprovalTitle(e.tool) : e.tool === 'script_run' ? `Run script ${typeof e.input?.name === 'string' ? e.input.name : ''}?`.replace(' ?', '?') : `Apply edit to ${e.path}`, kind: 'edit',
     taskId: team.lanes.find((l) => l.id === e.laneId)?.taskId ?? null,
   }));
   const retries = team.tasks.filter((task) => task.editApproval && task.state === 'blocked' && retryTaskCommand(team, task)).map((task): Decision => ({
     key: `edit_retry:${task.id}`, teamId: team.id, title: retryTaskReason(task), taskId: task.id, kind: 'edit_retry',
   }));
-  return [...plan, ...inbox, ...edits, ...retries];
+  const recoveries: Decision[] = team.inbox.filter((item) => item.reviewRecovery).map((item) => ({
+    key: `review_recovery:${item.id}`, teamId: team.id, title: 'Check the interrupted review', taskId: item.taskId, kind: 'review_recovery',
+  }));
+  return [...plan, ...inbox, ...edits, ...retries, ...recoveries];
 }
 const savedWithoutReport = (task: Task) => task.state === 'blocked' && task.report == null
   && !!task.checkpoint?.entryId && (task.changes?.files ?? 0) > 0;
@@ -128,14 +132,13 @@ export function retryTaskReason(task: Task) {
   return task.progress || 'This task stopped.';
 }
 
-/** The next lane's spec, the same from every surface that adds one: the next free "Lane N", with the last lane's model and
- * token limit (or the manager's model and the team limit for a first lane), in a worktree, asking before edits. */
-export function nextLaneSpec(team: Team): LaneSpec {
+/** Use a worktree only when the open project has been verified to support one. */
+export function nextLaneSpec(team: Team, worktreeAvailable = false): LaneSpec {
   let n = 1;
   while (team.lanes.some((l) => l.name === `Lane ${n}`)) n++;
   const last = team.lanes[team.lanes.length - 1];
   return {
-    name: `Lane ${n}`, model: last?.model ?? team.managerModel, scope: '', environment: 'worktree', dockerImage: null,
+    name: `Lane ${n}`, model: last?.model ?? team.managerModel, scope: '', environment: worktreeAvailable ? 'worktree' : 'project', dockerImage: null,
     mode: 'ask_edits', dailyTokens: 0, deadline: null, showStatus: false,
   };
 }
@@ -147,8 +150,14 @@ export function laneDisplayState(lane: Lane, team: Team): LaneShown {
     case 'needs_you': return 'waiting';
     default:
       if (openInbox(team).some((i) => i.laneId === lane.id)) return 'waiting';
-      return lane.state === 'running' ? 'running' : 'idle';
+      return lane.state === 'running' || lane.session?.status === 'working' ? 'running' : 'idle';
   }
+}
+
+/** A failed setup with no session or claim can be started again after its settings are fixed. */
+export function laneCanResume(lane: Lane, shown: LaneShown): boolean {
+  return shown === 'paused' || shown === 'stopped'
+    || (shown === 'interrupted' && !lane.taskId && !lane.mailSlot && !lane.session?.id);
 }
 
 export function teamManagerState(team: Team): ManagerShown {
@@ -158,7 +167,15 @@ export function teamManagerState(team: Team): ManagerShown {
   // The engine parked the plan (planningStopped, 699bb00): the chip says what the channel's banner says (MGR 7 Dec).
   if (team.state === 'planning' && !team.plan && team.planningStopped === true) return 'plan_stopped';
   if (team.state === 'planning') return 'planning';
-  return 'running';
+  switch (team.manager?.status) {
+    case 'working': return 'running';
+    case 'starting': return 'starting';
+    case 'idle': return 'idle';
+    // A cold Manager in an active team wakes on the next message.
+    case 'stopped': return team.manager.lastError ? 'stopped' : 'idle';
+    case 'stopping': case 'interrupted': return 'stopped';
+    default: return 'unknown';
+  }
 }
 
 export const modelLabel = (m: ModelChoice): string => ('strategy' in m ? 'Opposite vendor' : m.id);
@@ -210,6 +227,7 @@ export const inboxWho = (team: Team, item: InboxItem): string => laneName(team, 
 export function ruleTag(team: Team, item: InboxItem): string {
   if (item.kind === 'plan') return 'plan first';
   if (item.kind === 'budget') return 'budget';
+  if (item.kind === 'premium_review') return 'one review';
   return `rule: ${WHO[team.rules[item.kind]]}`;
 }
 

@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Button } from '@mantine/core';
 import { Actions, Field, Sub, Text } from './settings-parts';
 import { request } from '../../lib/runner';
+import { isNativeDesktop } from '../../lib/desktop-origin';
 import { ReadyConnectors } from './ready-connectors';
 import { clearSubmittedDraft, useSetupDraft } from './setup-draft';
 import { useTrackedSettingsSave } from './tracked-settings-save';
@@ -86,7 +87,7 @@ export function ConnectorsSection({ compact = false, section = 'services', onCha
         serviceSnapshot.current = { ...serviceSnapshot.current, [tool]: next };
         setStatus(serviceSnapshot.current); onChanged?.();
       } catch (error) { await read(); throw new Error(`The request for ${label} returned an error: ${message(error)}. Check its current status.`); }
-      if (action === 'start' && next.url && window.location.protocol === 'tiller:') {
+      if (action === 'start' && next.url && isNativeDesktop()) {
         try { await request('desktop/open-sign-in', { url: next.url }, { 'x-tiller-desktop': 'open-sign-in' }); }
         catch (error) { throw new Error(`Sign-in for ${label} started, but the browser could not open: ${message(error)}. Use the link below.`); }
       }
@@ -198,7 +199,7 @@ function ScriptConnectors({ onChange }: { onChange: () => void }) {
       {removing && <div role="dialog" aria-modal="true" aria-label="Remove script connector"><p>Remove the connector {removing}?</p><Actions><Button variant="default" type="button" onClick={() => setRemoving(null)}>Cancel</Button><Button variant="default" data-tone="danger" type="button" disabled={busy || !scripts || !scripts.some((script) => script.name === removing)} onClick={() => { const name = removing; setRemoving(null); void remove(name); }}>Remove connector</Button></Actions></div>}
       <form onSubmit={(e) => { e.preventDefault(); void add(); }}>
         <Field label="Name"><Text label="Name" value={draft.name ?? ''} readOnly={replacing} onChange={(v) => { tracked.clear(); setDraft((current) => ({ ...current, name: v })); }} placeholder="jira" /></Field>
-        <Field label="Command"><Text label="Command" value={draft.command ?? ''} readOnly={replacing} onChange={(v) => { tracked.clear(); setDraft((current) => ({ ...current, command: v })); }} placeholder="/usr/local/bin/jira-tool" /></Field>
+        <Field label="Command"><Text label="Command" value={draft.command ?? ''} readOnly={replacing} onChange={(v) => { tracked.clear(); setDraft((current) => ({ ...current, command: v })); }} placeholder="jira-tool" /></Field>
         <Field label="Keys it needs"><Text label="Keys it needs" value={draft.keys ?? ''} readOnly={replacing} onChange={(v) => { tracked.clear(); setDraft((current) => ({ ...current, keys: v })); }} placeholder="JIRA_TOKEN" /></Field>
         <Actions><Button variant="default" type="submit" disabled={busy || replacing || !scripts || !draft.name?.trim() || !draft.command?.trim()}>Add connector</Button>{(draft.name || draft.command || draft.keys) && <Button variant="default" type="button" disabled={busy || replacing} onClick={() => { tracked.clear(); setDraft({}); }}>Discard connector draft</Button>}</Actions>
       </form>

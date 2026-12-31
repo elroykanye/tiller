@@ -1,10 +1,11 @@
 use crate::{Entry, oauth::Status, rows, safe_id, text};
 use reqwest::Url;
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     env, fs,
     io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard},
@@ -473,15 +474,22 @@ impl CliProfile {
         fs::create_dir_all(parent)?;
         let temporary = parent.join(format!(".github-connection-{}", Uuid::new_v4()));
         let result = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let mut file = options.open(&temporary)?;
             file.write_all(source.marker().as_bytes())?;
             file.sync_all()?;
             fs::rename(&temporary, &self.connection)?;
-            fs::File::open(parent)?.sync_all()
+            #[cfg(unix)]
+            {
+                fs::File::open(parent)?.sync_all()
+            }
+            #[cfg(windows)]
+            {
+                tiller_native_sessions::windows_private_dir::sync_directory(parent)
+            }
         })();
         if result.is_err() {
             let _ = fs::remove_file(temporary);
@@ -615,8 +623,31 @@ fn entries<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    #[test]
+    fn connection_choice_survives_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = directory.path().join("profile");
+        #[cfg(windows)]
+        let _guard = tiller_native_sessions::windows_private_dir::ensure_tree(&runtime).unwrap();
+        let app = GitHub::new(&runtime);
+        let profile = &app.profile;
+        assert!(profile.saved_source().unwrap().is_none());
+        profile.save_source(Source::Managed).unwrap();
+        assert!(matches!(
+            profile.saved_source().unwrap(),
+            Some(Source::Managed)
+        ));
+        profile.save_source(Source::External).unwrap();
+        assert!(matches!(
+            profile.saved_source().unwrap(),
+            Some(Source::External)
+        ));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn explicit_cli_connection_restores_and_disconnect_only_forgets_tiller() {
         let profile = tempfile::tempdir().unwrap();
@@ -668,6 +699,7 @@ mod tests {
         assert!(expired.error.unwrap().contains("sign in again"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn cancelled_or_disconnected_attempts_cannot_restore_a_connection() {
         let profile = tempfile::tempdir().unwrap();
@@ -691,6 +723,7 @@ mod tests {
         assert!(!app.profile.connection.exists());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn dropping_github_invalidates_an_unfinished_connection() {
         let directory = tempfile::tempdir().unwrap();

@@ -127,6 +127,7 @@ fn taking_trust_back_refuses_a_waiting_request_and_marks_only_that_projects_sess
 
 #[test]
 fn the_adoption_key_is_private_random_and_kept() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let store = tiller_connectors::Store::open(temp.path().join("connectors")).unwrap();
@@ -134,7 +135,10 @@ fn the_adoption_key_is_private_random_and_kept() {
     let path = store.root().join("pi-adoption.key");
     let key = std::fs::read_to_string(&path).unwrap();
     assert_eq!(key.len(), 64);
+    #[cfg(unix)]
     assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(windows)]
+    tiller_native_sessions::windows_private_dir::verify_private_file(&path).unwrap();
     store.ensure_adoption_key().unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), key);
 }

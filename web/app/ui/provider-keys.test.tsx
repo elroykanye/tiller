@@ -26,6 +26,60 @@ afterEach(() => { resetProviderKeyOperationForTests(); vi.unstubAllGlobals(); })
 const names = async () => within(await screen.findByRole('list', { name: 'Providers' })).getAllByRole('listitem').map((li) => li.querySelector('b')?.textContent);
 
 describe('Other providers', () => {
+  it('guides OpenCode Go setup without changing pay-as-you-go or other providers', async () => {
+    providers = [row('opencode-go', 'OpenCode Go', {models: 29}), row('opencode', 'OpenCode Zen', {models: 83}), row('openrouter', 'OpenRouter')];
+    const user = userEvent.setup();
+    const changed = vi.fn(); window.addEventListener(MODELS_CHANGED, changed);
+    render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', {name: 'Connect OpenCode Go'}));
+    expect(screen.getByRole('link', {name: 'Open OpenCode Console'})).toHaveAttribute('href', 'https://opencode.ai/console');
+    expect(screen.getByText(/does not offer a browser-only sign-in/)).toBeInTheDocument();
+    expect(screen.getByText(/does not import workspace policies/)).toBeInTheDocument();
+    const key = screen.getByLabelText('OpenCode Go API key');
+    expect(key).toHaveAttribute('type', 'password');
+    await user.type(key, 'fixture-go-key');
+    await user.click(screen.getByRole('button', {name: 'Cancel'}));
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+    await user.click(screen.getByRole('button', {name: 'Connect OpenCode Go'}));
+    expect(screen.getByLabelText('OpenCode Go API key')).toHaveValue('');
+    await user.type(screen.getByLabelText('OpenCode Go API key'), 'fixture-go-key');
+    changed.mockClear();
+    await user.click(screen.getByRole('button', {name: 'Save'}));
+    expect(await screen.findByText('OpenCode Go key saved. Pi has not verified the key.')).toBeInTheDocument();
+    expect(screen.getByText(/29 models in Pi. The key has not been verified/)).toBeInTheDocument();
+    expect(calls.filter((call) => call.method === 'PUT')).toEqual([{url: '/api/providers/opencode-go/key', method: 'PUT', body: {value: 'fixture-go-key'}}]);
+    expect(screen.getByRole('button', {name: 'Add OpenCode Zen key'})).toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain('fixture-go-key');
+    expect(changed).toHaveBeenCalled();
+    window.removeEventListener(MODELS_CHANGED, changed);
+  });
+
+  it('keeps the Go key draft on failure and allows a retry', async () => {
+    providers = [row('opencode-go', 'OpenCode Go')]; refuse = 'Unlock the system keyring and try again';
+    const user = userEvent.setup(); render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', {name: 'Connect OpenCode Go'}));
+    await user.type(screen.getByLabelText('OpenCode Go API key'), 'fixture-go-key');
+    await user.click(screen.getByRole('button', {name: 'Save'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unlock the system keyring');
+    expect(screen.getByLabelText('OpenCode Go API key')).toHaveValue('fixture-go-key');
+    refuse = null;
+    await user.click(screen.getByRole('button', {name: 'Save'}));
+    expect(await screen.findByText('OpenCode Go key saved. Pi has not verified the key.')).toBeInTheDocument();
+  });
+
+  it('explains that saving a Go key takes precedence over existing Pi credentials', async () => {
+    providers = [row('opencode-go', 'OpenCode Go', {available: 29})];
+    const user = userEvent.setup(); render(<ProviderKeys />);
+    await user.click(await screen.findByRole('button', {name: 'Connect OpenCode Go'}));
+    expect(screen.getByText(/instead of any existing Pi credentials for Go/)).toBeInTheDocument();
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+  });
+
+  it('explains when Pi does not offer the Go provider', async () => {
+    render(<ProviderKeys />);
+    expect(await screen.findByText(/does not list OpenCode Go as an API-key provider/)).toBeInTheDocument();
+  });
+
   it('checks provider status after a key save response is interrupted', async () => {
     const user = userEvent.setup();
     const original = globalThis.fetch;

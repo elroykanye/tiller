@@ -4,6 +4,18 @@ import { expect, it, vi } from 'vitest';
 import { BackgroundSettings } from './background-settings';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';
+it('updates an active task when it finishes without a manual refresh', async () => {
+  let phase = 'starting';
+  vi.mocked(request).mockReset().mockImplementation(async () => ({ tasks: [{
+    task_id: 'task', script: 'short command', phase, elapsed_ms: 100,
+    status: phase === 'exited' ? { success: true, code: 0, stopped: false } : null,
+  }] }) as never);
+  render(<BackgroundSettings chat="automatic-background-update" />);
+  await screen.findByText(/Waiting for first output/);
+  phase = 'exited';
+  await waitFor(() => expect(screen.getByText(/Exited.*Succeeded/)).toBeInTheDocument(), { timeout: 3_000 });
+  expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
+});
 it('lets the user retry a stalled task list', async () => {
   let stalled = true;
   vi.mocked(request).mockReset().mockImplementation(async () => stalled ? new Promise(() => {}) as never : { tasks: [] } as never);
@@ -117,13 +129,25 @@ it('retains a failed command and warns to check the task list after reopening', 
 
 it('explains the difference between waiting for output and a silent exit', async () => {
   vi.mocked(request).mockReset().mockResolvedValue({ tasks: [
-    { task_id: 'starting', script: 'first', phase: 'starting', elapsed_ms: 100 },
+    { task_id: 'starting', script: 'first', phase: 'starting', elapsed_ms: 100, warning: "Tiller cannot confirm the task's exit. It will keep checking." },
     { task_id: 'silent', script: 'second', phase: 'exited_silent', elapsed_ms: 200, status: { success: true, code: 0, stopped: false } },
   ] });
   render(<BackgroundSettings chat="task-phases" />);
   expect(await screen.findByText(/Waiting for first output/)).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent("Tiller cannot confirm the task's exit");
   expect(screen.getByText(/Exited without output/)).toHaveTextContent('Succeeded');
   expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
+});
+
+it('shows an unconfirmed task outcome without offering stop', async () => {
+  vi.mocked(request).mockReset().mockResolvedValue({ tasks: [{
+    task_id: 'unknown', script: 'command', phase: 'unknown', elapsed_ms: 100,
+    warning: 'Tiller cannot confirm whether this task and its child processes stopped.',
+  }] });
+  render(<BackgroundSettings chat="unknown-task" />);
+  expect(await screen.findByText(/Outcome unknown/)).not.toHaveTextContent('0 s');
+  expect(screen.getByRole('status')).toHaveTextContent('cannot confirm');
+  expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
 });
 
 it('keeps commands with their chats and never displays delayed output under another chat', async () => {

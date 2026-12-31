@@ -4,12 +4,10 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use serde_json::json;
 use std::{
     fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::Path as FsPath,
     sync::Arc,
 };
@@ -53,7 +51,7 @@ fn write(directory: &FsPath, assembly: &[PiRequest]) -> io::Result<Uuid> {
     file.as_file().sync_all()?;
     file.persist_noclobber(&target)
         .map_err(|error| error.error)?;
-    let _ = fs::File::open(directory).and_then(|directory| directory.sync_all());
+    let _ = super::sync_directory(directory);
     prune(directory, &target);
     Ok(id)
 }
@@ -82,16 +80,9 @@ fn prune(directory: &FsPath, newest: &FsPath) {
 }
 
 fn read(path: &FsPath) -> io::Result<Vec<PiRequest>> {
-    let file: fs::File = openat2(
-        CWD,
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS,
-    )?
-    .into();
+    let file = super::guarded_file::open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > MAX_FILE || metadata.nlink() != 1 {
+    if metadata.len() > MAX_FILE {
         return Err(io::Error::other("Invalid Pi context capture"));
     }
     Ok(serde_json::from_reader(file.take(MAX_FILE + 1))?)
@@ -122,13 +113,16 @@ pub(super) async fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use tiller_providers::PiMessage;
 
     #[test]
     fn retains_only_bounded_owner_snapshots_and_rejects_linked_files() {
         let workspace = tempfile::tempdir().unwrap();
-        let directory = workspace.path().join("pi-context");
+        let directory = workspace.path().canonicalize().unwrap().join("pi-context");
         let request = PiRequest {
             request: 1,
             model: Some("fixture".into()),
@@ -148,9 +142,13 @@ mod tests {
         assert_eq!(fs::read_dir(&directory).unwrap().count(), RETAINED);
         let latest = directory.join(format!("{latest}.json"));
         assert_eq!(read(&latest).unwrap()[0].messages[0].text, "Local fixture");
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&latest).unwrap().mode() & 0o777, 0o600);
         let alias = directory.join("alias.json");
+        #[cfg(unix)]
         symlink(&latest, &alias).unwrap();
+        #[cfg(windows)]
+        fs::hard_link(&latest, &alias).unwrap();
         assert!(read(&alias).is_err());
     }
 }
