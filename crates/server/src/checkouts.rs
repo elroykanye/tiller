@@ -392,6 +392,7 @@ async fn update(app: Arc<App>, id: &str, action: Action) -> ResultJson {
 mod tests {
     use super::*;
     use crate::{Project, Run, RunAction, Runner, Workbench, control, store};
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     const ORIGIN: &str = "http://127.0.0.1:8790";
@@ -484,6 +485,7 @@ mod tests {
                 action: "resume".into(),
                 model: None,
                 guarded_solo_stop: false,
+                expected_initial_generation: None,
             }),
         )
         .await
@@ -503,6 +505,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn cleanup_does_not_follow_symlinks_and_requires_confirmation() {
         let runtime = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
@@ -538,6 +541,7 @@ mod tests {
                 action: "cancel".into(),
                 model: None,
                 guarded_solo_stop: false,
+                expected_initial_generation: None,
             }),
         )
         .await

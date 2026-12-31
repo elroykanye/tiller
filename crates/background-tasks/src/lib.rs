@@ -27,7 +27,7 @@ pub use windows_command::WindowsTaskCommand as LaunchCommand;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    fmt, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     process::ExitStatus,
     sync::Arc,
@@ -194,6 +194,107 @@ struct StoredTask {
 
 struct Shared {
     tasks: RwLock<HashMap<Uuid, StoredTask>>,
+    history_root: PathBuf,
+}
+
+fn history_path(root: &Path, task_id: Uuid) -> PathBuf {
+    root.join(format!("{task_id}.task.json"))
+}
+
+#[cfg(target_os = "linux")]
+fn save_summary(root: &Path, summary: &TaskSummary) -> io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer(&mut file, summary)?;
+    file.as_file().sync_all()?;
+    file.persist(history_path(root, summary.task_id))
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn read_summary(path: &Path) -> io::Result<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
+        return Err(io::Error::other("Invalid background task record"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(io::Error::other("Invalid background task record link"));
+        }
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, 16 * 1024 * 1024 + 1),
+        &mut bytes,
+    )?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err(io::Error::other("Background task record is too large"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn load_summaries(root: &Path) -> io::Result<HashMap<Uuid, StoredTask>> {
+    let mut tasks = HashMap::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".task.json"))
+            .and_then(|name| Uuid::parse_str(name).ok())
+        else {
+            continue;
+        };
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Ok(bytes) = read_summary(&entry.path()) else {
+            continue;
+        };
+        let Ok(mut summary) = serde_json::from_slice::<TaskSummary>(&bytes) else {
+            continue;
+        };
+        if summary.task_id != id || summary.output_file != root.join(format!("{id}.log")) {
+            continue;
+        }
+        if summary.phase.active() {
+            summary.phase = TaskPhase::Unknown;
+            summary.status = None;
+            summary.warning =
+                Some("Tiller restarted before it could confirm this task's outcome.".into());
+        }
+        let (output, _) = broadcast::channel(128);
+        tasks.insert(
+            id,
+            StoredTask {
+                summary,
+                output,
+                stop: None,
+            },
+        );
+    }
+    Ok(tasks)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn save_summary(_root: &Path, _summary: &TaskSummary) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn load_summaries(_root: &Path) -> io::Result<HashMap<Uuid, StoredTask>> {
+    Ok(HashMap::new())
 }
 
 enum PreparedCommand {
@@ -223,14 +324,17 @@ impl TaskManager {
         completion: mpsc::UnboundedSender<CompletionEvent>,
     ) -> Result<Self, TaskError> {
         let output_guard = platform::prepare_output_root(output_root.as_ref())?;
+        let output_root = output_root.as_ref().canonicalize()?;
+        let saved = load_summaries(&output_root)?;
         Ok(Self {
             output_filter: None,
-            output_root: output_root.as_ref().canonicalize()?,
+            output_root: output_root.clone(),
             _output_guard: Arc::new(output_guard),
             permission,
             completion,
             shared: Arc::new(Shared {
-                tasks: RwLock::new(HashMap::new()),
+                tasks: RwLock::new(saved),
+                history_root: output_root,
             }),
             #[cfg(target_os = "linux")]
             linux_supervisor: None,
@@ -344,18 +448,6 @@ impl TaskManager {
         let std_file = platform::create_output(&output_file, &self._output_guard)?;
         let file = File::from_std(std_file);
 
-        let (mut child, process) = match command(&request)? {
-            PreparedCommand::Platform(command) => platform::spawn(command, &request.project_dir)?,
-            #[cfg(target_os = "linux")]
-            PreparedCommand::Supervised(command, supervisor) => {
-                platform::spawn_supervised(command, &request.project_dir, task_id, &supervisor)
-                    .await?
-            }
-        };
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let (output_tx, output_rx) = broadcast::channel(128);
-        let (stop_tx, stop_rx) = mpsc::unbounded_channel();
         let started_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -374,6 +466,29 @@ impl TaskManager {
             started_at_ms,
             elapsed_ms: 0,
         };
+        let prepared = command(&request)?;
+        // Record the attempt before launching. After a crash an unfinished record
+        // is shown as unknown, never as a confirmed exit or as safe to replay.
+        save_summary(&self.output_root, &summary)?;
+        let spawned = match prepared {
+            PreparedCommand::Platform(command) => platform::spawn(command, &request.project_dir),
+            #[cfg(target_os = "linux")]
+            PreparedCommand::Supervised(command, supervisor) => {
+                platform::spawn_supervised(command, &request.project_dir, task_id, &supervisor)
+                    .await
+            }
+        };
+        let (mut child, process) = match spawned {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                let _ = fs::remove_file(history_path(&self.output_root, task_id));
+                return Err(error.into());
+            }
+        };
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (output_tx, output_rx) = broadcast::channel(128);
+        let (stop_tx, stop_rx) = mpsc::unbounded_channel();
         self.shared.tasks.write().await.insert(
             task_id,
             StoredTask {
@@ -679,6 +794,9 @@ impl Monitor {
                             .into(),
                     );
                     task.stop = None;
+                    if let Err(error) = save_summary(&self.shared.history_root, &task.summary) {
+                        eprintln!("Could not save background task outcome: {error}");
+                    }
                 }
                 drop(tasks);
                 for acknowledgement in acknowledgements {
@@ -699,6 +817,11 @@ impl Monitor {
                 task.summary.status = Some(status.clone());
                 task.summary.elapsed_ms = elapsed_ms;
                 task.stop = None;
+                if let Err(error) = save_summary(&self.shared.history_root, &task.summary) {
+                    task.summary.warning =
+                        Some("Tiller could not save this task's outcome for reopening.".into());
+                    eprintln!("Could not save background task outcome: {error}");
+                }
             }
         }
         let _ = self.completion.send(CompletionEvent {

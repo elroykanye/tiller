@@ -167,7 +167,10 @@ async fn start_process(
         if let Some(command) = verification {
             return command;
         }
-        let mut sandbox = project::project_sandbox(&r.project_dir, app.engine.bundled_node());
+        let mut sandbox = super::command_isolation::linux_project_sandbox(
+            &r.project_dir,
+            app.engine.bundled_node(),
+        );
         sandbox.env("TILLER_PRIVATE_ROOT", &app.runtime);
         sandbox.args(["/usr/bin/sh", "-c", &r.script]);
         (sandbox, true)
@@ -637,6 +640,7 @@ mod delivery_tests {
     use tokio::time::{Duration, timeout};
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn completed_task_starts_an_unattended_native_session() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
@@ -772,6 +776,7 @@ mod delivery_tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn completion_is_not_delivered_until_it_is_journaled_and_retries_after_storage_recovers()
     {
         let runtime = tempfile::tempdir().unwrap();

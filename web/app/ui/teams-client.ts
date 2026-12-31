@@ -8,6 +8,8 @@ import type { ChatMessage, CommandRequest, EditAnswer, NativeConversation, Recei
 
 export interface TeamsClient {
   snapshot(project: string): Promise<Snapshot>;
+  /** Whether the project's current Git HEAD can seed an isolated worktree. */
+  worktreeCapability?(project: string): Promise<{ available: boolean; nested?: boolean }>;
   session(projectId: string, sessionId: string): Promise<NativeConversation>;
   command(project: string, request: CommandRequest): Promise<Receipt>;
   input(projectId: string, sessionId: string, input: SessionInput): Promise<SessionInputResult>;
@@ -19,7 +21,7 @@ export interface TeamsClient {
   providers?(): Promise<{ providers: ProviderRow[]; problem: string | null }>;
   /** A solo task: a project run outside any team (engine request 6), on a subscription ("GPT", "Claude") or any other Pi provider with its model id. */
   startRun?(projectId: string, task: string, model: string, permission?: Permission, modelId?: string): Promise<{ runId: string; chatId: string; permission?: Permission | null }>;
-  retryInitialRun?(projectId: string, runId: string, expectedRetryIdentity?: string): Promise<unknown>;
+  retryInitialRun?(projectId: string, runId: string, expectedRetryIdentity?: string, stopNonce?: string): Promise<unknown>;
   /** A solo run's own chat messages and patch, by its run id; an unknown run is an error, never an empty read. */
   soloConversation?(projectId: string, runId: string): Promise<SoloConversation>;
   /** A follow-up to a chat, such as a solo run's own chat. */
@@ -27,7 +29,9 @@ export interface TeamsClient {
   /** Cancels a run, such as a solo task (POST /api/runs/{id} with action cancel). */
   cancelRun?(runId: string, guardedSoloStop?: boolean): Promise<unknown>;
   stopChatTurn?(chatId: string, turnId: string): Promise<unknown>;
+  stopChatRequest?(chatId: string, requestId: string): Promise<unknown>;
   stopRunTurn?(runId: string, generation: string, turnId: string): Promise<unknown>;
+  stopInitialRun?(runId: string, generation: string): Promise<unknown>;
   /** The bundled Pi version (GET /api/settings/pi `version`); null when the engine names none. */
   piVersion?(): Promise<string | null>;
   /** A chat with no folder: a managed Pi chat (POST /api/runs without a project), named by its chat id. */
@@ -43,7 +47,7 @@ export interface TeamsClient {
   /** A chat's running turn as the engine reports it (GET /api/chats/{id}/live, crates/server/src/lib.rs:511-530). */
   liveReply?(chatId: string): Promise<LiveReply>;
   /** Stops a chat's running reply, or retries the last one on a model (POST /api/chats/{id}/reply, lib.rs:2207-2250). */
-  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string; expected_retry_identity?: string } | { action: 'continue_without_replay'; expected_dispatch_id: string }): Promise<unknown>;
+  replyAction?(chatId: string, action: { action: 'stop' } | { action: 'retry'; model: string; expected_retry_identity?: string; stop_nonce?: string } | { action: 'continue_without_replay'; expected_dispatch_id: string } | { action: 'acknowledge_imported_interruption'; expected_id: string }): Promise<unknown>;
   /** The PA chat, created on first use (GET /api/pa, crates/server/src/personal_assistant.rs:35-112). */
   pa?(): Promise<{ chatId: string; sessionId: string; state: 'idle' | 'working' }>;
   /** PA's chat id from the saved PA configuration (GET /api/v1/personal-assistant `configuration.sessionId`, the chat id per
@@ -65,7 +69,7 @@ export type PaInboxItem = { id: string; kind: string; title: string; proposed: s
 /** crates/connectors/src/lib.rs:399-405; request is what the tool asked (crates/providers/assets/mcp-session.mjs:21-24). */
 export type ConnectorApproval = { id: string; project: string; owner: string; kind: string; request: { nonce?: string; tool?: string; input?: unknown } };
 /** A chat's mode as the engine names it (POST /api/runs and /api/projects/{id}/runs `permission`, echoed back). */
-export type Permission = 'allow_all' | 'allow_edits' | 'plan_first';
+export type Permission = 'allow_all' | 'allow_edits' | 'ask_edits' | 'plan_first';
 export type PiModels = { gpt: string[]; claude: string[]; default_gpt: string; default_claude: string; claude_problem?: string;
   /** Pi's own rows, with the model's display name when Pi gives one (crates/providers/src/lib.rs:733-737). */
   available?: { provider: string; id: string; name?: string | null }[] };
@@ -95,7 +99,14 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
         if (bounded && res.ok) throw new Error(body === undefined ? 'Tiller returned an unreadable team state.' : 'Team request interrupted. The action may still have been applied; check the team board before trying again.');
         return {};
       });
-      if (!res.ok) throw new Error((data as { error?: string }).error || `The engine returned HTTP ${res.status}.`);
+      if (!res.ok) {
+        const message = (data as { error?: string }).error;
+        if (message) throw new Error(message);
+        if (res.status === 503) throw new Error(body === undefined
+          ? 'Tiller’s local service is unavailable. Try again when it reconnects. (HTTP 503)'
+          : `Tiller’s local service is unavailable. The action may have been applied; ${path.endsWith('/teams/commands') ? 'check the team board' : 'check whether it finished'} before trying again. (HTTP 503)`);
+        throw new Error(`The engine returned HTTP ${res.status}.`);
+      }
       return data as T;
     };
     if (!bounded) return fetchResult();
@@ -108,6 +119,7 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
   const sess = (p: string, s: string) => `projects/${e(p)}/sessions/${e(s)}`;
   return {
     snapshot: (project) => call(`projects/${e(project)}/teams`, undefined, true),
+    worktreeCapability: (project) => call(`/api/projects/${e(project)}/worktree-capability`, undefined, true),
     session: (p, s) => call(sess(p, s), undefined, true),
     command: (project, request) => call(`projects/${e(project)}/teams/commands`, request, true),
     input: (p, s, input) => call(`${sess(p, s)}/input`, input),
@@ -116,12 +128,14 @@ export function createTeamsClient(fetcher: typeof fetch = (...a) => fetch(...a))
     models: () => call('/api/settings/pi/models'),
     providers: () => call('/api/providers'),
     startRun: (p, task, model, permission, modelId) => call(`/api/projects/${e(p)}/runs`, { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
-    retryInitialRun: (p, run, expected) => call(`/api/projects/${e(p)}/runs/${e(run)}/retry-initial`, expected ? { expected_retry_identity: expected } : {}),
+    retryInitialRun: (p, run, expected, stopNonce) => call(`/api/projects/${e(p)}/runs/${e(run)}/retry-initial`, expected ? { expected_retry_identity: expected, ...(stopNonce ? { stop_nonce: stopNonce } : {}) } : {}),
     soloConversation: (p, run) => call(`/api/projects/${e(p)}/runs/${e(run)}/conversation`),
     sendChat: (chat, message) => call(`/api/chats/${e(chat)}/messages`, message),
     cancelRun: (run, guardedSoloStop) => call(`/api/runs/${e(run)}`, { action: 'cancel', ...(guardedSoloStop ? { guarded_solo_stop: true } : {}) }),
     stopChatTurn: (chat, turnId) => call(`/api/chats/${e(chat)}/stop-turn`, { turn_id: turnId }),
+    stopChatRequest: (chat, requestId) => call(`/api/chats/${e(chat)}/stop-request`, { request_id: requestId }),
     stopRunTurn: (run, generation, turnId) => call(`/api/runs/${e(run)}/stop-turn`, { generation, turn_id: turnId }),
+    stopInitialRun: (run, generation) => call(`/api/runs/${e(run)}/stop-initial`, { generation }),
     piVersion: async () => (await call<{ version?: string | null }>('/api/settings/pi')).version ?? null,
     startChat: (task, model, permission, modelId) => call('/api/runs', { task, model, ...(permission ? { permission } : {}), ...(modelId ? { model_id: modelId } : {}) }),
     setChatMode: async (chat, mode) => (await call<{ chat?: { mode?: Permission | null } }>(`/api/chats/${e(chat)}`, { action: 'mode', mode })).chat?.mode ?? null,

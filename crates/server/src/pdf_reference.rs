@@ -408,6 +408,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_pdf_symlink_cannot_escape_the_project() {
         let folder = tempfile::tempdir().unwrap();
         let project = folder.path().join("project");

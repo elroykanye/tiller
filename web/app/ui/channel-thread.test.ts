@@ -22,6 +22,21 @@ describe('the channel as a chat', () => {
     expect(t.get('b')!.replies.map((r) => r.text)).toEqual(['two']);
   });
 
+  it('uses delivery identity when messages have identical text', () => {
+    const t = threadsFor([letter('a', 'hello'), letter('b', 'hello')], session([
+      { ...mail('1', 'hello'), delivery_key: 'team-letter-b' }, entry('2', 'assistant', 'For the second message'),
+      { ...mail('3', 'hello'), delivery_key: 'team-letter-a' }, entry('4', 'assistant', 'For the first message'),
+    ]), new Set());
+    expect(t.get('a')!.replies[0].text).toBe('For the first message');
+    expect(t.get('b')!.replies[0].text).toBe('For the second message');
+  });
+
+  it('does not match an unknown delivery by text', () => {
+    expect(threadsFor([letter('a', 'hello')], session([
+      { ...mail('1', 'hello'), delivery_key: 'team-letter-other' }, entry('2', 'assistant', 'Not yours'),
+    ]), new Set()).has('a')).toBe(false);
+  });
+
   it('marks the newest message as being worked on while the session runs', () => {
     const t = threadsFor([letter('a', 'plan it')], session([mail('1', 'plan it')], 'working'), new Set());
     expect(t.get('a')).toMatchObject({ delivered: true, working: true, replies: [] });

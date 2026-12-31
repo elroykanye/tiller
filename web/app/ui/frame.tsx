@@ -156,12 +156,12 @@ function Dialog({ label, onClose, children, wide, bare, nt }: { label: string; o
 /** Send, queue and stop are passed only once the engine has routes for them (engine request 9); until then they stay off. */
 type Done = void | Promise<void>;
 export type ChatRoutes = {
-  onSend?: (taskId: string, text: string) => Done; onQueue?: (taskId: string, text: string) => Done; onStop?: (taskId: string) => Done;
+  onSend?: (taskId: string, text: string) => Done; onQueue?: (taskId: string, text: string) => Done; onStop?: (taskId: string) => Done; onStopSending?: (taskId: string) => Done;
   /** A chat's running turn as the engine reports it, or null where the task is no chat (a team lane). */
   live?: (taskId: string) => Promise<LiveReply | null>;
   /** Retries a stalled reply: stops it, then sends the last message again on the chat's own model. */
   onRetry?: (taskId: string, shownIdentity?: string | null) => Done;
-  onContinueUnknown?: (taskId: string, recovery: { chatId: string; dispatchId: string }) => Done;
+  onContinueUnknown?: (taskId: string, recovery: { chatId: string; dispatchId: string; imported?: boolean }) => Done;
   /** review_task: accept or return a task ready for review, with the checkpoint entry the review was shown for. */
   onReview?: (taskId: string, accepted: boolean, entryId: string | null) => Done;
   /** Answers a card (edit prompt or inbox item). Without it, answers stay on this screen only. */
@@ -209,6 +209,8 @@ export type ProjectChoice = { list: { id: string; name: string }[]; current: str
 type CalmFrameProps = {
   /** The screen Tiller opens on: the chats home (spec row 1), or the first task for screens that start inside one. */
   opensOn?: 'home' | 'task';
+  /** False while the initial workspace is being read; existing tasks are not new notifications. */
+  notificationsReady?: boolean;
   workspace: CalmWorkspace; conversations?: Record<string, Conversation>; changes?: Record<string, TaskChanges>; routes?: ChatRoutes;
   /** A line for the status bar, such as the engine's last error. */
   notice?: string | null;
@@ -227,7 +229,7 @@ export function CalmFrame(props: CalmFrameProps) {
   return useChatDrafts() ? <FrameContent {...props} /> : <ChatDraftProvider><FrameContent {...props} /></ChatDraftProvider>;
 }
 
-function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null, opensOn = 'home', client }: CalmFrameProps) {
+function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = NO_CHANGES, routes = NO_ROUTES, notice = null, empty = null, team = null, projects, piVersion = null, opensOn = 'home', notificationsReady = true, client }: CalmFrameProps) {
   const { drafts: chatDrafts, setDrafts: setChatDrafts, sends: chatSends, beginSend, notice: draftNotice, blocked: draftsBlocked, retryLoading: retryDrafts, uncertain: uncertainDrafts, confirmUncertain } = useChatDrafts()!;
   // Conversations are held per task; a new read from the engine replaces them, and answers overlay them meanwhile.
   const [chats, setChats] = useState(conversations);
@@ -303,6 +305,30 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   // The engine names a project by id; the chip shows the registered name.
   const projectName = projects?.list.find((p) => p.id === workspace.project)?.name ?? workspace.project;
   const [overlay, setOverlay] = useState<Overlay>(null);
+  const [worktreeAvailable, setWorktreeAvailable] = useState<boolean | null | undefined>(undefined);
+  const [worktreeNested, setWorktreeNested] = useState(false);
+  const [worktreeCheckedProject, setWorktreeCheckedProject] = useState<string | null>(null);
+  const [worktreeRefresh, setWorktreeRefresh] = useState(0);
+  const currentProjectRef = useRef(projects?.current);
+  currentProjectRef.current = projects?.current;
+  const sideLanePending = useRef(false);
+  const [sideLaneAdding, setSideLaneAdding] = useState(false);
+  const [sideLaneError, setSideLaneError] = useState<string | null>(null);
+  const frameAlive = useRef(true);
+  useEffect(() => { frameAlive.current = true; return () => { frameAlive.current = false; }; }, []);
+  useEffect(() => {
+    if (!projects?.current || !client?.worktreeCapability) {
+      setWorktreeAvailable(undefined); setWorktreeNested(false); setWorktreeCheckedProject(null); return;
+    }
+    const checkedProject = projects.current;
+    let active = true;
+    setWorktreeAvailable(null); setWorktreeNested(false); setWorktreeCheckedProject(null);
+    void client.worktreeCapability(checkedProject).then(
+      (result) => { if (active) { setWorktreeAvailable(result.available === true); setWorktreeNested(result.available === true && result.nested === true); setWorktreeCheckedProject(checkedProject); } },
+      () => { if (active) { setWorktreeAvailable(false); setWorktreeCheckedProject(checkedProject); } },
+    );
+    return () => { active = false; };
+  }, [overlay, projects?.current, client, worktreeRefresh]);
   const chip = useRef<HTMLButtonElement>(null);
   const overlayRef = useRef<Overlay>(null);
   overlayRef.current = overlay;
@@ -387,6 +413,9 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const noModels = noModelsText(team?.modelsProblem);
   const [taskWhere, setTaskWhere] = useState<'solo' | 'team'>('solo');
   const shownTeam = team ? team.teams.find((t) => t.id === teamId) ?? team.teams[0] ?? null : null;
+  const shownTeamRef = useRef(shownTeam?.id);
+  shownTeamRef.current = shownTeam?.id;
+  useEffect(() => { setSideLaneError(null); }, [projects?.current, shownTeam?.id]);
   // Without a team route (sample data) nothing is sent, and the status bar says so instead of pretending.
   // The promise goes back to the caller (the channel keeps its draft on a rejection); it is marked handled here so a
   // caller that does not wait for it never leaves an unhandled rejection.
@@ -398,7 +427,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     return sent;
   };
   // The draft is kept until a start succeeds or it is discarded: closing the sheet or a rejection never loses it.
-  const openNewTask = () => { setTaskError(null); setOverlay('newtask'); };
+  const openNewTask = () => { setTaskError(null); setTaskWhere(shownTeam ? 'team' : 'solo'); setOverlay('newtask'); };
   const startTask = async () => {
     const title = taskText.trim();
     const send = taskWhere === 'team' && shownTeam
@@ -413,7 +442,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
       setTaskError(err instanceof Error ? err.message : String(err));
     } finally { setTaskBusy(false); }
   };
-  // Run on two models (plan 3.10, on the home): the prompt once per subscription, each a worktree chat. A rejection says
+  // Run on two models: the prompt once per subscription in the selected folder. A rejection says
   // which model failed and keeps the draft; the first start is not undone.
   const startTwo = async () => {
     const title = taskText.trim();
@@ -434,7 +463,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const startChat = async () => {
     const title = taskText.trim();
     if (!title) return;
-    const start = chatWhere === 'none' ? routes.onStartChat : routes.onStartTask;
+    const start = !hasProject || chatWhere === 'none' ? routes.onStartChat : routes.onStartTask;
     if (!start) { setLocalNotice('Sample data: nothing was sent.'); return; }
     setTaskBusy(true); setTaskError(null); setLocalNotice(null);
     try {
@@ -472,13 +501,18 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const [toasts, setToasts] = useState<{ id: string; title: string; note: string }[]>([]);
   const waitingBefore = useRef<Set<string> | null>(null);
   useEffect(() => {
+    if (!notificationsReady) { waitingBefore.current = null; return; }
     const now = new Set(workspace.tasks.filter((t) => t.state === 'needs').map((t) => t.id));
     const before = waitingBefore.current;
     waitingBefore.current = now;
     if (!before) return;
     const fresh = workspace.tasks.filter((t) => t.state === 'needs' && !before.has(t.id) && t.id !== current?.id);
-    if (fresh.length) setToasts((list) => [...list.filter((x) => !fresh.some((f) => f.id === x.id)), ...fresh.map((t) => ({ id: t.id, title: t.title, note: t.note }))].slice(-3));
-  }, [workspace.tasks, current?.id]);
+    setToasts((list) => {
+      const retained = list.filter((x) => now.has(x.id) && !fresh.some((f) => f.id === x.id));
+      if (!fresh.length && retained.length === list.length) return list;
+      return [...retained, ...fresh.map((t) => ({ id: t.id, title: t.title, note: t.note }))].slice(-3);
+    });
+  }, [workspace.tasks, current?.id, notificationsReady]);
   const dropToast = (id: string) => setToasts((list) => list.filter((x) => x.id !== id));
   // PA's team recommendations and requests to run a connector tool (rows 4 and 6), read from the engine: cards like the
   // teams' questions, each answered on its own engine route.
@@ -629,7 +663,9 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     onSend: routes.onSend && ((t: string) => routes.onSend!(current.id, t)),
     onQueue: routes.onQueue && ((t: string) => routes.onQueue!(current.id, t)),
     onStop: routes.onStop && (() => quiet(routes.onStop!(current.id))),
-    onContinueUnknown: routes.onContinueUnknown && ((recovery: { chatId: string; dispatchId: string }) => routes.onContinueUnknown!(current.id, recovery)),
+    onStopSending: routes.onStopSending && current.chatId && !current.team && !current.id.startsWith('chat:')
+      ? () => quiet(routes.onStopSending!(current.id)) : undefined,
+    onContinueUnknown: routes.onContinueUnknown && ((recovery: { chatId: string; dispatchId: string; imported?: boolean }) => routes.onContinueUnknown!(current.id, recovery)),
   } : {};
   const onReview = current && routes.onReview ? (accepted: boolean) => quiet(routes.onReview!(current.id, accepted, current.checkpointEntry ?? null)) : undefined;
   // "Applied edits" is the engine's own name for this measure (TEAMS-API.md, request 1); shown only when measured.
@@ -666,7 +702,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         return;
       }
       if (mod && k === 'k') { e.preventDefault(); setQuery(''); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
-      else if (mod && k === 'n') { e.preventDefault(); if (hasProject) openNewChat(); }
+      else if (mod && k === 'n') { e.preventDefault(); if (hasProject || routes.onStartChat) openNewChat(); }
       else if (mod && k === ',') { e.preventDefault(); setOverlay('settings'); }
       // Code reads files from the open project, so with none open there is nothing for it to show (audit #11).
       else if (mod && e.key === '\\') { e.preventDefault(); if (projectId) setView((v) => (v === 'code' ? 'chat' : 'code')); }
@@ -685,11 +721,11 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     document.addEventListener('keydown', captureKey, true);
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('keydown', captureKey, true); document.removeEventListener('keydown', onKey); };
-  }, [workspace.tasks, hasProject, projectId]);
+  }, [workspace.tasks, hasProject, projectId, routes.onStartChat]);
 
   const commands = useMemo((): PaletteRow[] => [
     ...workspace.tasks.map((t): PaletteRow => ({ id: `task:${t.id}`, group: 'Tasks', label: t.title, hint: STATE_WORD[t.state].charAt(0).toUpperCase() + STATE_WORD[t.state].slice(1), run: () => { chooseDesk('developer'); setCurrentId(t.id); setView('chat'); setMainMode('task'); setLaneId(null); } })),
-    ...(hasProject ? [{ id: 'new', group: 'Commands', label: 'New chat', keys: 'Ctrl N', run: () => openNewChat() } as PaletteRow] : []),
+    ...(hasProject || routes.onStartChat ? [{ id: 'new', group: 'Commands', label: 'New chat', keys: 'Ctrl N', run: () => openNewChat() } as PaletteRow] : []),
     ...(hasProject && team ? [{ id: 'newtask', group: 'Team', label: 'Add a task to a team', run: () => openNewTask() } as PaletteRow] : []),
     ...(client ? [{ id: 'pa', group: 'Team', label: 'Open PA', hint: 'Oversight of every team', run: () => { chooseDesk('developer'); showPanel('pa'); } } as PaletteRow] : []),
     ...(team ? [
@@ -704,7 +740,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
     ] : []),
     { id: 'settings', group: 'Settings', label: 'Settings', keys: 'Ctrl ,', run: () => setOverlay('settings') },
     ...PANELS.map((p): PaletteRow => ({ id: `panel:${p.key}`, group: 'Panels', label: `Show ${p.label}`, run: () => { chooseDesk('developer'); showPanel(p.key); } })),
-  ], [workspace.tasks, theme, chooseTheme, chooseDesk, team, projects, hasProject, client]);
+  ], [workspace.tasks, theme, chooseTheme, chooseDesk, team, projects, hasProject, client, routes.onStartChat]);
   // Files come from the project's own name search (the route the Code view's quick open uses), once typing pauses for
   // 200 ms; a newer query aborts the older one. With no project open there is nothing to search.
   const [paletteFiles, setPaletteFiles] = useState<{ paths: string[]; error: string | null }>({ paths: [], error: null });
@@ -778,13 +814,14 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 <ScrollArea className={classes.panelBody} type="auto"><div className={classes.panelPad}>
               {panel === 'changes' && current && taskChanges.files.length > 0 ? (
                 <>
-                  <ul className="c-palette-list" aria-label="Changed files in this task">
+                  <ul className="c-palette-list" aria-label={current?.chatId ? 'Changed files recorded for this chat' : 'Changed files in this task'}>
                     {taskChanges.files.map((f) => (
                       <li key={f.path}><button type="button" className="c-rf" onClick={() => { openFile(f.path); leaveDrawer(); }}>
                         <FileRow status={f.status} path={f.path} added={f.added} removed={f.removed} />
                       </button></li>
                     ))}
                   </ul>
+                  {current?.chatId && <p className="c-meta">Includes confirmed file edits in this chat. Run diffs may not include later edits, and changes made by commands may not appear.</p>}
                   {applied && <p className="c-meta">{applied}</p>}
                   <div className="c-crow c-panel-acts">
                     <Button variant="default" type="button" onClick={() => { setView('changes'); setMainMode('task'); leaveDrawer(); }}>Open review</Button>
@@ -792,7 +829,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 </>
               ) : panel === 'changes' && current && applied
                 ? <p className="c-meta">{applied}</p>
-                : panel === 'changes' ? <p className="c-meta">{current ? 'This task has not changed any files.' : 'No task is open.'}</p>
+                : panel === 'changes' ? <p className="c-meta">{!current ? 'No task is open.' : !changesRead ? 'File changes have not been read yet.' : current.chatId ? 'No file changes were recorded for the original run. Later replies may change files.' : 'This task has not changed any files.'}</p>
                 : panel === 'comments' ? (currentComments.length
                   ? <div className="c-comments">{currentComments.map((c) => <CommentBox key={c.id} comment={c} where />)}</div>
                   : <p className="c-meta">No review comments yet. Click a line in Changes to add one.</p>)
@@ -800,7 +837,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 : panel === 'usage' ? <UsagePanel />
                 : panel === 'records' ? (projectId ? <RecordsPanel key={projectId} project={projectId} projectName={projectName} teams={team?.teams ?? []} titles={recordTitles} /> : <p className="c-meta">Records are kept per project. Open a project to read them.</p>)
                 : panel === 'history' ? (current && chats[current.id]?.historyChatId ? <PiHistory key={chats[current.id].historyChatId!} chat={chats[current.id].historyChatId!} project={projectId ?? undefined} requireNativeFork onFork={chats[current.id].nativeSession ? (id) => { const project = chats[current.id].nativeSession!.projectId; setSessionOpen((previous) => ({ id, project, title: "Forked session", nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode("sessions"); } : undefined} /> : current && chats[current.id]?.nativeSession ? <PiHistory key={chats[current.id].nativeSession!.sessionId} nativeSession={chats[current.id].nativeSession!} project={chats[current.id].nativeSession!.projectId} /> : <p className="c-meta">Pi history is unavailable for this task in this view.</p>)
-                : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
+                : panel === 'context' ? (current && chats[current.id]?.nativeSession ? <PiContextPanel key={`${chats[current.id].nativeSession!.projectId}:${chats[current.id].nativeSession!.sessionId}`} project={chats[current.id].nativeSession!.projectId} session={chats[current.id].nativeSession!.sessionId} chat={chats[current.id].historyChatId} blockedReason={chats[current.id].unknownRecovery ? 'Resolve the previous reply before compacting.' : undefined} /> : <p className="c-meta">This task has no Pi session reported for context inspection.</p>)
                 : !projectId ? <p className="c-meta">Add a project first.</p>
                 : panel === 'files' ? <ProjectFileTree key={projectId} project={projectId} onOpen={(path) => { openEditor(path); leaveDrawer(); }} beforeRename={(source) => (openEditorFiles[projectId] ?? []).some((path) => path === source || path.startsWith(`${source}/`)) ? 'Close open files in this item before changing it. Save or discard any changes first.' : null} />
                 : panel === 'search' ? <SearchPanel key={projectId} project={projectId} onOpen={(path, line) => { openEditor(path, line); leaveDrawer(); }} />
@@ -839,9 +876,9 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
   const sideNav = (
         <nav className={classes.side} aria-label="Tasks">
           <div className={classes.sideHead}>
-          <Button className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject} aria-describedby={hasProject ? undefined : 'c-newtask-why'} onClick={() => { setTasksDrawer(false); openNewChat(); }}
+          <Button variant="light" className={classes.newTask} fullWidth justify="flex-start" disabled={!hasProject && !routes.onStartChat} aria-describedby={hasProject || routes.onStartChat ? undefined : 'c-newtask-why'} onClick={() => { setTasksDrawer(false); openNewChat(); }}
             leftSection={<Plus size={15} aria-hidden="true" />} rightSection={<Kbd>Ctrl N</Kbd>}>New chat</Button>
-          {!hasProject && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
+          {!hasProject && !routes.onStartChat && <Text id="c-newtask-why" size="xs" c="dimmed">Add a project first.</Text>}
           <Segmented label="Group tasks by" value={grouping} onChange={setGrouping}
             options={[{ value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'lane', label: 'Lane' }]} />
           </div>
@@ -850,11 +887,30 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
             {/* The team block is the Developer desk's: Student and Researcher have no lanes (sweep D4, D5). */}
             {team && desk === 'developer' && (
               <SideTeam team={shownTeam} decisions={shownTeam ? teamDecisions(shownTeam, team.pendingEdits ?? []).length : 0}
+                addingLane={sideLaneAdding} addLaneError={sideLaneError}
                 onBoard={mainMode === 'board'} selectedLaneId={laneId}
                 onToggleBoard={() => { chooseDesk('developer'); setMainMode((m) => (m === 'board' ? 'task' : 'board')); setLaneId(null); }}
                 onOpenNeeds={() => setOverlay('needs')}
                 onOpenLane={(id) => { chooseDesk('developer'); setMainMode('board'); setLaneId(id); }}
-                onAddLane={() => { if (shownTeam) sendTeam(shownTeam.id)({ kind: 'add_lane', spec: nextLaneSpec(shownTeam) }); }}
+                onAddLane={() => {
+                  if (!shownTeam || sideLanePending.current) return;
+                  const selectedProject = projects?.current;
+                  const selectedTeam = shownTeam;
+                  sideLanePending.current = true;
+                  setSideLaneAdding(true); setSideLaneError(null);
+                  void (async () => {
+                    let available = false;
+                    try { if (selectedProject && client?.worktreeCapability) available = (await client.worktreeCapability(selectedProject)).available === true; } catch { /* Use the open folder if the check fails. */ }
+                    if (frameAlive.current && currentProjectRef.current === selectedProject && shownTeamRef.current === selectedTeam.id)
+                      await sendTeam(selectedTeam.id)({ kind: 'add_lane', spec: nextLaneSpec(selectedTeam, available) });
+                  })().catch((error: unknown) => {
+                    if (frameAlive.current && currentProjectRef.current === selectedProject && shownTeamRef.current === selectedTeam.id)
+                      setSideLaneError(error instanceof Error ? error.message : String(error));
+                  }).finally(() => {
+                    sideLanePending.current = false;
+                    if (frameAlive.current) setSideLaneAdding(false);
+                  });
+                }}
                 onNewTeam={() => { chooseDesk('developer'); setMainMode('board'); setOverlay('newteam'); }} />
             )}
             {groups.map((g) => (
@@ -933,11 +989,11 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         {narrow && <ActionIcon variant="subtle" color="gray" className={classes.quiet} aria-label="Task list" aria-expanded={tasksDrawer}
           onClick={() => setTasksDrawer((o) => !o)}><PanelLeft size={16} aria-hidden="true" /></ActionIcon>}
         <Group gap={8} wrap="nowrap" className={classes.brand}><TillerMark size={20} />Tiller</Group>
-        <Button ref={chip} variant="subtle" color="gray" size="compact-sm" className={classes.quiet} aria-haspopup={projects ? 'menu' : undefined} disabled={!projects}
+        <Button ref={chip} variant="subtle" color="gray" size="compact-sm" className={`${classes.quiet} ${classes.projectChip}`} aria-haspopup={projects ? 'menu' : undefined} disabled={!projects}
           onClick={() => setOverlay('projects')} aria-label={hasProject ? `Project ${projectName}` : 'Choose project'}
           leftSection={<Folder size={15} aria-hidden="true" />} rightSection={<ChevronDown size={14} aria-hidden="true" />}>{hasProject ? projectName : 'Choose project'}</Button>
         </div>
-        <UnstyledButton className={classes.search} onClick={() => { setQuery(''); setOverlay('palette'); }}>
+        <UnstyledButton className={classes.search} aria-label="Search files, tasks and commands" onClick={() => { setQuery(''); setOverlay('palette'); }}>
           <Search size={15} aria-hidden="true" /><span className={classes.searchLabel}>Search files, tasks and commands</span><span className={classes.searchShort} aria-hidden="true">Search</span><Kbd>Ctrl K</Kbd>
         </UnstyledButton>
         <div className={classes.tbRight}>
@@ -1001,7 +1057,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
             {/* The narrow drawer's scrim covers the task pane alone; a press on it, like any press outside the drawer, closes it. */}
             {drawerOpen && <div className={classes.scrim} data-scrim="true" aria-hidden="true" />}
             {desk !== 'developer' || mainMode === 'sessions' ? null : mainMode === 'board' && team ? (
-              <TeamBoard team={shownTeam} teams={team.teams} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
+              <TeamBoard team={shownTeam} teams={team.teams} worktreeAvailable={client?.worktreeCapability && projects?.current ? worktreeCheckedProject === projects.current ? worktreeAvailable ?? null : null : false} onCheckWorktree={() => { setWorktreeCheckedProject(null); setWorktreeRefresh((value) => value + 1); }} onSelectTeam={(id) => { setTeamId(id); setLaneId(null); }}
                 dispatch={sendTeam(shownTeam?.id ?? null)} selectedLaneId={laneId} onSelectLane={setLaneId}
                 onOpenTask={openTask} onOpenChat={(id, title, project) => { setSessionOpen((previous) => ({ id, project, title, nonce: (previous?.nonce ?? 0) + 1 })); setSessionVisited(true); setMainMode('sessions'); }}
                 onNewTeam={() => setOverlay('newteam')} onTeamSettings={() => setOverlay('teamsettings')}
@@ -1063,8 +1119,9 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 </div>}
                 <div className={classes.body} role="tabpanel" hidden={view === 'code'} style={view === 'code' ? { display: 'none' } : undefined} id={`task-views-panel-${view}`} aria-label={view === 'chat' ? 'Conversation' : 'Changes'}>
                   {view === 'chat' && chats[current.id] ? (
-                    <ChatView conversation={chats[current.id]} hasChanges={changesRead && changed > 0}
+                    <ChatView key={current.id} conversation={chats[current.id]} hasChanges={changesRead && changed > 0}
                       onOpenHistory={chats[current.id].nativeSession ? () => showPanel('history') : undefined}
+                      onOpenContext={chats[current.id].nativeSession ? () => showPanel('context') : undefined}
                       onOpenSeparateChat={openNewChat}
                       draft={{
                         text: chatDrafts[current.id] ?? '',
@@ -1153,7 +1210,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
         {sideColumn && <>
         <Separator className={`${classes.divider} ${classes.dividerRail}`} aria-label="Resize the side panel" />
         <Panel id="right" defaultSize="365px" minSize="300px" maxSize="640px" groupResizeBehavior="preserve-pixel-size">
-          <aside className={classes.right} aria-label="Side panel">
+          <aside ref={sideRef} className={classes.right} aria-label="Side panel">
               {sideContent}
             {rail}
           </aside>
@@ -1184,7 +1241,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
           {workspace.spendToday && <UnstyledButton className={classes.statusItem} aria-label={`Spend today ${workspace.spendToday}`} onClick={() => showPanel('usage')}>Today {workspace.spendToday}</UnstyledButton>}
         </span>
       </footer>
-      {popups.length > 0 && overlay !== 'needs' && (
+      {popups.length > 0 && overlay === null && !(onBoard && sideOpen) && (
         <div className="c-popup" role="dialog" aria-modal="false" aria-label="A decision for you">
           <DecisionCard key={popups[0].key} item={popups[0].item} who={popups[0].who} team={popups[0].teamName} headingLevel={2}
             position={popups.length > 1 ? `1 of ${popups.length}` : undefined}
@@ -1192,7 +1249,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
             onLater={() => setLater((s) => new Set(s).add(popups[0].key))} />
         </div>
       )}
-      {toasts.length > 0 && (
+      {toasts.length > 0 && overlay === null && !onBoard && (
         <div className="c-toasts" role="region" aria-label="Notifications">
           {toasts.map((x) => (
             <div key={x.id} className="c-toast" role="status">
@@ -1290,7 +1347,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
 
       {(overlay === 'newteam' || overlay === 'teamsettings') && team && (
         <TeamWizard mode={overlay === 'newteam' ? 'create' : 'edit'} team={overlay === 'teamsettings' ? shownTeam ?? undefined : undefined}
-          templates={team.templates} models={team.models} modelNames={team.modelNames} modelsProblem={team.modelsProblem} onClose={() => setOverlay(null)}
+          templates={team.templates} models={team.models} modelNames={team.modelNames} modelsProblem={team.modelsProblem} worktreeAvailable={client?.worktreeCapability && projects?.current ? worktreeCheckedProject === projects.current ? worktreeAvailable ?? null : null : undefined} worktreeNested={worktreeNested} onClose={() => setOverlay(null)}
           dispatch={overlay === 'newteam' ? async (command) => {
             const made = await sendTeam(null)(command);
             if (made) { setTeamId(made); setLaneId(null); }

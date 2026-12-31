@@ -22,16 +22,32 @@ mod tree_windows;
 #[cfg(windows)]
 pub(super) use tree_windows::{tree, tree_create, tree_delete, tree_rename};
 
-fn git_command() -> Command {
-    let mut command = Command::new("git");
-    command.env_clear().kill_on_drop(true);
+fn git_std_command() -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.env_clear();
     if let Some(path) = env::var_os("PATH") {
         command.env("PATH", path);
     }
+    #[cfg(windows)]
+    for name in ["SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = env::var_os(name) {
+            command.env(name, value);
+        }
+    }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args(["--no-pager", "-c", "core.hooksPath=/dev/null"]);
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .args([
+            "--no-pager",
+            "-c",
+            if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" },
+        ]);
+    command
+}
+
+fn git_command() -> Command {
+    let mut command = Command::from(git_std_command());
+    command.kill_on_drop(true);
     command
 }
 
@@ -52,7 +68,9 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub(super) struct PendingWorktree {
+    /// The selected project folder inside the checkout.
     pub path: PathBuf,
+    checkout_root: PathBuf,
     root: PathBuf,
     published: bool,
 }
@@ -66,26 +84,20 @@ impl Drop for PendingWorktree {
     fn drop(&mut self) {
         if !self.published {
             // Git refuses a dirty worktree. Never force removal after a failed launch.
-            let result = std::process::Command::new("git")
-                .env_clear()
-                .env("PATH", env::var_os("PATH").unwrap_or_default())
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            let result = git_std_command()
                 .args([
-                    "-c",
-                    "core.hooksPath=/dev/null",
                     "-c",
                     "core.fsmonitor=false",
                     "worktree",
                     "remove",
                 ])
-                .arg(&self.path)
+                .arg(&self.checkout_root)
                 .current_dir(&self.root)
                 .output();
             if !result.is_ok_and(|out| out.status.success()) {
                 eprintln!(
                     "Retained an unpublished agent worktree at {}",
-                    self.path.display()
+                    self.checkout_root.display()
                 );
             }
         }
@@ -112,6 +124,7 @@ async fn create_worktree(
     runtime: &Path,
     branch: Option<&str>,
 ) -> Result<PendingWorktree, String> {
+    let relative = worktree_scope(root).await?;
     // The private profile is deliberately inaccessible to project tools. Keep the
     // checkout beside the profile, outside both it and the user's working tree.
     let parent = runtime
@@ -135,11 +148,35 @@ async fn create_worktree(
     }
     args.extend([destination, "HEAD"]);
     git(root, &args).await?;
-    Ok(PendingWorktree {
-        path: staging.keep(),
+    let checkout_root = staging.keep();
+    // Create the cleanup owner before inspecting the checkout so any failed
+    // scope check removes the unpublished worktree through Git.
+    let mut pending = PendingWorktree {
+        path: checkout_root.clone(),
+        checkout_root,
         root: root.into(),
         published: false,
-    })
+    };
+    pending.path = scoped_worktree_path(&pending.checkout_root, &relative)?;
+    Ok(pending)
+}
+
+fn scoped_worktree_path(checkout_root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let message = "The selected project folder is not a real directory in the committed worktree. Choose This folder or commit the folder first.";
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(message.into());
+    }
+    let root = checkout_root
+        .canonicalize()
+        .map_err(|_| message.to_owned())?;
+    let expected = root.join(relative);
+    if !expected.is_dir() || expected.canonicalize().ok().as_ref() != Some(&expected) {
+        return Err(message.into());
+    }
+    Ok(expected)
 }
 
 pub fn open_folder(path: &str) -> Result<PathBuf, String> {
@@ -164,6 +201,34 @@ pub async fn register(path: &str) -> Result<PathBuf, String> {
         .map_err(|_| "Could not resolve the Git root.")?;
     git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
     Ok(root)
+}
+
+/// Return the selected folder's path within a committed Git checkout. A
+/// nested project is usable only when HEAD contains that folder as a tree.
+pub(super) async fn worktree_scope(folder: &Path) -> Result<PathBuf, String> {
+    let message = "Git worktrees require a committed project folder. Commit the folder or choose This folder.";
+    let canonical = folder.canonicalize().map_err(|_| message.to_owned())?;
+    let path = canonical.to_str().ok_or_else(|| message.to_owned())?;
+    let root = register(path).await.map_err(|_| message.to_owned())?;
+    let relative = canonical
+        .strip_prefix(&root)
+        .map_err(|_| message.to_owned())?
+        .to_path_buf();
+    if !relative.as_os_str().is_empty() {
+        let name = relative.to_str().ok_or_else(|| message.to_owned())?;
+        #[cfg(windows)]
+        let name = name.replace('\\', "/");
+        let object = format!("HEAD:{name}");
+        if git(&root, &["cat-file", "-t", &object])
+            .await
+            .map_err(|_| message.to_owned())?
+            .trim()
+            != "tree"
+        {
+            return Err(message.to_owned());
+        }
+    }
+    Ok(relative)
 }
 
 pub async fn clean_checkout(dir: &Path) -> Result<bool, String> {
@@ -339,7 +404,10 @@ pub async fn github_origin(root: &Path) -> Result<tiller_integrations::GitHubRep
     let top = git(root, &["rev-parse", "--show-toplevel"])
         .await
         .map_err(|_| MISSING)?;
-    if Path::new(top.strip_suffix('\n').unwrap_or(&top)) != root {
+    if !Path::new(top.trim_end_matches(['\r', '\n']))
+        .canonicalize()
+        .is_ok_and(|path| path == root)
+    {
         return Err("The project folder is no longer the Git root.".into());
     }
     let remote = git(
@@ -434,7 +502,11 @@ pub(super) use super::project_path::safe_name;
 async fn all_files_with_status(dir: &Path) -> Result<(Vec<String>, bool), String> {
     if !git(dir, &["rev-parse", "--show-toplevel"])
         .await
-        .is_ok_and(|root| Path::new(root.trim_end()) == dir)
+        .is_ok_and(|root| {
+            Path::new(root.trim_end_matches(['\r', '\n']))
+                .canonicalize()
+                .is_ok_and(|path| path == dir)
+        })
     {
         let dir = dir.to_owned();
         return tokio::task::spawn_blocking(move || {
@@ -670,16 +742,10 @@ fn ignored_folders<'a>(
     if input.is_empty() {
         return Default::default();
     }
-    let mut command = std::process::Command::new("git");
-    command.env_clear();
-    if let Some(path) = env::var_os("PATH") {
-        command.env("PATH", path);
-    }
+    let mut command = git_std_command();
     let child = command
         .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args(["--no-pager", "check-ignore", "-z", "--stdin"])
+        .args(["check-ignore", "-z", "--stdin"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -1873,121 +1939,7 @@ pub(super) fn shell_trap(command: &str) -> bool {
     })
 }
 
-pub(super) fn project_sandbox(dir: &Path, bundled_node: Option<&Path>) -> Command {
-    let node = bundled_node
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            env::var_os("WORKBENCH_NODE")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    env::split_paths(&env::var_os("PATH")?)
-                        .map(|p| p.join("node"))
-                        .find(|p| p.is_file())
-                })
-        })
-        .and_then(|p| p.canonicalize().ok());
-    let mut sandbox = Command::new("/usr/bin/python3");
-    sandbox
-        .args(["-I", "-S", "-c", tiller_providers::PROJECT_MOUNTS])
-        .arg(dir);
-    sandbox.env_clear().kill_on_drop(true).args([
-        "--die-with-parent",
-        "--new-session",
-        "--unshare-all",
-        "--ro-bind",
-        "/usr",
-        "/usr",
-        "--symlink",
-        "usr/lib",
-        "/lib",
-        "--symlink",
-        "usr/lib64",
-        "/lib64",
-        "--symlink",
-        "usr/bin",
-        "/bin",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        "--tmpfs",
-        "/tmp",
-        "--dir",
-        "/run",
-        "--setenv",
-        "HOME",
-        "/tmp",
-        "--setenv",
-        "PATH",
-        "/run:/usr/bin:/bin",
-        "--setenv",
-        "CARGO_TARGET_DIR",
-        "/tmp/target",
-    ]);
-    if let Some(node) = node {
-        sandbox.arg("--ro-bind").arg(node).arg("/run/node");
-    }
-    sandbox.arg("--tiller-project");
-    sandbox
-}
-
-pub(super) fn verification_sandbox(
-    dir: &Path,
-    plan: &tiller_core::VerificationPlan,
-    bundled_node: Option<&Path>,
-    markers: bool,
-) -> Command {
-    let mut sandbox = project_sandbox(dir, bundled_node);
-    sandbox.args([
-        "/usr/bin/timeout",
-        "--kill-after=2",
-        if plan.setup.is_empty() { "90" } else { "180" },
-    ]);
-    sandbox
-        .args([
-            "/usr/bin/sh",
-            "-c",
-            r#"markers=$3
-                [ "$markers" = on ] && printf 'TILLER_SANDBOX_STARTED\n'
-                test_command=$1
-                setup_command=$2
-                shift 3
-                check_versions() {
-                    while [ "$#" -ge 2 ]; do
-                        case "$1" in node|npm|python3|cargo|rustc) ;; *) return 1 ;; esac
-                        actual=$("$1" --version 2>/dev/null) || actual=unavailable
-                        if [ "$actual" != "$2" ]; then
-                            printf '%s requires %s (found %s).\n' "$1" "$2" "$actual" >&2
-                            return 1
-                        fi
-                        shift 2
-                    done
-                }
-                check_versions "$@" || exit 1
-                [ "$markers" = on ] && printf 'TILLER_RUNTIMES_READY\n'
-                if [ -n "$setup_command" ]; then
-                    export TILLER_DEPS=/tmp/tiller-deps
-                    export PATH="$TILLER_DEPS/bin:$PATH"
-                    export PYTHONPATH="$TILLER_DEPS/python"
-                    export CARGO_HOME="$TILLER_DEPS/cargo"
-                    mkdir -p "$TILLER_DEPS" || exit 1
-                    /usr/bin/sh -c "$setup_command" >&2 || exit 1
-                    check_versions "$@" || exit 1
-                fi
-                [ "$markers" = on ] && printf 'TILLER_TEST_STARTED\n'
-                exec /usr/bin/sh -c "$test_command""#,
-            "tiller-verification",
-            plan.test.as_str(),
-            plan.setup.as_str(),
-            if markers { "on" } else { "off" },
-        ])
-        .args(
-            plan.runtimes
-                .iter()
-                .flat_map(|(tool, version)| [tool, version]),
-        );
-    sandbox
-}
+pub(super) use super::command_isolation::{project_sandbox, verification_sandbox};
 
 async fn sandbox_command(
     dir: &Path,
@@ -2001,7 +1953,7 @@ async fn sandbox_command(
         ));
     }
     verification_output(
-        verification_sandbox(dir, plan, bundled_node, true),
+        verification_sandbox(dir, plan, bundled_node, true)?,
         plan,
         timeout,
     )
@@ -2104,16 +2056,19 @@ mod tests {
         .unwrap();
         fs::write(root.path().join("tracked.txt"), "changed").unwrap();
         fs::write(root.path().join("new.txt"), "new").unwrap();
-        let monitor = root.path().join("monitor.sh");
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(&monitor, "#!/bin/sh\ntouch monitor-ran\n").unwrap();
-        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
-        super::git(
-            root.path(),
-            &["config", "core.fsmonitor", monitor.to_str().unwrap()],
-        )
-        .await
-        .unwrap();
+        #[cfg(unix)]
+        {
+            let monitor = root.path().join("monitor.sh");
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&monitor, "#!/bin/sh\ntouch monitor-ran\n").unwrap();
+            fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+            super::git(
+                root.path(),
+                &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        }
         let status = super::tree_status(root.path()).await.unwrap();
         assert!(!root.path().join("monitor-ran").exists());
         assert_eq!(status["entries"]["tracked.txt"], "modified");
@@ -2121,6 +2076,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn tree_delete_removes_nested_items_without_following_symlinks() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
@@ -2139,6 +2095,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn tree_creates_and_renames_without_overwriting_or_escaping() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
@@ -2203,6 +2160,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn tree_lists_large_directories_and_refuses_escape() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
@@ -2280,6 +2238,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn tree_reports_names_that_are_not_valid_utf8() {
         use std::os::unix::ffi::OsStringExt;
         let root = tempfile::tempdir().unwrap();
@@ -2287,6 +2246,23 @@ mod tests {
         fs::write(root.path().join(name), "x").unwrap();
         let error = super::tree(root.path(), "").unwrap_err();
         assert!(error.contains("UTF-8"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_worktree_rejects_links_missing_folders_and_parent_traversal() {
+        use std::os::unix::fs::symlink;
+        let checkout = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(checkout.path().join("inside")).unwrap();
+        symlink(outside.path(), checkout.path().join("link")).unwrap();
+        assert!(super::scoped_worktree_path(checkout.path(), Path::new("link")).is_err());
+        assert!(super::scoped_worktree_path(checkout.path(), Path::new("missing")).is_err());
+        assert!(super::scoped_worktree_path(checkout.path(), Path::new("../outside")).is_err());
+        assert_eq!(
+            super::scoped_worktree_path(checkout.path(), Path::new("inside")).unwrap(),
+            checkout.path().canonicalize().unwrap().join("inside")
+        );
     }
 
     #[tokio::test]
@@ -2319,19 +2295,23 @@ mod tests {
             "committed"
         );
         assert!(!checkout.path.starts_with(runtime.path()));
-        let plan = tiller_core::VerificationPlan {
-            setup: String::new(),
-            test: "grep -qx committed source".into(),
-            runtimes: Default::default(),
-        };
-        let mut sandbox = super::verification_sandbox(&checkout.path, &plan, None, true);
-        sandbox.env("TILLER_PRIVATE_ROOT", runtime.path());
-        assert!(
-            super::verification_output(sandbox, &plan, std::time::Duration::from_secs(20))
-                .await
-                .unwrap()
-                .0
-        );
+        #[cfg(target_os = "linux")]
+        {
+            let plan = tiller_core::VerificationPlan {
+                setup: String::new(),
+                test: "grep -qx committed source".into(),
+                runtimes: Default::default(),
+            };
+            let mut sandbox =
+                super::verification_sandbox(&checkout.path, &plan, None, true).unwrap();
+            sandbox.env("TILLER_PRIVATE_ROOT", runtime.path());
+            assert!(
+                super::verification_output(sandbox, &plan, std::time::Duration::from_secs(20))
+                    .await
+                    .unwrap()
+                    .0
+            );
+        }
         let path = checkout.path.clone();
         drop(checkout);
         assert!(!path.exists());
@@ -2342,6 +2322,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn plain_project_folder_supports_browsing_and_excludes_private_paths() {
         use std::os::unix::fs::symlink;
         let folder = tempfile::tempdir().unwrap();
@@ -2394,6 +2375,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn file_reads_reject_a_symlink_in_the_project_root() {
         use std::os::unix::fs::symlink;
         let folder = tempfile::tempdir().unwrap();
@@ -2407,6 +2389,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn editor_preserves_file_mode_and_rejects_stale_or_linked_saves() {
         use super::{EditorError, editor_file, save_editor_file};
         use std::os::unix::fs::{PermissionsExt, symlink};

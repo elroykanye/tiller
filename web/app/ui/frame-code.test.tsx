@@ -127,7 +127,7 @@ describe('the Code tab (audit #11)', () => {
     const user = userEvent.setup();
     render(<CalmFrame opensOn="task" workspace={sampleWorkspace} projects={projects} conversations={{ [task.id]: { running: false, contextPercent: null, entries: [], nativeSession: { projectId: 'p1', sessionId: 's1' } } }} />);
     await user.click(screen.getByRole('button', { name: 'Context' }));
-    expect(await screen.findByText('25 of 100 tokens')).toBeInTheDocument();
+    expect(await screen.findByText('25 of 100 tokens · 25% used')).toBeInTheDocument();
     expect(reads).toContain('/api/v1/projects/p1/sessions/s1');
   });
 

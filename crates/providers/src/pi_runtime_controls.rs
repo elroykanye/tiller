@@ -1360,6 +1360,7 @@ pub(super) struct LivePiSlot {
     retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
     pending: Arc<std::sync::Mutex<PiPendingInput>>,
     steps: Arc<std::sync::Mutex<crate::live_steps::TurnSteps>>,
+    text: Arc<std::sync::Mutex<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1398,6 +1399,7 @@ pub(super) struct LivePiRegistration<'a> {
     pub retry: Arc<std::sync::Mutex<Option<PiRetryStatus>>>,
     pub pending: Arc<std::sync::Mutex<PiPendingInput>>,
     pub steps: Arc<std::sync::Mutex<crate::live_steps::TurnSteps>>,
+    pub text: Arc<std::sync::Mutex<String>>,
 }
 
 impl Drop for LivePiRegistration<'_> {
@@ -1517,6 +1519,7 @@ impl Engine {
         let steps = Arc::new(std::sync::Mutex::new(
             crate::live_steps::TurnSteps::default(),
         ));
+        let text = Arc::new(std::sync::Mutex::new(String::new()));
         self.live_pi
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1534,6 +1537,7 @@ impl Engine {
                     retry: Arc::clone(&retry),
                     pending: Arc::clone(&pending),
                     steps: Arc::clone(&steps),
+                    text: Arc::clone(&text),
                 },
             );
         (
@@ -1545,6 +1549,7 @@ impl Engine {
                 retry,
                 pending,
                 steps,
+                text,
             },
             receiver,
         )
@@ -1565,6 +1570,19 @@ impl Engine {
                     .snapshot()
             })
             .unwrap_or_default()
+    }
+
+    /// Read streamed text only from the expected live registration.
+    pub fn pi_live_text(&self, session: &str, registration: &str) -> Option<String> {
+        let text = self
+            .live_pi
+            .lock()
+            .ok()?
+            .get(session)
+            .filter(|slot| slot.turn_id == registration)
+            .map(|slot| Arc::clone(&slot.text))?;
+        let value = text.lock().ok()?.clone();
+        (!value.is_empty()).then_some(value)
     }
 
     pub fn pi_accepts_live_input(&self, session: &str) -> bool {
@@ -1797,6 +1815,33 @@ mod tests {
         registration.operation_event(
             &json!({"operationId":operation,"inputIds":[input]}),
             "prompt",
+        );
+    }
+
+    #[test]
+    fn live_text_is_bound_to_the_registration_that_produced_it() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            root.path().into(),
+            "/bin/false".into(),
+            root.path().join("absent"),
+        )
+        .unwrap();
+        let (first, _rx) = engine.register_live_pi("chat", Some("turn-a"));
+        *first.text.lock().unwrap() = "first partial".into();
+        assert_eq!(
+            engine.pi_live_text("chat", "turn-a").as_deref(),
+            Some("first partial")
+        );
+        let (second, _rx) = engine.register_live_pi("chat", Some("turn-b"));
+        *first.text.lock().unwrap() = "late old text".into();
+        assert_eq!(engine.pi_live_text("chat", "turn-a"), None);
+        assert_eq!(engine.pi_live_text("chat", "turn-b"), None);
+        *second.text.lock().unwrap() = "new partial".into();
+        drop(first);
+        assert_eq!(
+            engine.pi_live_text("chat", "turn-b").as_deref(),
+            Some("new partial")
         );
     }
 

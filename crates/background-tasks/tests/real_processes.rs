@@ -20,13 +20,50 @@ fn supervise(manager: TaskManager) -> TaskManager {
     #[cfg(target_os = "linux")]
     {
         manager
-            .with_linux_supervisor(env!("CARGO_BIN_EXE_tiller-background-supervisor"), vec![])
+            .with_linux_supervisor(
+                std::env::var("CARGO_BIN_EXE_tiller-background-supervisor").unwrap(),
+                vec![],
+            )
             .unwrap()
     }
     #[cfg(not(target_os = "linux"))]
     {
         manager
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn reopening_preserves_completed_history_and_marks_unfinished_work_unknown() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap(),
+    );
+    let task = manager
+        .launch(request("owner", project.path(), "sleep 1; printf finished"))
+        .await
+        .unwrap();
+    let (sender, _events) = mpsc::unbounded_channel();
+    let reopened =
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let row = reopened.list("owner").await.pop().unwrap();
+    assert_eq!(row.task_id, task.task_id);
+    assert_eq!(row.phase, TaskPhase::Unknown);
+    assert!(row.status.is_none());
+    assert!(reopened.list("other").await.is_empty());
+    timeout(Duration::from_secs(10), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (sender, _events) = mpsc::unbounded_channel();
+    let reopened =
+        TaskManager::open(output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender).unwrap();
+    let row = reopened.list("owner").await.pop().unwrap();
+    assert_eq!(row.phase, TaskPhase::Exited);
+    assert!(row.status.unwrap().success);
+    assert_eq!(fs::read_to_string(row.output_file).unwrap(), "finished");
 }
 
 #[cfg(target_os = "linux")]

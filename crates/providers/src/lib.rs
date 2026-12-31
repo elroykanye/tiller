@@ -515,7 +515,8 @@ impl ToolEvent {
     }
 }
 
-fn display_path(root: &Path, raw: &str) -> Option<String> {
+/// Return a safe, project-relative path for displaying a Pi file operation.
+pub fn display_path(root: &Path, raw: &str) -> Option<String> {
     if raw.len() > 4096
         || raw.chars().any(char::is_control)
         || raw.starts_with(['~', '@'])
@@ -3113,6 +3114,9 @@ impl Engine {
         let live_steps = live_registration
             .as_ref()
             .map(|registration| registration.steps.clone());
+        let live_text = live_registration
+            .as_ref()
+            .map(|registration| registration.text.clone());
         let _live_registration = &live_registration;
         let prompt_id = format!("tiller-turn-{}", lease.epoch.number);
         let input_prefix = format!("tiller-live-{}-", lease.epoch.number);
@@ -3318,8 +3322,24 @@ impl Engine {
                                 .record(&value);
                         }
                         if let Some(text) = assistant_delta(&value) {
+                            if let Some(live_text) = &live_text {
+                                let mut saved =
+                                    live_text.lock().unwrap_or_else(|error| error.into_inner());
+                                let mut end =
+                                    32_000usize.saturating_sub(saved.len()).min(text.len());
+                                while !text.is_char_boundary(end) {
+                                    end -= 1;
+                                }
+                                saved.push_str(&text[..end]);
+                            }
                             delta(Some(text));
                         } else if value["type"] == "agent_end" && value["willRetry"] == true {
+                            if let Some(live_text) = &live_text {
+                                live_text
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner())
+                                    .clear();
+                            }
                             delta(None);
                         }
                         match value["type"].as_str() {
@@ -4105,6 +4125,7 @@ struct PiEvents {
     failure_entry: Option<(String, String)>,
     verified_failure: bool,
     network_failure: bool,
+    codex_usage_limit_notice: bool,
     key_refusal: Option<&'static str>,
     claude_safety_rejection: bool,
     output_truncated: bool,
@@ -4169,6 +4190,13 @@ impl PiEvents {
                                 && error.contains("safeguards flagged this message")
                         });
                     self.output_truncated = message["stopReason"] == "length";
+                    self.codex_usage_limit_notice = message["stopReason"] == "error"
+                        && message["provider"] == "openai-codex"
+                        && message["errorMessage"].as_str().is_some_and(|error| {
+                            error.trim().eq_ignore_ascii_case(
+                                "Codex error: The usage limit has been reached",
+                            )
+                        });
                     self.usage_limit =
                         message["stopReason"] == "error" && provider_usage_limit(message);
                     self.response_usage = ResponseUsage::parse(message);
@@ -4358,6 +4386,8 @@ impl PiEvents {
         if !success || !self.settled || self.provider_failure {
             let message = if self.network_failure {
                 "Tiller could not reach the provider. Check your network connection and retry from this chat."
+            } else if self.codex_usage_limit_notice {
+                "ChatGPT reported a usage limit. Try again after it resets."
             } else if let Some(refusal) = self.key_refusal {
                 refusal
             } else if self.claude_safety_rejection {
@@ -5333,6 +5363,18 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
                 "You have hit your ChatGPT usage limit (plus plan). Try again in ~15 min.",
                 true,
             ),
+            (
+                "openai-codex",
+                "error",
+                "Codex error: The usage limit has been reached",
+                false,
+            ),
+            (
+                "openai-codex",
+                "error",
+                "Codex error: The usage limit has been reached but another failure occurred",
+                false,
+            ),
             ("openai-codex", "error", "HTTP 429 Too Many Requests", true),
             (
                 "claude-code-cli",
@@ -5379,6 +5421,34 @@ printf '%s\n' '{"type":"response","id":"1","command":"get_available_models","suc
                 is_limit,
                 "{provider}: {message}"
             );
+        }
+    }
+
+    #[test]
+    fn codex_limit_notice_preserves_the_verified_failure_receipt() {
+        let mut events = PiEvents::default();
+        events.record(&serde_json::json!({"type":"agent_end","messages":[{
+            "role":"assistant","provider":"openai-codex","stopReason":"error",
+            "errorMessage":"Codex error: The usage limit has been reached"
+        }]}));
+        events.record(&serde_json::json!({"type":"agent_settled"}));
+        events.failure_entry = Some(("operation".into(), "entry".into()));
+        events.verified_failure = true;
+        match events.finish(true, None) {
+            Err(TurnError::TerminalFailure {
+                message,
+                operation_id,
+                entry_id,
+                ..
+            }) => {
+                assert_eq!(
+                    message,
+                    "ChatGPT reported a usage limit. Try again after it resets."
+                );
+                assert_eq!(operation_id, "operation");
+                assert_eq!(entry_id, "entry");
+            }
+            _ => panic!("Expected a verified failure receipt"),
         }
     }
 

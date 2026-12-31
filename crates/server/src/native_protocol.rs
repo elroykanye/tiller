@@ -504,6 +504,7 @@ fn worker_authority_requires_a_current_bound_assignment() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn team_manager_can_request_exact_script_approval_from_a_delivered_message() {
     let fixture = tempfile::tempdir().unwrap();
     let project_root = fixture.path().join("project");

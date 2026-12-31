@@ -33,6 +33,14 @@ describe('retrying saved work', () => {
 });
 
 describe('lane display state', () => {
+  it('shows a lane working while it answers a message without a task', () => {
+    const t = team();
+    const l = lane(t, 'ln-data');
+    l.session!.status = 'working';
+    expect(laneDisplayState(l, t)).toBe('running');
+    l.session!.status = 'idle';
+    expect(laneDisplayState(l, t)).toBe('idle');
+  });
   it('maps the engine states to the prototype labels', () => {
     const t = team();
     expect(laneDisplayState(lane(t, 'ln-platform'), t)).toBe('waiting');
@@ -121,6 +129,21 @@ describe('inbox', () => {
 });
 
 describe('manager column', () => {
+  it('uses the manager session status while the team is active', () => {
+    const t = team();
+    t.manager!.status = 'working';
+    expect(teamManagerState(t)).toBe('running');
+    t.manager!.status = 'idle';
+    expect(teamManagerState(t)).toBe('idle');
+    t.manager!.status = 'starting';
+    expect(teamManagerState(t)).toBe('starting');
+    t.manager!.status = 'stopped';
+    expect(teamManagerState(t)).toBe('idle');
+    t.manager!.lastError = 'Could not start';
+    expect(teamManagerState(t)).toBe('stopped');
+    t.manager = null;
+    expect(teamManagerState(t)).toBe('unknown');
+  });
   it('is waiting while a plan awaits approval, paused when the team is', () => {
     const t = team();
     expect(teamManagerState(t)).toBe('running');

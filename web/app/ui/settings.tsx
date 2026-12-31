@@ -302,7 +302,7 @@ export function CalmSettings({ theme, onTheme, initial = 'Models', initialProjec
         {visible.length === 0 && <p className="c-meta">No matching settings sections.</p>}
         {search && visible.length > 0 && !visible.includes(section) && <p className="c-meta">Select a result to open it.</p>}
       </div>
-      <div className="c-settings-body" role="tabpanel" aria-label={section}>
+      <div key={section} className="c-settings-body" role="tabpanel" aria-label={section}>
         <header className="c-spage-h">
           <h2>{section}</h2>
           <p className="c-meta">{INTRO[section]}</p>

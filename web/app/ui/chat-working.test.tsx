@@ -11,6 +11,21 @@ const you: ChatEntry = { kind: 'you', id: 'm0', text: 'Check the readme links.' 
 const conv = (entries: ChatEntry[], running: boolean): Conversation => ({ running, model: 'GPT-5.5', contextPercent: null, entries });
 const working = () => screen.queryByRole('status', { name: 'Agent working' });
 
+it('shows streamed text while an initial run has a queued acknowledgement', () => {
+  const queued: ChatEntry = { kind: 'say', id: 'queued', by: 'Tiller', text: 'Queued a run on Claude.' };
+  render(<ChatView conversation={conv([you, queued], true)} live={{ text: 'A partial reply', activity: null }} onAnswer={() => {}} />);
+  expect(working()).toHaveTextContent('A partial reply');
+});
+
+it('shows activity for an initial run before its first output and clears it when finished', () => {
+  const queued: ChatEntry = { kind: 'say', id: 'queued', by: 'Tiller', text: 'Queued a run on Claude.' };
+  const entries = [you, queued];
+  const view = render(<ChatView conversation={{ ...conv(entries, true), initialRunActive: true }} onAnswer={() => {}} />);
+  expect(working()).toHaveTextContent('Thinking');
+  view.rerender(<ChatView conversation={conv(entries, false)} onAnswer={() => {}} />);
+  expect(working()).toBeNull();
+});
+
 it('keeps the draft and confirms the exact unknown attempt without replay', async () => {
   const recover = vi.fn(async () => {});
   const conversation = { ...conv([], false), unknownRecovery: { chatId: 'chat-a', dispatchId: 'attempt-a' } };
@@ -128,6 +143,18 @@ describe('the agent row while a reply is awaited', () => {
     const row = working()!;
     expect(row).toHaveTextContent('Two links are bro');
     expect(row.lastElementChild?.querySelector('.c-typing') ?? row.querySelector('.c-typing:last-child')).not.toBeNull();
+  });
+
+  it('keeps the partial reply visible after Stop while the saved reply catches up', () => {
+    const onStop = vi.fn();
+    const view = render(<ChatView conversation={conv([you], true)} live={{ text: 'Partial reply', activity: null }} onStop={onStop} onAnswer={() => {}} />);
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Escape' });
+    expect(onStop).toHaveBeenCalledOnce();
+    view.rerender(<ChatView conversation={conv([you], true)} live={{ text: null, activity: null }} onStop={onStop} onAnswer={() => {}} />);
+    expect(working()).toHaveTextContent('Partial reply');
+    const reply: ChatEntry = { kind: 'say', id: 'saved', by: 'GPT', text: 'Partial reply' };
+    view.rerender(<ChatView conversation={conv([you, reply], false)} live={null} onStop={onStop} onAnswer={() => {}} />);
+    expect(screen.getAllByText('Partial reply')).toHaveLength(1);
   });
 
   it('on a turn already running when opened, shows the row without a made-up wait time', () => {

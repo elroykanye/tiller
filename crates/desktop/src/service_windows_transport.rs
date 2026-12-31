@@ -61,11 +61,15 @@ mod tests {
             let address = endpoint(&profile).unwrap();
             let listener = bind(&address).unwrap();
             let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "transport::tests::pipe_client_fixture",
-                    "--nocapture",
-                ])
+                .arg("--exact")
+                .arg(format!(
+                    "{}::pipe_client_fixture",
+                    module_path!()
+                        .split_once("::")
+                        .expect("nested test module")
+                        .1
+                ))
+                .arg("--nocapture")
                 .env("TILLER_PIPE_FIXTURE_ADDRESS", &address)
                 .spawn()
                 .unwrap();

@@ -48,7 +48,7 @@ export function TeamMenu({ label, items, onClose, anchor }: { label: string; ite
 
 export function ConfirmSheet({ title, children, actions, onClose }: {
   title: string; children: ReactNode; onClose: () => void;
-  actions: { label: string; primary?: boolean; danger?: boolean; disabled?: boolean; onClick: () => void }[];
+  actions: { label: string; primary?: boolean; danger?: boolean; disabled?: boolean; closeOnClick?: boolean; onClick: () => void }[];
 }) {
   const id = useId();
   return (
@@ -63,7 +63,7 @@ export function ConfirmSheet({ title, children, actions, onClose }: {
           <Button variant="default" type="button" autoFocus onClick={onClose}>Cancel</Button>
           {actions.map((a) => (
             <Button variant={a.primary ? 'filled' : 'default'} color={a.danger ? 'red' : undefined} key={a.label} type="button" disabled={a.disabled}
-              onClick={() => { onClose(); a.onClick(); }}>{a.label}</Button>
+              onClick={() => { if (a.closeOnClick !== false) onClose(); a.onClick(); }}>{a.label}</Button>
           ))}
         </div>
       </div>

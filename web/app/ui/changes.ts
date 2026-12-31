@@ -5,7 +5,7 @@ import type { NativeConversation } from '../../lib/teams-api';
 import { parseUnifiedDiff, type DiffFile } from './conversation';
 
 export type ChangedFile = {
-  path: string; status: DiffFile['status'];
+  path: string; status: DiffFile['status'] | 'changed';
   /** Summed over the file's edits, so a line edited twice counts twice ("Applied edits"); null when unmeasured. */
   added: number | null; removed: number | null;
   edits: DiffFile[];

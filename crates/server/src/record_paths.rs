@@ -128,7 +128,7 @@ fn git_root(path: &FsPath) -> Option<PathBuf> {
     PathBuf::from(
         std::str::from_utf8(&out.stdout)
             .ok()?
-            .trim_end_matches('\n'),
+            .trim_end_matches(['\r', '\n']),
     )
     .canonicalize()
     .ok()

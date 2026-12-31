@@ -18,6 +18,12 @@ const changes: TaskChanges = {
 };
 
 describe('the Changes tab', () => {
+  it('does not guess whether a file was added or modified without a diff', () => {
+    const unmeasured: TaskChanges = { files: [{ path: 'index.html', status: 'changed', added: null, removed: null, edits: [], uncaptured: 1 }] };
+    render(<ChangesView changes={unmeasured} branch={null} applied={null} reviewing={false} />);
+    expect(screen.getByLabelText('Changed; file status not measured')).toHaveTextContent('•');
+    expect(screen.getByRole('option', { name: /index.html/ })).not.toHaveTextContent(/^M /);
+  });
   it('lists the files with their status letter and counts, and shows the first file diff', () => {
     render(<ChangesView changes={changes} branch="task/restore" applied={null} reviewing={false} />);
     const list = screen.getByRole('listbox', { name: 'Changed files' });

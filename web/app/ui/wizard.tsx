@@ -1,7 +1,7 @@
 // New team and Team settings (prototype.html: newTeam, saveTeam, authTable, deleteTeam). The sheet collects a TeamSpec and
 // submits `create`; in settings it submits only what changed (configure, remove_lane, add_lane, edit_lane). Templates
 // come from the engine snapshot, its own starters marked built in; Start empty is offered once, so nothing here is sample data.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Authority, Command, Job, LaneSpec, Model, ModelChoice, Rules, Source, Team, TeamSpec, Template, TemplateSpec } from '../../lib/teams-api';
 import { Icon } from './team-icons';
 import { ConfirmSheet } from './team-overlays';
@@ -21,6 +21,9 @@ export interface TeamWizardProps {
   /** Pi's display names; a provider's is under "provider/" (run-model.tsx namesOf). */
   modelNames?: Record<string, string>;
   modelsProblem?: string | null;
+  /** True when the project has a committed Git HEAD; null means the check is pending. */
+  worktreeAvailable?: boolean | null;
+  worktreeNested?: boolean;
   /** Submits each command; in edit mode the caller sends them in order against the team's latest revision. */
   dispatch: Dispatch;
   onClose: () => void;
@@ -79,12 +82,12 @@ const laneSpec = (l: WLane): LaneSpec => ({
   mode: l.mode, dailyTokens: l.dailyTokens, deadline: l.deadline, showStatus: l.showStatus,
 });
 
-function fromSpec(spec: TemplateSpec): Partial<WState> {
+function fromSpec(spec: TemplateSpec, starterEnvironment?: LaneSpec['environment']): Partial<WState> {
   return {
     name: spec.name, managerModel: spec.managerModel, source: spec.source.kind,
     query: spec.source.kind === 'jira' ? spec.source.query : '', goal: spec.source.kind === 'goal' ? spec.source.text : '',
     picked: spec.source.kind === 'picked' ? spec.source.taskIds : [], jobs: [...spec.jobs], rules: { ...spec.rules },
-    lanes: spec.lanes.map((l) => ({ ...l, dockerImage: l.dockerImage ?? null, dailyTokens: l.dailyTokens ?? 0 })), slots: spec.limits.slots, dailyTokens: spec.limits.dailyTokens ?? 0,
+    lanes: spec.lanes.map((l) => ({ ...l, environment: starterEnvironment && l.environment === 'worktree' ? starterEnvironment : l.environment, dockerImage: l.dockerImage ?? null, dailyTokens: l.dailyTokens ?? 0 })), slots: spec.limits.slots, dailyTokens: spec.limits.dailyTokens ?? 0,
     exhaustion: spec.limits.exhaustion, smallerModels: { ...spec.limits.smallerModels }, timezone: spec.limits.timezone,
     managerCheckSeconds: spec.limits.managerCheckSeconds, dailyGptTokens: spec.limits.dailyGptTokens,
   };
@@ -106,11 +109,17 @@ function initial(p: TeamWizardProps): WState {
 }
 
 export function TeamWizard(props: TeamWizardProps) {
-  const { mode, team, templates, models, modelNames, modelsProblem, dispatch, onClose } = props;
+  const { mode, team, templates, models, modelNames, modelsProblem, dispatch, onClose, worktreeAvailable } = props;
+  // A pending or failed capability check defaults to the actual folder, not a worktree that may not exist.
+  const defaultEnvironment = worktreeAvailable === undefined || worktreeAvailable === true ? 'worktree' : 'project';
   const edit = mode === 'edit' && !!team;
   const baseline = useRef(team ? structuredClone(team) : null);
   const initialForm = useRef<WState>(initial(props));
   const [w, setW] = useState<WState>(() => initialForm.current);
+  const stepBody = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (stepBody.current) stepBody.current.scrollTop = 0;
+  }, [w.step]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -217,7 +226,7 @@ export function TeamWizard(props: TeamWizardProps) {
     && ![t.managerModel, ...t.lanes.map((l) => l.model)].some(blank);
   const startNow = () => {
     if (!picked) return;
-    if (complete(picked.spec)) start(picked.spec);
+    if (complete(picked.spec)) start(picked.builtin ? { ...picked.spec, lanes: w.lanes.map(laneSpec) } : picked.spec);
     else if (check(0)) start(spec());
   };
 
@@ -273,7 +282,7 @@ export function TeamWizard(props: TeamWizardProps) {
     while (x.lanes.some((l) => l.name === `Lane ${n}`)) n++;
     const last = x.lanes[x.lanes.length - 1];
     const model: ModelChoice = last?.model ?? models[0] ?? x.managerModel ?? { strategy: 'opposite_vendor' };
-    return { ...x, lanes: [...x.lanes, { name: `Lane ${n}`, model, scope: '', environment: 'worktree', dockerImage: null, mode: 'ask_edits',
+    return { ...x, lanes: [...x.lanes, { name: `Lane ${n}`, model, scope: '', environment: defaultEnvironment, dockerImage: null, mode: 'ask_edits',
       dailyTokens: 0, deadline: null, showStatus: false }] };
   });
 
@@ -330,7 +339,7 @@ export function TeamWizard(props: TeamWizardProps) {
           {/* The engine's empty starter is the same choice as Start empty below, which configures; it is shown once. */}
           {templates.filter((t) => !(t.builtin && t.spec.lanes.length === 0)).map((t) => (
             <button key={t.id} type="button" role="radio" aria-checked={w.tpl === t.id}
-              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec), dailyTokens: t.builtin ? x.dailyTokens : (t.spec.limits.dailyTokens ?? 0),
+              onClick={() => { setError(null); setW((x) => ({ ...x, ...fromSpec(t.spec, t.builtin ? defaultEnvironment : undefined), dailyTokens: t.builtin ? x.dailyTokens : (t.spec.limits.dailyTokens ?? 0),
                 ...(t.builtin ? { timezone: x.timezone } : {}), tpl: t.id })); }}>
               <b>{t.name}</b>{t.builtin ? 'Built-in starter' : 'Saved template'} · {t.spec.lanes.length} lane{t.spec.lanes.length === 1 ? '' : 's'}
               <span className="c-pills"><span data-manager="true">Manager</span>{t.spec.lanes.map((l) => <span key={l.name}>{l.name}</span>)}</span>
@@ -341,6 +350,8 @@ export function TeamWizard(props: TeamWizardProps) {
             <span className="c-pills"><span data-manager="true">Manager</span></span>
           </button>
         </div>
+        {picked && worktreeAvailable === false && w.lanes.some((lane) => lane.environment === 'worktree') && <p className="c-meta">Tiller could not verify this folder in a Git commit, but this {picked.builtin ? 'starter' : 'saved template'} uses worktrees. Review the lanes or the project before starting.</p>}
+        {picked && w.lanes.filter((lane) => lane.environment === 'project').length > 1 && <p className="c-meta">These lanes use the same project folder and share its files. Coordinate their edits.</p>}
         {picked && picked.spec.limits.dailyTokens === undefined && <div style={{ marginTop: 16 }}>{budgetPick()}</div>}
       </>);
       case 1: return (<>
@@ -376,7 +387,10 @@ export function TeamWizard(props: TeamWizardProps) {
         </div>}
       </>);
       case 2: return (<>
-        <h3>Lanes</h3><p>Each lane is its own agent session with its own model, worktree and permissions.</p>
+        <h3>Lanes</h3><p>Each lane is its own agent session with its own model and permissions. A Git worktree needs the project folder to be included in a commit; choose This folder otherwise.</p>
+        {worktreeAvailable === null && <p className="c-meta">Checking whether this project can use Git worktrees. New lanes use this folder until the check finishes.</p>}
+        {worktreeAvailable === false && <p className="c-meta">Tiller could not verify this folder in a Git commit. New lanes use this folder; you can change this for each lane.</p>}
+        {w.lanes.filter((lane) => lane.environment === 'project').length > 1 && <p className="c-meta">Lanes using this folder share the same files, so coordinate their edits.</p>}
         {w.lanes.map((l, n) => (
           <fieldset className="c-wz-lane" key={l.id ?? `new-${n}`} aria-label={l.name.trim() || `Lane ${n + 1}`}>
             <label><span className="c-label">Name</span>
@@ -471,7 +485,7 @@ export function TeamWizard(props: TeamWizardProps) {
               </button>
             ))}
           </nav>
-          <div className="c-wzb">
+          <div className="c-wzb" ref={stepBody}>
             {notice && <p role="status" className="c-lnote">{notice}</p>}
             {edit && <p className="c-lnote">Saving a template uses the team’s saved settings. Save changes first to include edits made here.</p>}
             {error && <div className="c-chan-err" role="alert" style={{ padding: '0 0 10px' }}>{error}

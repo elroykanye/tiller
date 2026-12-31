@@ -18,7 +18,8 @@ fn launch(script: &str) -> (Child, UnixStream, String) {
         .unwrap();
     let fd = writer.as_raw_fd();
     let attempt = uuid::Uuid::new_v4().to_string();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tiller-background-supervisor"));
+    let mut command =
+        Command::new(std::env::var("CARGO_BIN_EXE_tiller-background-supervisor").unwrap());
     command
         .args([attempt.as_str(), &std::process::id().to_string(), "200"])
         .env_clear()

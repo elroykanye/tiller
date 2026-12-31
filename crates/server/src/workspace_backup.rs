@@ -147,6 +147,9 @@ fn merge(data: &mut Workbench, mut incoming: Workbench) -> usize {
             .map(|id| (id.clone(), Uuid::new_v4().to_string()))
             .collect()
     }
+    for chat in &mut incoming.chats {
+        super::chat_context::mark_legacy_run_replies(chat, &incoming.runs);
+    }
     let chat_ids = ids(incoming.chats.iter().map(|chat| &chat.id));
     let run_ids = ids(incoming.runs.iter().map(|run| &run.id));
     let mut exchange_ids = HashMap::new();
@@ -176,6 +179,9 @@ fn merge(data: &mut Workbench, mut incoming: Workbench) -> usize {
     }
     for chat in &mut incoming.chats {
         chat.id = chat_ids[&chat.id].clone();
+        if chat.imported_interruption.is_some() {
+            chat.imported_interruption = Some(Uuid::new_v4().to_string());
+        }
         chat.project_id = chat.project_id.take().map(|id| project_ids[&id].clone());
         chat.context_start = chat
             .context_start
@@ -238,9 +244,109 @@ fn merge(data: &mut Workbench, mut incoming: Workbench) -> usize {
     unlocated
 }
 
+/// Older imports retained process references even though Pi history was not
+/// included. Convert only foreign, unowned import state into an explicit
+/// unknown outcome; never reinterpret a current local pending attempt.
+pub(super) fn recover_older_imports(
+    data: &mut Workbench,
+    registry: &tiller_native_sessions::Registry,
+) {
+    for chat in &mut data.chats {
+        if chat.reply_session.is_some()
+            || !matches!(registry.get(&chat.id), Err(ref problem) if problem.kind() == std::io::ErrorKind::NotFound)
+            || chat
+                .pending_attempt
+                .as_ref()
+                .is_some_and(|attempt| attempt.transcript_id == chat.id)
+        {
+            continue;
+        }
+        let chat_id = chat.id.clone();
+        if !data.runs.iter().any(|run| {
+            run.chat_id == chat_id
+                && (run.status == "Imported"
+                    || run
+                        .events
+                        .iter()
+                        .any(|event| event.starts_with("Imported run history. Original status: ")))
+        }) {
+            continue;
+        }
+        let stale_pending = chat.pending_attempt.as_ref().is_some_and(|attempt| {
+            chat.messages
+                .get(attempt.message_index)
+                .and_then(|message| message.request_id.as_deref())
+                != Some(attempt.request_id.as_str())
+        });
+        if chat.pending_attempt.is_some() && !stale_pending {
+            continue;
+        }
+        let imported = |run: &&mut tiller_core::Run| {
+            run.chat_id == chat_id
+                && (run.status == "Imported"
+                    || run
+                        .events
+                        .iter()
+                        .any(|event| event.starts_with("Imported run history. Original status: ")))
+        };
+        let stale_run = data.runs.iter_mut().filter(imported).any(|run| {
+            run.stop_intent.is_some()
+                || run.initial_retry_stop.is_some()
+                || run.cleanup_unknown
+                || run.supervised_inflight
+        });
+        if !stale_pending && !stale_run {
+            continue;
+        }
+        chat.imported_interruption
+            .get_or_insert_with(|| Uuid::new_v4().to_string());
+        chat.pending_attempt = None;
+        chat.retry_message = None;
+        chat.attempt_settlements.clear();
+        chat.completed_attempts.clear();
+        for run in data.runs.iter_mut().filter(imported) {
+            run.status = "Imported".into();
+            run.stop_intent = None;
+            run.initial_retry_stop = None;
+            run.initial_retry_claim = None;
+            run.cleanup_unknown = false;
+            run.supervised_inflight = false;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_import_recovery_does_not_clear_a_current_pending_attempt() {
+        let temp = tempfile::tempdir().unwrap();
+        let old_id = Uuid::new_v4().to_string();
+        let live_id = Uuid::new_v4().to_string();
+        let mut data: Workbench = serde_json::from_value(json!({
+            "chats":[
+                {"id":old_id,"title":"old","model":"GPT","busy":false,"messages":[{"speaker":"You","text":"old work"}],
+                 "pending_attempt":{"dispatch_id":"old","request_id":"removed-on-import","message_index":0,"transcript_id":"foreign"}},
+                {"id":live_id,"title":"live","model":"GPT","busy":false,"messages":[{"speaker":"You","text":"new work","request_id":"live-request"}],
+                 "pending_attempt":{"dispatch_id":"live","request_id":"live-request","message_index":0,"transcript_id":"foreign"}}
+            ],
+            "runs":[
+                {"id":"old-run","chat_id":old_id,"goal":"old","model":"GPT","status":"Imported","checks":"","before":"","after":"","events":[],"cleanup_unknown":true},
+                {"id":"live-run","chat_id":live_id,"goal":"live","model":"GPT","status":"Imported","checks":"","before":"","after":"","events":[],"cleanup_unknown":true}
+            ]
+        })).unwrap();
+        recover_older_imports(
+            &mut data,
+            &tiller_native_sessions::Registry::at(temp.path()),
+        );
+        assert!(data.chats[0].pending_attempt.is_none());
+        assert!(data.chats[0].imported_interruption.is_some());
+        assert!(!data.runs[0].cleanup_unknown);
+        assert!(data.chats[1].pending_attempt.is_some());
+        assert!(data.chats[1].imported_interruption.is_none());
+        assert!(data.runs[1].cleanup_unknown);
+    }
 
     #[test]
     fn import_bounds_the_combined_workspace() {

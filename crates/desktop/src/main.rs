@@ -1,10 +1,15 @@
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "legacy-shell", target_os = "linux"))]
 #[path = "linux_window.rs"]
 mod desktop_window;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(all(
+    feature = "legacy-shell",
+    any(target_os = "windows", target_os = "macos")
+))]
 #[path = "portable_window.rs"]
 mod desktop_window;
 mod runtime_paths;
+#[cfg(feature = "tauri-proof")]
+mod tauri_proof;
 use std::{
     env,
     ffi::OsStr,
@@ -118,10 +123,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if argument.as_deref() == Some(OsStr::new("--local-service")) {
         return Runtime::new()?.block_on(tiller_desktop::service::serve(&runtime_path()?));
     }
+    #[cfg(feature = "tauri-proof")]
+    if argument.as_deref() == Some(OsStr::new("--tauri-proof")) {
+        return tauri_proof::run(false, false);
+    }
+    #[cfg(feature = "tauri-proof")]
+    if argument.as_deref() == Some(OsStr::new("--tauri-persistent-proof")) {
+        return tauri_proof::run(true, false);
+    }
+    #[cfg(all(
+        feature = "tauri-proof",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    ))]
+    if argument.as_deref() == Some(OsStr::new("--tauri")) {
+        return tauri_proof::run(true, true);
+    }
     if argument.as_deref() == Some(OsStr::new("pi")) {
         return managed_pi();
     }
-    desktop_window::run()
+    #[cfg(all(
+        feature = "tauri-desktop",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    ))]
+    if argument.is_none() {
+        return tauri_proof::run(true, true);
+    }
+    #[cfg(all(
+        feature = "tauri-desktop",
+        feature = "legacy-shell",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    ))]
+    if argument.as_deref() == Some(OsStr::new("--legacy-desktop")) {
+        return desktop_window::run();
+    }
+    #[cfg(feature = "legacy-shell")]
+    {
+        desktop_window::run()
+    }
+    #[cfg(not(feature = "legacy-shell"))]
+    {
+        Err("This build has no legacy desktop. Start Tiller without arguments.".into())
+    }
 }
 
 fn managed_pi() -> Result<(), Box<dyn std::error::Error>> {

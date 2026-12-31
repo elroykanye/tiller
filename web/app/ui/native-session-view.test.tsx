@@ -42,6 +42,24 @@ it('shows the exact edit request and records an explicit decision', async () => 
   expect(await screen.findByText('Rejection recorded. Waiting for Pi.')).toHaveAttribute('role', 'status');
 });
 
+it('presents a command approval as a command and shows its project scope', async () => {
+  const approval = { id: 'a', session: 's', entry: 'e', epoch: 'epoch', call: 'call', tool: 'bash', path: '.', patch: 'Approve bash:\nprintf ok\nThe project is read-only for this command.', requested_ms: 1, input: { command: 'printf ok' } };
+  vi.mocked(request).mockReset().mockImplementation(async (path) => path.endsWith('/edits/a') ? { recorded: true } as never : { ...session, state: 'working', owner: { surface: 'terminal', epoch: 'epoch' }, approvals: [approval] } as never);
+  render(<NativeSessionView project="p" session="s" title="A session" onBack={() => {}} />);
+  expect(await screen.findByRole('article', { name: 'Command approval' })).toHaveTextContent('The project is read-only for this command.');
+  fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('v1/projects/p/sessions/s/edits/a', { epoch: 'epoch', approved: true }));
+});
+
+it('does not present other approved actions as file edits', async () => {
+  const approval = { id: 'a', session: 's', entry: 'e', epoch: 'epoch', call: 'call', tool: 'prepare_npm_dependencies', path: '.', patch: 'Approve dependency preparation', requested_ms: 1, input: {} };
+  vi.mocked(request).mockReset().mockResolvedValue({ ...session, state: 'working', owner: { surface: 'terminal', epoch: 'epoch' }, approvals: [approval] } as never);
+  render(<NativeSessionView project="p" session="s" title="A session" onBack={() => {}} />);
+  expect(await screen.findByRole('article', { name: 'Action approval' })).toHaveTextContent('Approve dependency preparation');
+  expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: 'Allow edit' })).not.toBeInTheDocument();
+});
+
 it('stops the exact observed chat turn', async () => {
   vi.mocked(request).mockReset().mockImplementation(async (path) => path.endsWith('/stop')
     ? { requested: true } as never

@@ -98,12 +98,12 @@ pub(super) fn command_with_environment(
         .unwrap_or_default();
     if !profile.enabled {
         let mut sandbox =
-            project::verification_sandbox(root, plan, app.engine.bundled_node(), markers);
+            project::verification_sandbox(root, plan, app.engine.bundled_node(), markers)?;
         sandbox.env("TILLER_PRIVATE_ROOT", &app.runtime);
         return Ok((sandbox, true));
     }
     // The remote host supplies its own /usr/bin toolchain and must match all pinned versions.
-    let original = project::verification_sandbox(root, plan, None, markers);
+    let original = project::verification_sandbox(root, plan, None, markers)?;
     let mut args = original.as_std().get_args().skip(5).peekable();
     let mut remote = tokio::process::Command::new("/usr/bin/python3");
     remote

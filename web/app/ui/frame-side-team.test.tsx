@@ -62,6 +62,19 @@ describe('the team block in the sidebar', () => {
     expect(onTeamCommand).toHaveBeenCalledWith('team-sprint', expect.objectContaining({ kind: 'add_lane', spec: expect.objectContaining({ name: 'Lane 1' }) }));
   });
 
+  it('shows progress and an actionable error while adding a lane', async () => {
+    const user = userEvent.setup();
+    let reject!: (error: Error) => void;
+    const onTeamCommand = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
+    render(<CalmFrame workspace={sampleWorkspace} team={teams} routes={{ onTeamCommand }} />);
+    await user.click(within(block()).getByRole('button', { name: 'Add lane' }));
+    expect(within(block()).getByRole('button', { name: 'Adding lane…' })).toBeDisabled();
+    expect(onTeamCommand).toHaveBeenCalledTimes(1);
+    reject(new Error('Could not add the lane. Try again.'));
+    expect(await within(block()).findByRole('alert')).toHaveTextContent('Could not add the lane. Try again.');
+    expect(within(block()).getByRole('button', { name: 'Add lane' })).toBeEnabled();
+  });
+
   it('offers to set up a team when there is none, and opens the new-team wizard', async () => {
     const user = userEvent.setup();
     render(<CalmFrame workspace={sampleWorkspace} team={{ ...teams, teams: [] }} />);

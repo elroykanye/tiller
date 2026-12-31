@@ -190,6 +190,25 @@ describe('TeamChannel', () => {
       await vi.waitFor(() => expect(request).toHaveBeenCalledWith(`v1/projects/lane-worktree-project/sessions/${t.lanes[0].session!.id}`));
     });
 
+    it('shows a direct lane reply once instead of leaving it folded and waiting', async () => {
+      const t = team();
+      const lane = t.lanes[0];
+      const sessionId = lane.session!.id;
+      t.channel = [
+        { id: 'mine', from: 'human', to: lane.id, at: '2026-12-07T10:13:00Z', text: 'hello', taskId: null, entryId: null },
+        { id: 'posted', from: sessionId, to: 'team', at: '2026-12-07T10:14:00Z', text: 'Lane answered', taskId: null, entryId: 'answer' },
+      ];
+      vi.mocked(request).mockResolvedValue({ ...pi([
+        { ...mail('hello'), delivery_key: 'team-letter-mine' },
+        { ...said('Lane answered'), entry: 'answer' },
+      ]), session: sessionId });
+      render(<TeamChannel team={t} dispatch={vi.fn()} />);
+      expect(await screen.findByText('Lane answered')).toBeVisible();
+      expect(screen.getAllByText('Lane answered')).toHaveLength(1);
+      expect(screen.queryByText(/waiting for a reply/i)).toBeNull();
+      expect(screen.queryByRole('button', { name: /between the manager and/ })).toBeNull();
+    });
+
     it('shows a failed run inline with a way to change the model', async () => {
       vi.mocked(request).mockResolvedValue(pi([mail('hello'), said("The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account.", true)]));
       const onChangeModel = vi.fn();

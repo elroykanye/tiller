@@ -156,3 +156,33 @@ pub(crate) fn tree(root: &Path, folder: &str) -> Result<Vec<TreeEntry>, String> 
     });
     Ok(entries)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn project_tree_creates_renames_and_removes_without_escaping() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        fs::write(outside.path().join("keep.txt"), "outside").unwrap();
+
+        tree_create(&root, "notes", true).unwrap();
+        tree_create(&root, "notes/first.txt", false).unwrap();
+        fs::write(root.join("notes/first.txt"), "first").unwrap();
+        tree_create(&root, "notes/existing.txt", false).unwrap();
+        assert!(tree_rename(&root, "notes/first.txt", "notes/existing.txt").is_err());
+        assert_eq!(fs::read_to_string(root.join("notes/first.txt")).unwrap(), "first");
+        tree_rename(&root, "notes/first.txt", "notes/renamed.txt").unwrap();
+        assert!(tree_create(&root, "../keep.txt", false).is_err());
+        assert!(tree_delete(&root, "../keep.txt").is_err());
+        assert_eq!(fs::read_to_string(outside.path().join("keep.txt")).unwrap(), "outside");
+
+        let entries = tree(&root, "notes").unwrap();
+        assert!(entries.iter().any(|entry| entry.path.ends_with("renamed.txt")));
+        tree_delete(&root, "notes").unwrap();
+        assert!(!root.join("notes").exists());
+    }
+}

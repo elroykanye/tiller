@@ -502,7 +502,7 @@ pub(super) async fn snapshot(
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     );
     let data = app.data.lock().await;
-    board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":chat_titles::of_run(&data,r),"status":r.status,"baseBranch":r.base_branch,"baseRevision":r.base_revision,"reviewPending":r.review_pending,"review":r.review_receipt.as_ref().map(|x|x.verdict.clone())})).collect::<Vec<_>>());
+    board["soloTasks"]=json!(data.runs.iter().filter(|r|r.project_id.as_deref()==Some(&project)).map(|r|json!({"id":r.id,"chatId":r.chat_id,"title":chat_titles::of_run(&data,r),"status":r.status,"initialGeneration":r.initial_generation,"importedInterruption":data.chats.iter().any(|chat| chat.id == r.chat_id && chat.imported_interruption.is_some()) && data.runs.iter().rev().find(|candidate| candidate.chat_id == r.chat_id).is_some_and(|latest| latest.id == r.id),"baseBranch":r.base_branch,"baseRevision":r.base_revision,"reviewPending":r.review_pending,"review":r.review_receipt.as_ref().map(|x|x.verdict.clone())})).collect::<Vec<_>>());
     Ok(Json(board))
 }
 
@@ -694,6 +694,119 @@ mod starter_model_tests {
 mod channel_reply_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn dispatcher_binds_only_an_undelivered_legacy_claim() {
+        for evidence in [false, true] {
+            let runtime = tempfile::tempdir().unwrap();
+            let project_dir = tempfile::tempdir().unwrap();
+            let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+            let registry = runner.app.engine.native_registry();
+            let session = registry.create(project_dir.path()).unwrap();
+            let claim = Uuid::new_v4().to_string();
+            let team_id = Uuid::new_v4().to_string();
+            let task_id = Uuid::new_v4().to_string();
+            let lane_id = Uuid::new_v4().to_string();
+            let team = json!({"id":team_id,"state":"active","source":{"kind":"conversation"},"plan":null,"revision":1,
+                "limits":{"timezone":"UTC"},"budget":{"used":0,"limit":0},"channel":[],
+                "lanes":[{"id":lane_id,"state":"running","taskId":task_id,"budget":{"used":0,"limit":0},"session":{"id":session.id}}],
+                "tasks":[{"id":task_id,"state":"running","laneId":lane_id,"claim":claim,"claimProtocol":"supervised-v1"}]});
+            let root = runtime.path().join("teams");
+            Store::open(&root).unwrap();
+            rusqlite::Connection::open(root.join("teams-v1.sqlite3"))
+                .unwrap()
+                .execute(
+                    "INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                    rusqlite::params!["project", team_id, team.to_string()],
+                )
+                .unwrap();
+            if evidence {
+                let dir = registry.directory(&session.id).unwrap();
+                fs::write(dir.join(format!("unknown-launch-{claim}")), b"unknown").unwrap();
+            }
+            let project = serde_json::from_value(
+                json!({"id":"project","name":"Project","root":project_dir.path()}),
+            )
+            .unwrap();
+            dispatch(&runner.app, &project, &team).await.unwrap();
+            let saved = Store::open(&root)
+                .unwrap()
+                .team("project", &team_id)
+                .unwrap();
+            if evidence {
+                assert!(saved["tasks"][0]["operatorOrigin"].is_null());
+                assert_eq!(saved["tasks"][0]["unknownClaim"], claim);
+            } else {
+                assert_eq!(
+                    saved["tasks"][0]["operatorOrigin"],
+                    format!("team-task:{task_id}")
+                );
+                assert_eq!(saved["tasks"][0]["claim"], claim);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_origin_recovery_refuses_any_delivery_or_launch_evidence() {
+        let claim = Uuid::new_v4().to_string();
+        let key = format!("peer:{claim}");
+        let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+        for kind in [
+            "none",
+            "mail",
+            "receipt",
+            "held",
+            "admission",
+            "settlement",
+            "disposition",
+            "launch",
+            "archive",
+            "reservation",
+            "unresolved",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let registry = tiller_native_sessions::Registry::at(root.path());
+            let session = registry.create(root.path()).unwrap();
+            let dir = registry.directory(&session.id).unwrap();
+            let mail = dir.join("mail");
+            let recovery = mail.join("recovery");
+            fs::create_dir_all(&recovery).unwrap();
+            fs::create_dir_all(mail.join("held")).unwrap();
+            let evidence = match kind {
+                "mail" => Some((
+                    mail.join(tiller_native_sessions::mail_filename::envelope(&key)),
+                    "{}",
+                )),
+                "receipt" => Some((
+                    mail.join(tiller_native_sessions::mail_filename::receipt(&key)),
+                    "{}",
+                )),
+                "held" => Some((
+                    mail.join("held")
+                        .join(tiller_native_sessions::mail_filename::envelope(&key)),
+                    "{}",
+                )),
+                "admission" => Some((recovery.join(format!("admission-{digest}.json")), "{}")),
+                "settlement" => Some((recovery.join("settlement-fixture.json"), "{}")),
+                "disposition" => {
+                    Some((recovery.join(format!("no-redelivery-{digest}.json")), "{}"))
+                }
+                "reservation" => Some((dir.join("claim-reservation.json"), "{}")),
+                "launch" => Some((dir.join(format!("unknown-launch-{claim}")), "unknown")),
+                "archive" => Some((dir.join(format!("claim-attempt-{claim}-old.json")), "{}")),
+                "unresolved" => Some((dir.join("admission-unresolved.json"), "{}")),
+                _ => None,
+            };
+            if let Some((path, contents)) = evidence {
+                fs::write(path, contents).unwrap();
+            }
+            assert_eq!(
+                legacy_origin_evidence_clear(&registry, &session.id, &dir, &claim).unwrap_or(false),
+                kind == "none",
+                "{kind}"
+            );
+        }
+    }
+
     #[test]
     fn cross_project_reply_requires_the_exact_live_team_assignment() {
         let binding = Binding {
@@ -836,6 +949,17 @@ mod channel_reply_tests {
             "old-plan"
         );
         assert_eq!(task_origin(&team, &json!({})), "new-plan");
+        assert_eq!(
+            task_origin(&team, &json!({"operatorOrigin":"team-task:one"})),
+            "team-task:one"
+        );
+        assert_eq!(
+            task_origin(
+                &team,
+                &json!({"planEntryId":"old-plan","operatorOrigin":"team-task:one"})
+            ),
+            "old-plan"
+        );
     }
 }
 #[derive(Deserialize)]
@@ -2174,6 +2298,59 @@ fn has_pending_settlement(dir: &FsPath, key: &str) -> io::Result<bool> {
     }
 }
 
+// Called only while holding the wake, admission and writer guards. An old
+// claim may be given an origin only when every durable delivery signal is absent.
+fn legacy_origin_evidence_clear(
+    registry: &tiller_native_sessions::Registry,
+    session: &str,
+    dir: &FsPath,
+    claim: &str,
+) -> io::Result<bool> {
+    if Uuid::parse_str(claim).is_err() {
+        return Ok(false);
+    }
+    let key = format!("peer:{claim}");
+    let mail = dir
+        .join("mail")
+        .join(tiller_native_sessions::mail_filename::envelope(&key));
+    let paths = [
+        mail.clone(),
+        mail.with_extension("received"),
+        dir.join("mail/held")
+            .join(tiller_native_sessions::mail_filename::envelope(&key)),
+        dir.join("mail/held")
+            .join(tiller_native_sessions::mail_filename::receipt(&key)),
+        dir.join(format!("claim-attempt-{claim}.json")),
+        dir.join(format!("unknown-launch-{claim}")),
+        dir.join(format!("claim-cleanup-{claim}.json")),
+        dir.join("claim-reservation.json"),
+        dir.join("admission-unresolved.json"),
+    ];
+    for path in paths {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    let archived = format!("claim-attempt-{claim}-");
+    for entry in fs::read_dir(dir)? {
+        if entry?.file_name().to_string_lossy().starts_with(&archived) {
+            return Ok(false);
+        }
+    }
+    if registry.no_redelivery(session, &key)?
+        || claim_has_admission(dir, &key)?
+        || has_pending_settlement(dir, &key)?
+    {
+        return Ok(false);
+    }
+    Ok(!registry
+        .entries(session)?
+        .iter()
+        .any(|entry| entry["customType"] == "tiller.delivery" && entry["details"]["key"] == key))
+}
+
 fn read_claim_evidence(path: &FsPath) -> Option<Vec<u8>> {
     tiller_native_sessions::read_single_link_limited(path, 1024 * 1024).ok()
 }
@@ -2356,6 +2533,35 @@ pub(super) fn active_lane_claim(app: &App, session: &str) -> Result<Option<Strin
     Ok(Some(claim.to_owned()))
 }
 
+/// Called with the decision, admission, and writer guards held, before a new
+/// helper is prepared. Keep the exact claim unresolved rather than retrying a
+/// missing directory or asserting that any earlier work was stopped.
+#[cfg(target_os = "linux")]
+pub(super) fn block_missing_lane_folder(app: &App, session: &str, claim: &str) -> Result<(), String> {
+    if active_lane_claim(app, session)?.as_deref() != Some(claim) {
+        return Err("The lane assignment changed.".into());
+    }
+    let (binding, team) = member(app, session)?;
+    let lane_id = binding.lane.as_deref().ok_or("This session is not a lane.")?;
+    let lane = team["lanes"].as_array().into_iter().flatten()
+        .find(|lane| lane["id"] == lane_id && lane["session"]["id"] == session)
+        .ok_or("The lane session changed.")?;
+    let task_id = lane["taskId"].as_str().ok_or("The lane assignment changed.")?;
+    let key = format!("peer:{claim}");
+    let registry = app.engine.native_registry();
+    let entries = registry.entries(session).map_err(|_| "Could not read the lane history.")?;
+    let entry = entries.iter().rev()
+        .find(|row| row["customType"] == "tiller.delivery" && row["details"]["key"] == key)
+        .and_then(|row| row["id"].as_str()).map(str::to_owned);
+    record(app, &binding.project, &binding.team, &format!("missing-lane-folder-{claim}"),
+        tiller_teams::RuntimeEvent::ClaimOutcomeUnknown {
+            lane_id: lane_id.into(), session_id: session.into(), task_id: task_id.into(),
+            claim: claim.into(), received_entry: entry,
+            reason: Some("The lane's working folder is missing. Earlier work may have changed the project or still be running. Inspect the lane and restore its folder before deciding how to continue; Tiller has not resent this assignment.".into()),
+        })?;
+    Ok(())
+}
+
 /// Startup only: preserve a received claim whose writer was lost as unknown.
 /// A missing owner alone cannot prove that the writer's descendants have exited.
 async fn recover_interrupted(app: &App) {
@@ -2483,6 +2689,7 @@ async fn recover_interrupted(app: &App) {
                     task_id: task_id.into(),
                     claim: claim.into(),
                     received_entry: entry.map(str::to_owned),
+                    reason: None,
                 },
                 evidence_now() as i64,
             );
@@ -2841,8 +3048,10 @@ fn manager_team_status(
     waking: bool,
     process_running: bool,
 ) -> &'static str {
-    if process_running {
-        return "working";
+    // A headless wake process may stay alive to receive later mail. Once its
+    // owner has registered, its busy state is the authoritative activity signal.
+    if process_running && owner.is_none() {
+        return "starting";
     }
     if team["state"] == "planning" && team["planningStopped"] != true {
         let status = manager_status(owner, waking, false);
@@ -2852,7 +3061,11 @@ fn manager_team_status(
             "starting"
         };
     }
-    manager_status(owner, waking, team["planningStopped"] == true)
+    manager_status(
+        owner,
+        waking && owner.is_none(),
+        team["planningStopped"] == true,
+    )
 }
 fn manager_status(owner: Option<&Value>, waking: bool, parked: bool) -> &'static str {
     if owner.is_some_and(|o| {
@@ -4019,8 +4232,21 @@ pub(super) async fn effect(
                 json!({"allowed":true,"command_review_required":true,"approval_context":context}),
             ));
         }
+        // A lane checkout shares Git metadata with its source project. Give
+        // only the Git broker that source, not a general command-folder grant.
+        let git_source = if matches!(tool, "git_inspect" | "git_stage" | "git_commit")
+            && binding.environment.as_deref() == Some("worktree")
+            && registry.worktree_peers(session, &binding.team)
+        {
+            let project_id = lane["projectId"].as_str().unwrap_or(&binding.project);
+            let data = app.data.lock().await;
+            data.projects.iter().find(|project| project.id == project_id)
+                .map(|project| project.root.clone())
+        } else {
+            None
+        };
         if tool == "git_inspect" && binding.environment.as_deref() != Some("docker") {
-            return Ok(Some(json!({"allowed":true,"command_roots":[]})));
+            return Ok(Some(json!({"allowed":true,"command_roots":[],"git_source":git_source})));
         }
         if tool == "prepare_npm_dependencies" && binding.environment.as_deref() != Some("docker") {
             if !matches!(
@@ -4052,7 +4278,7 @@ pub(super) async fn effect(
                 team["rules"]["cmd"].as_str().unwrap_or(""),
             )?;
             return Ok(Some(
-                json!({"allowed":true,"command_review_required":review,"command_roots":[]}),
+                json!({"allowed":true,"command_review_required":review,"command_roots":[],"git_source":git_source}),
             ));
         }
         if tool == "bash" {
@@ -4521,6 +4747,7 @@ pub(super) fn assignment_gate(
                         task_id: current_task["id"].as_str().ok_or("Missing task ID")?.into(),
                         claim: claim.into(),
                         received_entry: None,
+                        reason: None,
                     },
                 )?;
                 return Ok(json!({"allowed":false,"waiting_for_slot":true}));
@@ -4643,6 +4870,7 @@ fn channel_reply(reply: &Value) -> Option<(String, bool)> {
 fn task_origin<'a>(team: &'a Value, task: &'a Value) -> &'a Value {
     task.get("planEntryId")
         .filter(|id| id.is_string())
+        .or_else(|| task.get("operatorOrigin").filter(|id| id.is_string()))
         .unwrap_or(&team["plan"]["entryId"])
 }
 
@@ -5664,6 +5892,7 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
                     task_id: task["id"].as_str().unwrap().into(),
                     claim: claim.into(),
                     received_entry: entry,
+                    reason: None,
                 },
             )?;
             return Ok(());
@@ -5686,6 +5915,40 @@ async fn dispatch(app: &Arc<App>, p: &Project, team: &Value) -> Result<(), Strin
         }
         if received || !active || l["state"] != "running" {
             continue;
+        }
+        if task_origin(team, task).as_str().is_none() {
+            // Older operator tasks could already have a claim when the old
+            // dispatcher failed before creating mail. Bind that exact claim
+            // only while no writer or delivery evidence can race this check.
+            // owner() probes the writer lock itself, so do it before taking
+            // the guards: probing while holding our own lock looks busy.
+            if writer.is_some() {
+                continue;
+            }
+            let _decision = app.decision_update.lock().await;
+            let Some(_guards) = claim_recovery_guards(app, &reg, session) else {
+                continue;
+            };
+            if !legacy_origin_evidence_clear(&reg, session, &dir, claim).unwrap_or(false) {
+                continue;
+            }
+            let store = Store::open(&app.runtime.join("teams")).map_err(|e| format!("{e:?}"))?;
+            match store.record(
+                &p.id,
+                team_id,
+                &format!("bind-origin-{claim}"),
+                tiller_teams::RuntimeEvent::BindClaimOrigin {
+                    lane_id: lane.into(),
+                    session_id: session.into(),
+                    task_id: task["id"].as_str().ok_or("Missing task id")?.into(),
+                    claim: claim.into(),
+                },
+                evidence_now() as i64,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(Error::Conflict(_) | Error::Forbidden(_)) => continue,
+                Err(error) => return Err(format!("{error:?}")),
+            }
         }
         if mail.try_exists().map_err(|e| e.to_string())? {
             native_sessions::wake_addressed(app, session).await;
@@ -6382,6 +6645,42 @@ mod manager_defect_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn missing_lane_folder_blocks_only_the_matching_claim_without_replaying() {
+        let runtime = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let registry = app.engine.native_registry();
+        let session = registry.create(folder.path()).unwrap();
+        let team_id = Uuid::new_v4().to_string();
+        let lane_id = Uuid::new_v4().to_string();
+        let task_id = Uuid::new_v4().to_string();
+        let claim = Uuid::new_v4().to_string();
+        let team = json!({"id":team_id,"state":"active","source":{"kind":"conversation"},"plan":null,"revision":1,
+            "limits":{"timezone":"UTC"},"budget":{"used":0,"limit":0},"channel":[],
+            "lanes":[{"id":lane_id,"state":"running","taskId":task_id,"budget":{"used":0,"limit":0},"session":{"id":session.id}}],
+            "tasks":[{"id":task_id,"state":"running","laneId":lane_id,"claim":claim,"claimProtocol":"supervised-v1"}]});
+        let root = runtime.path().join("teams");
+        Store::open(&root).unwrap();
+        rusqlite::Connection::open(root.join("teams-v1.sqlite3")).unwrap()
+            .execute("INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                rusqlite::params!["project", team_id, team.to_string()]).unwrap();
+        fs::write(registry.directory(&session.id).unwrap().join("team-binding.json"),
+            json!({"project":"project","team":team_id,"lane":lane_id}).to_string()).unwrap();
+        fs::remove_dir(folder.path()).unwrap();
+
+        assert!(block_missing_lane_folder(app, &session.id, &Uuid::new_v4().to_string()).is_err());
+        assert_eq!(Store::open(&root).unwrap().team("project", &team_id).unwrap()["tasks"][0]["state"], "running");
+        block_missing_lane_folder(app, &session.id, &claim).unwrap();
+        let saved = Store::open(&root).unwrap().team("project", &team_id).unwrap();
+        assert_eq!(saved["tasks"][0]["state"], "blocked");
+        assert_eq!(saved["tasks"][0]["unknownClaim"], claim);
+        assert_eq!(saved["lanes"][0]["state"], "interrupted");
+        assert!(saved["lanes"][0]["status"].as_str().unwrap().contains("working folder is missing"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn prepared_claim_recovers_only_after_exclusive_non_start_proof() {
         let runtime = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
@@ -6446,6 +6745,52 @@ mod manager_defect_tests {
         );
         assert!(!dir.join("claim-reservation.json").exists());
         assert!(!recover_unstarted_claim(app, &session, &claim).unwrap());
+    }
+
+    #[tokio::test]
+    async fn worktree_lane_git_receives_its_source_without_a_command_folder_grant() {
+        let runtime = tempfile::tempdir().unwrap();
+        let source = runtime.path().join("source");
+        let checkout = runtime.path().join("checkout");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&checkout).unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let app = &runner.app;
+        let project = "fixture-project";
+        let team_id = "7e0aa639-d6ee-4b56-b9bd-31a36e8b7240";
+        let session = "3853ae9e-1f01-4407-b321-1026b4a1594d";
+        let team = json!({
+            "id":team_id,"projectId":project,"state":"active","revision":1,
+            "plan":{"entryId":"plan"},"rules":{"cmd":"manager"},
+            "lanes":[{"id":"lane","taskId":"task","state":"running",
+                "mode":"allow_all","session":{"id":session}}],
+            "tasks":[{"id":"task","laneId":"lane","state":"running","claim":"claim"}]
+        });
+        let store_dir = app.runtime.join("teams");
+        Store::open(&store_dir).unwrap();
+        rusqlite::Connection::open(store_dir.join("teams-v1.sqlite3"))
+            .unwrap().execute("INSERT INTO teams(project,id,data) VALUES(?1,?2,?3)",
+                rusqlite::params![project, team_id, team.to_string()]).unwrap();
+        app.data.lock().await.projects.push(serde_json::from_value(json!({
+            "id":project,"name":"Fixture","root":source
+        })).unwrap());
+        let registry = app.engine.native_registry();
+        registry.ensure_session(team_id, &source).unwrap();
+        registry.ensure_session(session, &checkout).unwrap();
+        registry.link_worktree(session, team_id).unwrap();
+        let dir = registry.directory(session).unwrap();
+        fs::write(dir.join("team-binding.json"), json!({
+            "project":project,"team":team_id,"lane":"lane","environment":"worktree"
+        }).to_string()).unwrap();
+        fs::write(dir.join("allowed-tools.json"), b"[\"git_inspect\",\"git_stage\",\"bash\"]").unwrap();
+        let delivery = json!({"details":{"key":"peer:claim","source":team_id,"origin_entry":"plan"}});
+        let result = effect(app, session, "git_inspect", Some(&delivery), None, &json!({}),
+                            "entry", "request", &checkout).await.unwrap().unwrap();
+        assert_eq!(result["git_source"], source.to_string_lossy().as_ref());
+        assert_eq!(result["command_roots"], json!([]));
+        let shell = effect(app, session, "bash", Some(&delivery), None, &json!({}),
+                           "entry", "request", &checkout).await.unwrap().unwrap();
+        assert!(shell["git_source"].is_null());
     }
 
     #[tokio::test]
@@ -7006,7 +7351,7 @@ mod manager_defect_tests {
                 true,
                 true
             ),
-            "working"
+            "starting"
         );
         assert_eq!(
             manager_team_status(
@@ -7015,7 +7360,7 @@ mod manager_defect_tests {
                 true,
                 true
             ),
-            "working"
+            "starting"
         );
         assert_eq!(
             manager_team_status(
@@ -7042,6 +7387,28 @@ mod manager_defect_tests {
                 true
             ),
             "working"
+        );
+        assert_eq!(
+            manager_team_status(
+                &json!({"state":"active"}),
+                Some(&json!({"busy":false})),
+                true,
+                true
+            ),
+            "idle"
+        );
+        assert_eq!(
+            manager_team_status(
+                &json!({"state":"active"}),
+                Some(&json!({"busy":true})),
+                true,
+                true
+            ),
+            "working"
+        );
+        assert_eq!(
+            manager_team_status(&json!({"state":"active"}), None, true, true),
+            "starting"
         );
         assert_eq!(manager_status(None, true, false), "starting");
         assert_eq!(manager_status(None, false, true), "stopped");

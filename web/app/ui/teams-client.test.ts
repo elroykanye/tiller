@@ -89,7 +89,10 @@ describe('the teams client', () => {
   it('fails with the server error string, or the status when there is none', async () => {
     const bad = (status: number, body: unknown) => createTeamsClient((() => Promise.resolve(new Response(JSON.stringify(body), { status }))) as unknown as typeof fetch);
     await expect(bad(409, { error: 'stale revision' }).snapshot('p')).rejects.toThrow('stale revision');
-    await expect(bad(503, {}).snapshot('p')).rejects.toThrow('HTTP 503');
+    await expect(bad(503, {}).snapshot('p')).rejects.toThrow('local service is unavailable');
+    await expect(bad(503, { error: 'Specific service error' }).snapshot('p')).rejects.toThrow('Specific service error');
+    await expect(bad(503, {}).command('p', { requestId: 'abc', teamId: null, revision: null, command: { kind: 'stop_team' } }))
+      .rejects.toThrow('may have been applied; check the team board');
   });
 
   it('makes 32-character lowercase hex request ids, fresh each time', () => {
@@ -202,4 +205,10 @@ describe('PA and approval routes', () => {
     expect(sent(f, 0)).toMatchObject({ url: '/api/connectors/approvals', method: 'GET' });
     expect(sent(f, 1)).toEqual({ url: '/api/connectors/approvals/.tmpA', method: 'POST', body: { nonce: 'n1', allow: false } });
   });
+});
+
+it('reads worktree availability for the selected project', async () => {
+  const { f, c } = setup({ available: false });
+  expect(await c.worktreeCapability!('project with spaces')).toEqual({ available: false });
+  expect(f).toHaveBeenCalledWith('/api/projects/project%20with%20spaces/worktree-capability', expect.objectContaining({ cache: 'no-store' }));
 });

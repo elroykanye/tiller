@@ -99,6 +99,8 @@ describe('conversationFromRun', () => {
 
   it('reports running from the run status and leaves context unmeasured when the run has none', () => {
     expect(conversationFromRun(chat(), [run()])).toMatchObject({ running: true, contextPercent: null });
+    expect(conversationFromRun(chat(), [run()]).initialRunActive).toBe(true);
+    expect(conversationFromRun(chat(), [run({ status: 'Done' })]).initialRunActive).toBe(false);
     expect(conversationFromRun(chat(), [run({ status: 'Done' })]).running).toBe(false);
   });
 

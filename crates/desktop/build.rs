@@ -34,6 +34,11 @@ fn main() {
         status.success(),
         "Build the Next.js UI after installing web dependencies with npm ci."
     );
+    #[cfg(feature = "tauri-proof")]
+    tauri_build::try_build(
+        tauri_build::Attributes::new().config_path("tauri-proof/tauri.conf.json"),
+    )
+    .expect("Could not prepare the Tauri proof");
 }
 
 fn bundle_pi() {

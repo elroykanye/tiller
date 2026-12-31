@@ -1,5 +1,5 @@
 // The app opens on the project from ?project=, else the one picked last, else the newest live project. With none it
-// shows the empty state with Add project. Projects are added and switched in place; nothing leaves the app.
+// lets people chat without a project or add one. Projects are switched in place.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from './test-render';
 import userEvent from '@testing-library/user-event';
@@ -32,6 +32,9 @@ describe('which project the app opens', () => {
 const client = (): TeamsClient => ({
   snapshot: vi.fn(async () => mockSnapshot),
   session: vi.fn(async (_p: string, s: string) => ({ version: 1 as const, session: s, revision: 'r', state: 'idle' as const, owner: null, context: null, approvals: [], held: [], entries: [] })),
+  chats: vi.fn(async () => ({ chats: [], runs: [] })),
+  models: vi.fn(async () => ({ gpt: ['gpt-5.6-luna'], claude: [], default_gpt: 'gpt-5.6-luna', default_claude: '' })),
+  startChat: vi.fn(async () => ({ chatId: 'loose-chat', runId: null })),
   command: vi.fn(), input: vi.fn(), stop: vi.fn(), answerEdit: vi.fn(),
 });
 
@@ -49,6 +52,45 @@ function registerRoute(reply: { id: string } | { error: string }) {
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); window.history.replaceState(null, '', '/'); });
 
 describe('the app home', () => {
+  it('starts a folderless chat when there are no projects', async () => {
+    const user = userEvent.setup();
+    const c = client();
+    render(<CalmHome readProjects={async () => []} search="" selection={null} client={c} pollMs={0} />);
+    const box = await screen.findByRole('textbox', { name: 'Start a chat' });
+    await waitFor(() => expect(box).toBeEnabled());
+    await user.type(box, 'Explain photosynthesis{Enter}');
+    await waitFor(() => expect(c.startChat).toHaveBeenCalledWith('Explain photosynthesis', 'GPT', 'allow_all'));
+    expect(c.snapshot).not.toHaveBeenCalled();
+  });
+
+  it('shows the engine error when folderless chats cannot be read', async () => {
+    const c = client();
+    vi.mocked(c.chats!).mockRejectedValue(new Error('Could not read chats'));
+    render(<CalmHome readProjects={async () => []} search="" selection={null} client={c} pollMs={0} />);
+    expect(await screen.findByText('Could not read chats')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Start a chat' })).not.toBeInTheDocument();
+  });
+
+  it('refreshes the project chooser after imported history is connected', async () => {
+    const user = userEvent.setup();
+    let projects: Project[] = [];
+    render(<CalmHome readProjects={async () => projects} search="" selection={null} client={client()} pollMs={0} />);
+    await screen.findByText(/No project yet/);
+    projects = [p('restored')];
+    await act(async () => { window.dispatchEvent(new Event('tiller:projects-changed')); });
+    await user.click(screen.getByRole('button', { name: /Choose project/ }));
+    expect(within(screen.getByRole('menu', { name: 'Projects' })).getByRole('menuitem', { name: 'Project RESTORED' })).toBeInTheDocument();
+  });
+
+  it('keeps the current workspace visible if refreshing projects fails', async () => {
+    let fail = false;
+    render(<CalmHome readProjects={async () => { if (fail) throw new Error('offline'); return []; }} search="" selection={null} client={client()} pollMs={0} />);
+    await screen.findByText(/No project yet/);
+    fail = true;
+    await act(async () => { window.dispatchEvent(new Event('tiller:projects-changed')); });
+    expect(screen.getByText(/No project yet/)).toBeInTheDocument();
+    expect(screen.queryByText('Projects can’t be read')).not.toBeInTheDocument();
+  });
   it('opens the resolved project and reads that project from the engine', async () => {
     const c = client();
     render(<CalmHome readProjects={async () => [p('a'), p('b')]} search="" selection={JSON.stringify({ project: 'a' })} client={c} pollMs={0} />);
@@ -69,8 +111,8 @@ describe('the app home', () => {
     let projects: Project[] = [];
     const calls = registerRoute({ id: 'new' });
     render(<CalmHome readProjects={async () => projects} search="" selection={null} client={c} pollMs={0} />);
-    const main = await screen.findByRole('main');
-    await waitFor(() => expect(within(main).getByRole('heading', { name: 'No project yet' })).toBeInTheDocument());
+    await screen.findByText(/No project yet/);
+    const main = screen.getByRole('main');
     expect(within(main).queryByRole('button', { name: 'Open the full workspace' })).not.toBeInTheDocument();
     await user.click(within(main).getByRole('button', { name: 'Add project' }));
     const sheet = screen.getByRole('dialog', { name: 'Add project' });
@@ -195,20 +237,19 @@ describe('the app home', () => {
     expect(main).toHaveTextContent('The engine returned HTTP 500.');
     fail = false;
     await user.click(within(main).getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(within(main).getByRole('heading', { name: 'No project yet' })).toBeInTheDocument());
+    await screen.findByText(/No project yet/);
   });
 });
 
 describe('with no project yet', () => {
-  it('New chat is disabled and says why, Ctrl N does nothing, and the project chip says Choose project', async () => {
+  it('offers New chat and project selection without an open project', async () => {
     const user = userEvent.setup();
     render(<CalmHome readProjects={async () => []} search="" selection={null} client={client()} pollMs={0} />);
-    await screen.findByRole('heading', { name: 'No project yet' });
+    await screen.findByText(/No project yet/);
     const add = screen.getByRole('button', { name: /^New chat/ });
-    expect(add).toBeDisabled();
-    expect(add).toHaveAccessibleDescription('Add a project first.');
+    expect(add).toBeEnabled();
     await user.keyboard('{Control>}n{/Control}');
-    expect(screen.queryByRole('dialog', { name: /New task/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Start a chat' })).toHaveFocus();
     expect(screen.getByRole('button', { name: 'Choose project' })).toHaveTextContent('Choose project');
   });
 });

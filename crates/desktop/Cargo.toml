@@ -4,6 +4,12 @@ version.workspace = true
 license.workspace = true
 edition.workspace = true
 
+[features]
+default = ["tauri-desktop"]
+legacy-shell = ["dep:wry", "dep:tao", "dep:rfd"]
+tauri-proof = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog"]
+tauri-desktop = ["tauri-proof"]
+
 [[bin]]
 name = "tiller"
 path = "src/main.rs"
@@ -22,18 +28,24 @@ tar = "0.4"
 tiller-server = { path = "../server" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
-wry = { version = "0.58", features = ["linux-body"] }
+wry = { version = "0.58", optional = true, features = ["linux-body"] }
+tauri = { version = "2.13.1", optional = true, features = ["custom-protocol"] }
+tauri-plugin-dialog = { version = "2.9", optional = true }
 
 tempfile = "3"
 
 tiller-providers = { path = "../providers" }
 
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
+libc = "0.2"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-tao = "0.38"
-rfd = "0.18"
+tao = { version = "0.38", optional = true }
+rfd = { version = "0.18", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 tiller-terminal = { path = "../terminal" }
@@ -65,11 +77,13 @@ x11-dl = "2.21"
 name = "native-smoke"
 path = "tests/native.rs"
 harness = false
+required-features = ["legacy-shell"]
 
 [[test]]
 name = "native-tour"
 path = "tests/tour.rs"
 harness = false
+required-features = ["legacy-shell"]
 
 [dependencies.hyper]
 version = "1"

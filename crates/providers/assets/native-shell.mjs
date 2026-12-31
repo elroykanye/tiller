@@ -17,7 +17,7 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
       },
     },
   });
-  if(commandCache && !dockerImage){
+  if(runCommand && commandCache && !dockerImage){
     function registerGit(name,label,description,fields={},required=[]){
       const inspect=name==='git_inspect';
       pi.registerTool({
@@ -30,11 +30,12 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
           if(!Array.isArray(paths)||(!inspect&&!paths.length)||paths.length>128
             ||paths.some(path=>typeof path!=='string'||!path||path.length>4096||path.includes('\0')))
             throw Error('List between 1 and 128 project-relative file paths.');
-          const roots=takeCommandRoots?.(call);
+          const access=takeCommandRoots?.(call);
+          const roots=Array.isArray(access)?access:access?.roots;
           if(root_id&&!roots?.some(grant=>grant.id===root_id&&grant.command&&(inspect||grant.edit)))
             throw Error(inspect?'The Git folder needs an active command grant.':'The Git folder needs active edit and command grants.');
           const git={name,paths,root:root_id??null,message,author_name,author_email,view};
-          const result=await scope.run({roots,git},()=>tool.execute(call,{command:label},...args));
+          const result=await scope.run({roots,git,gitSource:access?.gitSource},()=>tool.execute(call,{command:label},...args));
           return {...result,content:result.content.map(item=>item.type==='text'?{...item,text:clean(item.text)}:item)};
         },
       });
@@ -53,11 +54,19 @@ export function registerProjectShell(pi,sdk,root,privateRoot,takeCommandRoots,{c
       },['message','author_name','author_email']);
   }
   pi.registerTool({...tool,
-    execute(call,...args){
-      return scope.run({roots:takeCommandRoots?.(call)},()=>tool.execute(call,...args));
+    async execute(call,...args){
+      const access=takeCommandRoots?.(call);
+      const result=await scope.run({roots:Array.isArray(access)?access:access?.roots},()=>tool.execute(call,...args));
+      if(!dockerImage && typeof result.structuredContent?.exit_code==='number' && result.structuredContent.exit_code !== 0 &&
+        result.content?.some(item=>item.type==='text' && /read-only file system/i.test(item.text))){
+        return {...result,content:result.content.map((item,index)=>index===0 && item.type==='text'
+          ? {...item,text:item.text+'\n\nThe project view for this command is read-only. If it tried to change project files, use the file edit tools to save those changes.'}
+          : item)};
+      }
+      return result;
     },
-    description:dockerImage?'Run a command in the configured local Docker image. Changes inside the container expire with the command. Use file tools for persistent edits.':'Run a local command with a read-only project view, writable build caches and /tmp, and no network. Use project_roots for additional command mount paths, file tools for edits, and git_inspect for Git status, diffs and history. Returns output and exit status.',
-    promptSnippet:'Run tests and inspect the project in an isolated shell',
+    description:!runCommand?'Project commands are unavailable on this platform because Tiller does not yet have the required command isolation. Do not attempt to run commands; explain the limitation to the user.':dockerImage?'Run a command in the configured local Docker image. Changes inside the container expire with the command. Use file tools for persistent edits.':'Run a local command with a read-only project view, writable build caches and /tmp, and no network. Use project_roots for additional command mount paths, file tools for edits, and git_inspect for Git status, diffs and history. Returns output and exit status.',
+    promptSnippet:runCommand?'Run tests and inspect the project in an isolated shell':'Project commands are unavailable on this platform',
     promptGuidelines:[],
   });
   return true;

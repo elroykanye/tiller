@@ -588,7 +588,8 @@ pub(super) async fn scratch(
         ));
     }
     let sandbox = tempfile::tempdir().map_err(|e| error(StatusCode::CONFLICT, e.to_string()))?;
-    let mut command = project::project_sandbox(sandbox.path(), None);
+    let mut command = project::project_sandbox(sandbox.path(), None)
+        .map_err(|problem| error(StatusCode::NOT_IMPLEMENTED, problem.to_string()))?;
     command.args(["/usr/bin/sh","-c",r#"ulimit -t 3 && ulimit -v 262144 && ulimit -f 128 && ulimit -n 64 || exit 125; /usr/bin/python3 -I -B -c "$1" >/tmp/result 2>&1; status=$?; head -c 16384 /tmp/result; exit "$status""#,"scratch",&input.code]);
     let output = tokio::time::timeout(std::time::Duration::from_secs(6), command.output())
         .await

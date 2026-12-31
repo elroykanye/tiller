@@ -831,7 +831,10 @@ async fn managed_chat_fixture(root: &std::path::Path, scenario: ManagedFixture) 
                 }
                 if scenario==ManagedFixture::PaRecommendation {
                     let latest=messages.iter().rev().find(|m|m["role"]=="user").map(|m|m["content"].to_string()).unwrap_or_default();
-                    if latest.contains("Team recommendation was approved") {return fixture_completion(messages.len(),None,"PA noted the approved team.").into_response();}
+                    if latest.contains("Team recommendation was approved") {
+                        fs::write(dossier.join("fixture-pa-decision-provider-seen"), "yes").unwrap();
+                        return fixture_completion(messages.len(),None,"PA noted the approved team.").into_response();
+                    }
                     let invoked=|tool:&str|messages.iter().flat_map(|m|m["tool_calls"].as_array().into_iter().flatten()).any(|c|c["function"]["name"]==tool);
                     let project=fs::read_to_string(dossier.join("recommended-project")).unwrap();
                     if !invoked("pa_team_templates") {return fixture_completion(messages.len(),Some(("pa_team_templates",json!({"projectId":project}))),"").into_response();}
@@ -4521,7 +4524,7 @@ async fn pa_recommendation_fixture(router: &Router, root: &std::path::Path) {
     assert_eq!(teams["teams"].as_array().unwrap().len(), 1);
     assert_eq!(teams["teams"][0]["name"], "Fixture recommended team");
     let history_url = format!("/api/v1/projects/no-project/sessions/{id}");
-    tokio::time::timeout(Duration::from_secs(60), async {
+    let followed_up = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let history = request(router, &history_url, None).await;
             if history["entries"]
@@ -4535,8 +4538,45 @@ async fn pa_recommendation_fixture(router: &Router, root: &std::path::Path) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
-    .await
-    .expect("Approved recommendation did not wake its PA session");
+    .await;
+    if followed_up.is_err() {
+        let history = request(router, &history_url, None).await;
+        let pa = request(router, "/api/pa", None).await;
+        let registry = tiller_native_sessions::Registry::at(&root.join("tiller-state"));
+        let dir = registry.directory(id).unwrap();
+        let key = format!("pa-decision:{}", proposed["id"].as_str().unwrap());
+        let mail = dir.join("mail");
+        let recovery = mail.join("recovery");
+        let recovery_entries = fs::read_dir(&recovery)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .collect::<Vec<_>>();
+        let matching = |prefix: &str| recovery_entries.iter().any(|entry| entry.file_name().to_string_lossy().starts_with(prefix)
+            && fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|saved| saved["key"] == key));
+        eprintln!(
+            "PA wake diagnostic: state={} owner_present={} pa_state={} mail_present={} receipt_present={} decision_admission={} decision_settlement={} session_admissions={} session_settlements={} entries={} decision_provider_seen={}",
+            history["state"],
+            history["owner"].is_object(),
+            pa["state"],
+            mail.join(format!("{key}.json")).exists(),
+            mail.join(format!("{key}.received")).exists(),
+            matching("admission-"),
+            matching("settlement-"),
+            recovery_entries
+                .iter()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("admission-"))
+                .count(),
+            recovery_entries
+                .iter()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("settlement-"))
+                .count(),
+            history["entries"].as_array().map_or(0, Vec::len),
+            root.join("fixture-pa-decision-provider-seen").exists()
+        );
+        panic!("Approved recommendation did not wake its PA session");
+    }
 }
 
 async fn manager_link_fixture(router: &Router, root: &std::path::Path) {

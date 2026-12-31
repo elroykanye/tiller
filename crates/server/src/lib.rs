@@ -8,6 +8,7 @@ mod chat_transport;
 mod chat_workflow;
 mod checkouts;
 mod cluster;
+mod command_isolation;
 mod compute;
 mod connectors;
 mod continuity;
@@ -1188,13 +1189,15 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
         .iter()
         .rev()
         .find(|run| run.chat_id == id)
-        .map(|run| run.id.clone());
+        .map(|run| (run.id.clone(), run.id.clone()));
     let jobs = app.chat_jobs.lock().await;
     let text = jobs.get(&id).map(|job| {
-        job.preview
+        let current = job
+            .preview
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clone()
+            .clone();
+        visible_stopping_preview(current, job.interrupted_preview.as_deref())
     });
     let session = jobs.get(&id).and_then(|job| job.live_session.clone());
     let job_turn = jobs.get(&id).map(|job| job.turn_id.clone());
@@ -1209,38 +1212,53 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
     });
     drop(jobs);
     // No chat job: a project task's turn that is live now (its run id is its Pi session), then a terminal-owned Pi.
-    let run_candidate = run_session.clone();
-    let session = session.or_else(|| {
-        run_session.filter(|run| {
-            !app.engine.pi_live_steps(run).is_empty()
-                || app.engine.pi_accepts_live_input(run)
-                || app.engine.pi_live_turn_id(run).is_some()
+    let run_candidate = if let Some((run_id, transcript)) = run_session {
+        let jobs = app.jobs.lock().await;
+        jobs.get(&run_id).and_then(|job| {
+            (app.engine.pi_live_registration_id(&transcript).as_deref()
+                == Some(job.generation.as_str()))
+            .then(|| (run_id.clone(), transcript.clone(), job.generation.clone()))
         })
+    } else {
+        None
+    };
+    let session = session.or_else(|| {
+        run_candidate
+            .as_ref()
+            .map(|(_, transcript, _)| transcript.clone())
     });
     if let Some(session) = session {
         let steering = app.engine.pi_accepts_live_input(&session);
         let retry = app.engine.pi_retry_status(&session);
         let pending = app.engine.pi_pending_input(&session);
         let steps = app.engine.pi_live_steps(&session);
-        let stop_turn = job_turn.and_then(|expected| {
+        let stop_turn = job_turn.as_ref().and_then(|expected| {
             (app.engine.native_registry().get(&session).is_ok()
                 && app.engine.pi_live_registration_id(&session).as_deref()
                     == Some(expected.as_str()))
             .then(|| app.engine.pi_live_turn_id(&session))
             .flatten()
         });
-        let stop_run = if stop_turn.is_none() && run_candidate.as_deref() == Some(session.as_str())
-        {
+        let run_owner = run_candidate
+            .as_ref()
+            .filter(|(_, transcript, _)| transcript == &session);
+        let run_text = if job_turn.is_none() {
+            run_owner.and_then(|(_, _, generation)| app.engine.pi_live_text(&session, generation))
+        } else {
+            None
+        };
+        let stop_run = if stop_turn.is_none() && job_turn.is_none() && run_owner.is_some() {
+            let (run_id, _, expected_generation) = run_owner.expect("run owner checked");
             let jobs = app.jobs.lock().await;
-            jobs.get(&session)
-                .filter(|job| job.stop_allowed)
+            jobs.get(run_id)
+                .filter(|job| job.stop_allowed && &job.generation == expected_generation)
                 .and_then(|job| {
                     (app.engine.pi_live_registration_id(&session).as_deref()
                         == Some(job.generation.as_str()))
                     .then(|| {
                         app.engine.pi_live_turn_id(&session).map(|turn| {
                             json!({
-                                "runId": session, "generation": job.generation, "turnId": turn
+                                "runId": run_id, "generation": job.generation, "turnId": turn
                             })
                         })
                     })
@@ -1250,7 +1268,7 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
             None
         };
         return Json(
-            json!({"text":text,"retry":retry,"steering":steering,"activity":if stopping { Some("Stopping; waiting for Pi".to_owned()) } else { activity },"pending":pending,"steps":steps,"stopTurnId":stop_turn,"stopRun":stop_run}),
+            json!({"text":text.or(run_text),"retry":retry,"steering":steering,"activity":if stopping { Some("Stopping; waiting for Pi".to_owned()) } else { activity },"pending":pending,"steps":steps,"stopTurnId":stop_turn,"stopRun":stop_run}),
         );
     }
     let session = app
@@ -1278,6 +1296,14 @@ async fn live_reply(State(app): State<Arc<App>>, Path(id): Path<String>) -> Json
         "activity":null,"pending":null,"streamProblem":work.as_ref().and_then(|w| w["streamProblem"].as_str()),
         "steps":work.as_ref().and_then(|w| w["steps"].as_array()).cloned().unwrap_or_default()}),
     )
+}
+
+fn visible_stopping_preview(current: String, interrupted: Option<&str>) -> String {
+    if current.is_empty() {
+        interrupted.unwrap_or_default().to_owned()
+    } else {
+        current
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -1638,6 +1664,8 @@ fn new_chat(id: String, project_id: Option<String>) -> Chat {
         branch: None,
         retry_message: None,
         pending_attempt: None,
+        imported_interruption: None,
+        imported_interruption_ack: None,
         attempt_settlements: Vec::new(),
         completed_attempts: Vec::new(),
         reply_session: None,
@@ -2079,8 +2107,13 @@ async fn project_run_conversation(
         .rev()
         .find(|message| message.speaker == "You")
         .filter(|message| {
-            message.recovery_of_run.as_deref() == Some(run.id.as_str())
-                && message.recovery_run_event_count == Some(run.events.len())
+            (message.recovery_of_run.as_deref() == Some(run.id.as_str())
+                && message.recovery_run_event_count == Some(run.events.len()))
+                || (run.status == "Cancelled"
+                    && !run.initial_dispatched
+                    && run.events.last().is_some_and(|event| event == "Cancelled from Tiller.")
+                    && run.initial_retry_claim.as_deref().is_some_and(|claim| message.request_id.as_deref() == Some(claim))
+                    && initial_retry_reason(run) == Some("not_started"))
         })
         .and_then(|message| message.request_id.as_deref())
         .is_some_and(|request_id| {
@@ -2102,11 +2135,13 @@ async fn project_run_conversation(
                     })
             })
         });
-    let reply_retry_eligible = verified_reply_retry(chat, &chat.id)
-        && chat
-            .retry_message
-            .and_then(|index| chat.messages.get(index))
-            .is_some_and(|message| message.recovery_of_run.as_deref() == Some(run.id.as_str()));
+    let latest_run = data
+        .runs
+        .iter()
+        .rev()
+        .find(|candidate| candidate.chat_id == chat.id)
+        .is_some_and(|candidate| candidate.id == run.id);
+    let reply_retry_eligible = reply_retry_applies_to_run(chat, &run.id, latest_run);
     let reply_retry_not_started = reply_retry_eligible
         && chat
             .retry_message
@@ -2134,10 +2169,11 @@ async fn project_run_conversation(
         "recoveryCompleted": recovery_completed,
         "activeRecoveryRunId": chat.pending_attempt.as_ref().and_then(|attempt|
             chat.messages.get(attempt.message_index)).and_then(|message| message.recovery_of_run.as_deref()),
-        "unknownRecovery": chat.pending_attempt.as_ref().filter(|attempt| attempt.local_cleanup_verified && !chat.busy
+        "unknownRecovery": chat.imported_interruption.as_ref().filter(|_| !chat.busy && data.runs.iter().rev().find(|candidate| candidate.chat_id == chat.id).is_some_and(|candidate| candidate.id == run.id))
+            .map(|token| json!({"chatId":chat.id,"dispatchId":token,"imported":true})).or_else(|| chat.pending_attempt.as_ref().filter(|attempt| attempt.local_cleanup_verified && !chat.busy
             && chat.messages.get(attempt.message_index).and_then(|message| message.recovery_of_run.as_deref())
                 .or_else(|| data.runs.iter().rev().find(|candidate| candidate.chat_id == chat.id).map(|candidate| candidate.id.as_str())) == Some(run.id.as_str()))
-            .map(|attempt| json!({"chatId":chat.id,"dispatchId":attempt.dispatch_id})),
+            .map(|attempt| json!({"chatId":chat.id,"dispatchId":attempt.dispatch_id}))),
         "initialRetryEligible": initial_retry_eligible,
         "initialRetryIdentity": initial_retry_identity,
         "initialRetryReason": initial_retry_reason(run),
@@ -2150,6 +2186,11 @@ async fn project_run_conversation(
         "modelId": model_id, "contextPercent": context_percent, "nativeEvents": null, "nativeUnresolved": null,
         "directEditPaths": direct_paths,
     });
+    let project_root = data
+        .projects
+        .iter()
+        .find(|item| item.id == project)
+        .map(|item| std::path::PathBuf::from(&item.root));
     let verified_session = response["nativeSession"]["sessionId"]
         .as_str()
         .map(str::to_owned);
@@ -2167,6 +2208,9 @@ async fn project_run_conversation(
         }).collect::<Vec<_>>());
     }
     if let Some(session) = verified_session {
+        // The initial run's usage is historical once Pi has a session: follow-ups
+        // and compaction can change it, or make the current count unknown.
+        response["contextPercent"] = Value::Null;
         if app.private_connector_host {
             let cursor = native_sessions::Cursor {
                 revision: None,
@@ -2180,6 +2224,12 @@ async fn project_run_conversation(
             .await
             {
                 Ok(Json(snapshot)) => {
+                    response["contextPercent"] = json!(
+                        snapshot["context"]["percent"]
+                            .as_f64()
+                            .filter(|value| value.is_finite())
+                            .map(f64::round)
+                    );
                     // The saved steps of the latest turn (thinking and tool calls since the last user entry, as Pi's session
                     // holds them) go on the run's newest reply, so a finished task keeps its work (Elroy, 8 Dec).
                     let entries = snapshot["entries"].as_array().cloned().unwrap_or_default();
@@ -2201,7 +2251,12 @@ async fn project_run_conversation(
                         reply["steps"] = json!(steps);
                     }
                     response["nativeEvents"] = snapshot["entries"].clone();
+                    if let Some(root) = project_root.as_deref() {
+                        response["chatEditPaths"] =
+                            json!(confirmed_chat_edit_paths(&entries, root));
+                    }
                     response["nativeUnresolved"] = snapshot["unresolved"].clone();
+                    response["nativeApprovals"] = snapshot["approvals"].clone();
                     response["mailRecovery"] = snapshot["mailRecovery"].clone();
                 }
                 Err((_, Json(problem))) => response["nativeEventsError"] = problem["error"].clone(),
@@ -2214,6 +2269,81 @@ async fn project_run_conversation(
         response["nativeEventsError"] = json!("No verified Pi session was reported for this run.");
     }
     Ok(Json(response))
+}
+
+// `inspect` has already checked the session, project and active history branch.
+// Show only file-tool calls with an explicitly successful matching result.
+fn confirmed_chat_edit_paths(entries: &[Value], root: &FsPath) -> Vec<String> {
+    let mut pending = std::collections::HashMap::<String, (String, String)>::new();
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut paths = std::collections::BTreeSet::new();
+    for entry in entries {
+        if !entry["inherited_from"].is_null() {
+            continue;
+        }
+        if entry["role"] == "assistant" {
+            for call in entry["calls"].as_array().into_iter().flatten() {
+                let (Some(id), Some(tool), Some(raw)) = (
+                    call["call"].as_str(),
+                    call["name"].as_str(),
+                    call["path"].as_str(),
+                ) else {
+                    continue;
+                };
+                if !seen.insert(id.to_owned()) {
+                    pending.remove(id);
+                    continue;
+                }
+                if matches!(tool, "write" | "edit")
+                    && let Some(path) = tiller_providers::display_path(root, raw)
+                {
+                    pending.insert(id.to_owned(), (tool.to_owned(), path));
+                }
+            }
+        } else if entry["role"] == "toolResult"
+            && let Some((tool, path)) = entry["toolCallId"]
+                .as_str()
+                .and_then(|id| pending.remove(id))
+            && entry["tool"].as_str() == Some(tool.as_str())
+            && entry["error"] == false
+        {
+            paths.insert(path);
+        }
+    }
+    paths.into_iter().collect()
+}
+
+#[cfg(test)]
+mod confirmed_chat_edit_path_tests {
+    use super::*;
+
+    #[test]
+    fn only_matching_successful_project_edits_are_reported() {
+        let entries = vec![
+            json!({"role":"assistant", "calls":[
+                {"call":"ok","name":"write","path":"index.html"},
+                {"call":"failed","name":"edit","path":"failed.txt"},
+                {"call":"outside","name":"write","path":"../outside.txt"},
+                {"call":"private","name":"write","path":".secrets/key"},
+                {"call":"wrong","name":"write","path":"wrong.txt"},
+                {"call":"pending","name":"write","path":"pending.txt"},
+                {"call":"duplicate","name":"write","path":"first.txt"},
+                {"call":"duplicate","name":"write","path":"second.txt"}
+            ]}),
+            json!({"role":"toolResult","toolCallId":"ok","tool":"write","error":false}),
+            json!({"role":"toolResult","toolCallId":"failed","tool":"edit","error":true}),
+            json!({"role":"toolResult","toolCallId":"outside","tool":"write","error":false}),
+            json!({"role":"toolResult","toolCallId":"private","tool":"write","error":false}),
+            json!({"role":"toolResult","toolCallId":"wrong","tool":"edit","error":false}),
+            json!({"role":"toolResult","toolCallId":"duplicate","tool":"write","error":false}),
+            json!({"role":"assistant","inherited_from":"other","calls":[{"call":"inherited","name":"write","path":"inherited.txt"}]}),
+            json!({"role":"toolResult","toolCallId":"inherited","tool":"write","error":false}),
+        ];
+        assert_eq!(
+            confirmed_chat_edit_paths(&entries, FsPath::new("/project")),
+            vec!["index.html"]
+        );
+    }
 }
 
 async fn create_project_run(
@@ -2490,6 +2620,8 @@ async fn message_action(
                 messages,
                 retry_message: None,
                 pending_attempt: None,
+                imported_interruption: None,
+                imported_interruption_ack: None,
                 attempt_settlements: Vec::new(),
                 completed_attempts: Vec::new(),
                 reply_session: None,
@@ -2527,7 +2659,7 @@ fn transcript_context(messages: &[Message], introduction: &str) -> String {
     for message in messages
         .iter()
         .rev()
-        .filter(|message| chat_context::eligible(&message.speaker))
+        .filter(|message| chat_context::eligible(message))
         .take(16)
     {
         if budget == 0 {
@@ -2916,11 +3048,32 @@ async fn send(
     deliver_message(app, id, input, false).await
 }
 
+fn initial_retry_references_match(run: &Run) -> bool {
+    if run.references.is_empty() {
+        return run.reference_context.as_deref().is_none_or(str::is_empty);
+    }
+    // Project runs persist integration previews with their original prompt. Do
+    // not re-read file references or trust an incomplete legacy snapshot.
+    if !run
+        .references
+        .iter()
+        .all(|reference| reference.integration().is_some())
+    {
+        return false;
+    }
+    integration_reference::context(
+        run.references
+            .iter()
+            .filter_map(ProjectReference::integration),
+    )
+    .is_ok_and(|context| run.reference_context.as_deref() == Some(context.as_str()))
+}
+
 fn initial_retry_reason(run: &Run) -> Option<&'static str> {
-    if run.status != "Blocked"
+    if !matches!(run.status.as_str(), "Blocked" | "Cancelled")
         || run.cleanup_unknown
         || run.supervised_inflight
-        || !run.references.is_empty()
+        || !initial_retry_references_match(run)
     {
         return None;
     }
@@ -2933,12 +3086,15 @@ fn initial_retry_reason(run: &Run) -> Option<&'static str> {
         return match &receipt.kind {
             tiller_core::InitialRunTerminalKind::NotStarted => Some("not_started"),
             tiller_core::InitialRunTerminalKind::ProviderFailure
-                if receipt.local_cleanup_verified =>
+                if run.status == "Blocked" && receipt.local_cleanup_verified =>
             {
                 Some("failed")
             }
             _ => None,
         };
+    }
+    if run.status != "Blocked" {
+        return None;
     }
     let intent = run
         .stop_intent
@@ -2987,6 +3143,20 @@ fn initial_retry_identity(run: &Run, chat: &Chat) -> Option<String> {
 struct RetryInitialInput {
     #[serde(default)]
     expected_retry_identity: Option<String>,
+    #[serde(default)]
+    stop_nonce: Option<String>,
+}
+
+fn retry_stop_identity(identity: Option<&str>, nonce: Option<&str>) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    match (identity, nonce) {
+        (Some(identity), Some(nonce))
+            if nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            Ok(Some(format!("retry:{identity}:{nonce}")))
+        }
+        (_, None) => Ok(None),
+        _ => Err(error(StatusCode::BAD_REQUEST, "Invalid retry stop identity.")),
+    }
 }
 
 /// Claim one explicit replay of an initial run with matching terminal evidence.
@@ -2997,7 +3167,7 @@ async fn retry_initial_run(
     input: Option<Json<RetryInitialInput>>,
 ) -> ResultJson {
     origin(&app, &headers)?;
-    let (chat_id, input) = {
+    let (chat_id, input, stop_request_id) = {
         let jobs = app.jobs.lock().await;
         let chat_jobs = app.chat_jobs.lock().await;
         let mut data = app.data.lock().await;
@@ -3040,6 +3210,10 @@ async fn retry_initial_run(
                 "The retry target changed. Refresh before trying again.",
             ));
         }
+        let stop_request_id = retry_stop_identity(
+            input.as_ref().and_then(|Json(value)| value.expected_retry_identity.as_deref()),
+            input.as_ref().and_then(|Json(value)| value.stop_nonce.as_deref()),
+        )?;
         if run.initial_retry_claim.as_ref().is_some_and(|claim| {
             chat.messages
                 .iter()
@@ -3157,9 +3331,10 @@ async fn retry_initial_run(
                 context_version: None,
                 recovery_run_id: Some(run_id),
             },
+            stop_request_id,
         )
     };
-    deliver_message_inner(app, chat_id, input, false, true).await
+    deliver_message_inner(app, chat_id, input, false, true, stop_request_id).await
 }
 
 async fn deliver_message(
@@ -3168,7 +3343,56 @@ async fn deliver_message(
     input: Input,
     internal_event: bool,
 ) -> ResultJson {
-    deliver_message_inner(app, id, input, internal_event, false).await
+    deliver_message_inner(app, id, input, internal_event, false, None).await
+}
+
+fn prepare_restored_project_session(
+    app: &App,
+    data: &mut Workbench,
+    chat: usize,
+    project: &tiller_core::Project,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let root = FsPath::new(&project.root);
+    if !root
+        .canonicalize()
+        .is_ok_and(|resolved| resolved == root && resolved.is_dir())
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "The restored project folder changed. Locate it again before continuing.",
+        ));
+    }
+    if !data.chats[chat].context_seed {
+        data.chats[chat].context_seed = true;
+        if let Err(problem) = save(app, data) {
+            data.chats[chat].context_seed = false;
+            return Err(problem);
+        }
+    }
+    app.file
+        .parent()
+        .ok_or_else(|| io::Error::other("No state directory"))
+        .and_then(sync_state_directory)
+        .map_err(|problem| {
+            error(
+                StatusCode::CONFLICT,
+                format!(
+                    "Could not confirm restored chat storage ({:?}). No reply was sent.",
+                    problem.kind()
+                ),
+            )
+        })?;
+    let native = app.engine.native_registry();
+    native
+        .ensure_session(&data.chats[chat].id, root)
+        .and_then(|_| native.bind_project(&data.chats[chat].id, &project.id))
+        .map_err(|problem| {
+            error(
+                StatusCode::CONFLICT,
+                format!("Could not prepare this restored project chat: {problem}"),
+            )
+        })?;
+    Ok(())
 }
 
 async fn deliver_message_inner(
@@ -3177,6 +3401,7 @@ async fn deliver_message_inner(
     mut input: Input,
     internal_event: bool,
     force_chat: bool,
+    retry_stop_request_id: Option<String>,
 ) -> ResultJson {
     if internal_event
         && let Some(key) = input.request_id.as_ref()
@@ -3326,6 +3551,12 @@ async fn deliver_message_inner(
             "The previous reply's outcome is still unknown. Check its saved session before continuing.",
         ));
     }
+    if data.chats[chat].imported_interruption.is_some() {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "This imported chat may have had work in progress. Check the original work and confirm it has stopped before continuing.",
+        ));
+    }
     if operations::halted(&app) {
         return Err(error(
             StatusCode::CONFLICT,
@@ -3373,7 +3604,40 @@ async fn deliver_message_inner(
             return Err(error(StatusCode::CONFLICT, problem));
         }
     }
-    let previous = data.chats[chat].clone();
+    // A portable import has no Pi session. Recreate its managed project
+    // session before the first ordinary reply so its normal project tools and
+    // permission handling are available. Save the seed intent first: a crash
+    // between the registry write and dispatch must not discard old context.
+    if !internal_event
+        && !force_chat
+        && !input.manual
+        && !input.resume_live_input
+        && !text.starts_with("/task ")
+        && app.engine.has_native_runtime()
+        && data.chats[chat].reply_session.is_none()
+        && data.chats[chat].retry_message.is_none()
+        && (data.chats[chat].context_seed
+            || data
+                .runs
+                .iter()
+                .any(|run| run.chat_id == id && run.status == "Imported"))
+        && let Some(project) = data.chats[chat]
+            .project_id
+            .as_ref()
+            .and_then(|project_id| {
+                data.projects.iter().find(|project| {
+                    &project.id == project_id
+                        && !project.archived
+                        && project.backup_folder.is_none()
+                })
+            })
+            .cloned()
+        && (native.get(&id).is_err() || data.chats[chat].context_seed)
+    {
+        prepare_restored_project_session(&app, &mut data, chat, &project)?;
+    }
+    let mut previous = data.chats[chat].clone();
+    chat_context::mark_legacy_run_replies(&mut previous, &data.runs);
     let resumed = if input.resume_live_input {
         if internal_event
             || input.manual
@@ -3435,7 +3699,7 @@ async fn deliver_message_inner(
     let packet = read_chat_references(&app, &data, chat, &references)?;
     let reference_context = packet.text;
     let saved_reference_context = (!references.is_empty()).then(|| reference_context.clone());
-    let (inherited, notices) = if native.get(&id).is_ok() {
+    let (inherited, notices) = if native.get(&id).is_ok() && !previous.context_seed {
         (String::new(), String::new())
     } else {
         (
@@ -3509,7 +3773,8 @@ async fn deliver_message_inner(
                     "This run does not belong to the chat.",
                 )
             })?;
-        (existing_request.is_none() && !internal_event && task.is_none() && run.status == "Blocked")
+        (existing_request.is_none() && !internal_event && task.is_none()
+            && (run.status == "Blocked" || (run.status == "Cancelled" && initial_retry_reason(run) == Some("not_started"))))
             .then(|| (run.id.clone(), run.events.len()))
     } else {
         None
@@ -3589,6 +3854,7 @@ async fn deliver_message_inner(
             .expect("user request ID assigned above");
         data.chats[chat].pending_attempt = Some(tiller_core::ChatPendingAttempt {
             dispatch_id: dispatch_id.clone(),
+            stop_request_id: if force_chat { retry_stop_request_id } else { Some(request_id.clone()) },
             request_id,
             message_index,
             transcript_id: session.clone(),
@@ -4258,12 +4524,86 @@ fn launch_chat(
 #[derive(Deserialize)]
 struct ChatTurnStop {
     turn_id: String,
+    #[serde(default)]
+    expected_dispatch_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChatRequestStop {
+    request_id: String,
 }
 
 #[derive(Deserialize)]
 struct RunTurnStop {
     generation: String,
     turn_id: String,
+}
+
+#[derive(Deserialize)]
+struct InitialRunStop {
+    generation: String,
+}
+
+/// Wait for the initial run's own operation; never follow a replacement generation.
+async fn stop_initial_run(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<InitialRunStop>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (queued, operation) = {
+            let jobs = app.jobs.lock().await;
+            let data = app.data.lock().await;
+            let run = data.runs.iter().find(|run| run.id == id).ok_or_else(|| {
+                error(StatusCode::NOT_FOUND, "Run not found.")
+            })?;
+            if run.initial_generation.as_deref() != Some(input.generation.as_str())
+                || !(run.status == "Queued" || run_queue::working(&run.status))
+            {
+                return Err(error(StatusCode::CONFLICT, "The run changed. No stop was sent."));
+            }
+            let queued = run.status == "Queued" && !run.initial_dispatched && !jobs.contains_key(&id);
+            let operation = match jobs.get(&id) {
+                Some(job) if job.generation != input.generation => {
+                    return Err(error(StatusCode::CONFLICT, "The run changed. No stop was sent."));
+                }
+                Some(job) if job.stop_allowed && !job.stop_in_flight
+                    && app.engine.pi_live_registration_id(&id).as_deref() == Some(input.generation.as_str()) =>
+                {
+                    app.engine.pi_live_turn_id(&id)
+                }
+                _ => None,
+            };
+            (queued, operation)
+        };
+        if queued {
+            let result = control(
+                State(Arc::clone(&app)), Path(id.clone()), headers.clone(),
+                Json(RunAction { action: "cancel".into(), model: None, guarded_solo_stop: true,
+                    expected_initial_generation: Some(input.generation.clone()) }),
+            ).await;
+            if !matches!(&result, Err((_, Json(body))) if body["error"] == "The run started or changed. No queued stop was sent.") {
+                return result;
+            }
+        }
+        if let Some(turn_id) = operation {
+            let result = stop_run_turn(State(Arc::clone(&app)), Path(id.clone()), headers.clone(),
+                Json(RunTurnStop { generation: input.generation.clone(), turn_id })).await;
+            if !matches!(&result, Err((_, Json(body))) if
+                body["error"] == "Pi rejected the stop request."
+                || body["error"] == "The run changed or is starting. No stop was sent.")
+            {
+                return result;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(error(StatusCode::CONFLICT, "The run did not become ready to stop. No stop was sent."));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 /// Requests Stop for the observed run generation and provider operation; completion is separate.
@@ -4287,12 +4627,16 @@ async fn stop_run_turn(
                 "The run changed or is starting. No stop was sent.",
             ));
         }
+        let chat_jobs = app.chat_jobs.lock().await;
         let mut data = app.data.lock().await;
         let run = data
             .runs
             .iter_mut()
             .find(|run| run.id == id && run_queue::working(&run.status))
             .ok_or_else(|| error(StatusCode::CONFLICT, "The run changed. No stop was sent."))?;
+        if chat_jobs.contains_key(&run.chat_id) {
+            return Err(error(StatusCode::CONFLICT, "A different reply is active. No stop was sent."));
+        }
         if run.stop_intent.is_some() {
             return Err(error(
                 StatusCode::CONFLICT,
@@ -4413,7 +4757,7 @@ async fn stop_chat_turn(
     Json(input): Json<ChatTurnStop>,
 ) -> ResultJson {
     origin(&app, &headers)?;
-    let (session, job_turn) = {
+    let (session, job_turn, stop_preview) = {
         let mut jobs = app.chat_jobs.lock().await;
         let job = jobs.get_mut(&id).ok_or_else(|| {
             error(
@@ -4427,7 +4771,8 @@ async fn stop_chat_turn(
                 "This reply cannot be stopped through Pi yet. No stop was sent.",
             )
         })?;
-        if app.engine.native_registry().get(&session).is_err()
+        if input.expected_dispatch_id.as_ref().is_some_and(|expected| expected != &job.turn_id)
+            || app.engine.native_registry().get(&session).is_err()
             || app.engine.pi_live_registration_id(&session).as_deref() != Some(job.turn_id.as_str())
             || app.engine.pi_live_turn_id(&session).as_deref() != Some(input.turn_id.as_str())
         {
@@ -4494,7 +4839,12 @@ async fn stop_chat_turn(
                 ));
             }
         }
-        (session, job.turn_id.clone())
+        let stop_preview = job
+            .preview
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        (session, job.turn_id.clone(), stop_preview)
     };
     if let Err(problem) = app
         .engine
@@ -4538,16 +4888,85 @@ async fn stop_chat_turn(
         .get_mut(&id)
         .filter(|job| job.turn_id == job_turn)
     {
-        let preview = job
-            .preview
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        job.interrupted_preview.get_or_insert(preview);
+        job.interrupted_preview.get_or_insert(stop_preview);
     }
     Ok(Json(
         json!({"requested":true,"note":"Pi acknowledged the request; the reply outcome is pending."}),
     ))
+}
+
+/// Wait for the provider operation belonging to this exact submitted request.
+/// A replacement request must never inherit an earlier Stop.
+async fn stop_chat_request(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ChatRequestStop>,
+) -> ResultJson {
+    origin(&app, &headers)?;
+    if input.request_id.is_empty() || input.request_id.len() > 256 {
+        return Err(error(StatusCode::BAD_REQUEST, "Invalid request identity."));
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let operation = {
+            let jobs = app.chat_jobs.lock().await;
+            let data = app.data.lock().await;
+            let attempt = data
+                .chats
+                .iter()
+                .find(|chat| chat.id == id)
+                .and_then(|chat| chat.pending_attempt.as_ref());
+            if let Some(attempt) = attempt {
+                if attempt.stop_request_id.as_deref() != Some(input.request_id.as_str()) {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "The reply changed. No stop was sent.",
+                    ));
+                }
+                jobs.get(&id)
+                    .filter(|job| job.turn_id == attempt.dispatch_id)
+                    .and_then(|job| job.live_session.as_ref())
+                    .and_then(|session| {
+                        (app.engine.pi_live_registration_id(session).as_deref()
+                            == Some(attempt.dispatch_id.as_str()))
+                        .then(|| app.engine.pi_live_turn_id(session))
+                        .flatten()
+                    })
+                    .map(|turn_id| (attempt.dispatch_id.clone(), turn_id))
+            } else {
+                None
+            }
+        };
+        if let Some((dispatch_id, turn_id)) = operation {
+            let result = stop_chat_turn(
+                State(Arc::clone(&app)),
+                Path(id.clone()),
+                headers.clone(),
+                Json(ChatTurnStop {
+                    turn_id,
+                    expected_dispatch_id: Some(dispatch_id),
+                }),
+            )
+            .await;
+            // Pi can publish an operation just before it can receive abort,
+            // or replace it before dispatch. Only retry a confirmed rejection
+            // or an explicitly unsent attempt; unknown outcomes remain unknown.
+            if !matches!(&result, Err((_, Json(body))) if
+                body["error"] == "Pi rejected the stop request."
+                || body["error"] == "This reply is starting or has already finished. No stop was sent.")
+            {
+                return result;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "The reply did not become ready to stop. No stop was sent.",
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 #[derive(Deserialize)]
@@ -4558,11 +4977,28 @@ enum ReplyAction {
     ContinueWithoutReplay {
         expected_dispatch_id: String,
     },
+    #[serde(rename = "acknowledge_imported_interruption")]
+    AcknowledgeImportedInterruption {
+        expected_id: String,
+    },
     Retry {
         model: String,
         #[serde(default)]
         expected_retry_identity: Option<String>,
+        #[serde(default)]
+        stop_nonce: Option<String>,
     },
+}
+
+fn reply_retry_applies_to_run(chat: &Chat, run_id: &str, latest_run: bool) -> bool {
+    verified_reply_retry(chat, &chat.id)
+        && chat
+            .retry_message
+            .and_then(|index| chat.messages.get(index))
+            .is_some_and(|message| match message.recovery_of_run.as_deref() {
+                Some(recovery_run) => recovery_run == run_id,
+                None => latest_run,
+            })
 }
 
 fn verified_reply_retry(chat: &Chat, session: &str) -> bool {
@@ -4640,6 +5076,83 @@ async fn reply_action(
     let chat = &data.chats[index];
     let before = chat.clone();
     match action {
+        ReplyAction::AcknowledgeImportedInterruption { expected_id } => {
+            if chat.imported_interruption.is_none()
+                && chat.imported_interruption_ack.as_deref() == Some(&expected_id)
+            {
+                app.file
+                    .parent()
+                    .ok_or_else(|| io::Error::other("No state directory"))
+                    .and_then(sync_state_directory)
+                    .map_err(|_| {
+                        error(
+                            StatusCode::CONFLICT,
+                            "Could not confirm recovery storage. Try again.",
+                        )
+                    })?;
+                drop(data);
+                drop(jobs);
+                native_sessions::request_wake(&app, &id);
+                return Ok(Json(json!({"accepted":true})));
+            }
+            if chat.imported_interruption.as_deref() != Some(&expected_id) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "This imported recovery choice changed. Refresh and check the chat.",
+                ));
+            }
+            let registry = app.engine.native_registry();
+            let owner_present = match registry.get(&id) {
+                Ok(_) => registry
+                    .owner(&id)
+                    .map_err(|_| {
+                        error(StatusCode::CONFLICT, "Could not check the current session.")
+                    })?
+                    .is_some(),
+                Err(problem) if problem.kind() == io::ErrorKind::NotFound => false,
+                Err(_) => {
+                    return Err(error(
+                        StatusCode::CONFLICT,
+                        "Could not check the current session.",
+                    ));
+                }
+            };
+            if chat.busy
+                || chat.archived
+                || chat.pending_attempt.is_some()
+                || jobs.contains_key(&id)
+                || native_wake_active(&app, &id)
+                || data.runs.iter().any(|run| {
+                    run.chat_id == id && (run_queue::working(&run.status) || run.status == "Queued")
+                })
+                || owner_present
+            {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "This chat is still in use. Try again after its current work ends.",
+                ));
+            }
+            let chat = &mut data.chats[index];
+            chat.imported_interruption = None;
+            chat.imported_interruption_ack = Some(expected_id);
+            add_message(
+                chat,
+                "Tiller",
+                "You chose to continue after checking the original work had stopped. The previous request was not replayed; its outcome may still be unknown.",
+                None,
+            );
+            if let Err(problem) = save(&app, &mut data) {
+                data.chats[index] = before;
+                return Err(problem);
+            }
+            app.file.parent().ok_or_else(|| io::Error::other("No state directory"))
+                .and_then(sync_state_directory).map_err(|problem| error(StatusCode::CONFLICT,
+                    format!("Could not confirm recovery storage ({:?}). Reopen the chat before continuing.", problem.kind())))?;
+            drop(data);
+            drop(jobs);
+            native_sessions::request_wake(&app, &id);
+            return Ok(Json(json!({"accepted":true})));
+        }
         ReplyAction::ContinueWithoutReplay {
             expected_dispatch_id,
         } => {
@@ -4837,6 +5350,7 @@ async fn reply_action(
         ReplyAction::Retry {
             model: provider,
             expected_retry_identity,
+            stop_nonce,
         } => {
             operations::gate(&app)?;
             if native_wake_active(&app, &id) {
@@ -4859,6 +5373,7 @@ async fn reply_action(
                     "The retry target changed. Refresh before trying again.",
                 ));
             }
+            let stop_request_id = retry_stop_identity(expected_retry_identity.as_deref(), stop_nonce.as_deref())?;
             if data
                 .runs
                 .iter()
@@ -4966,6 +5481,7 @@ async fn reply_action(
             data.chats[index].pending_attempt = Some(tiller_core::ChatPendingAttempt {
                 dispatch_id: dispatch_id.clone(),
                 request_id,
+                stop_request_id,
                 message_index,
                 transcript_id: session.clone(),
                 stop_operation_id: None,
@@ -5942,6 +6458,7 @@ async fn finish_job(
                     external_state: Some("unknown".into()),
                 });
             }
+            let completed_reply = matches!(&result, Ok(Ok(_))) && !unknown_stop;
             let text = match result.clone() {
                 _ if unknown_stop => {
                     run.status = "Blocked".into();
@@ -6031,6 +6548,9 @@ async fn finish_job(
                     add_message(chat, "Pi", partial, Some(id.to_owned()));
                 }
                 add_message(chat, "Tiller", text, Some(id.to_owned()));
+                if completed_reply && let Some(message) = chat.messages.last_mut() {
+                    message.context_reply = true;
+                }
             }
             let saved = persist(app, &mut data).and_then(|()| {
                 if previous.is_some() {
@@ -9416,6 +9936,19 @@ async fn find_project_files(
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))
 }
 
+async fn project_worktree_capability(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> ResultJson {
+    let root = active_working_folder(&app, &id, "").await?;
+    let scope = tokio::time::timeout(Duration::from_secs(5), project::worktree_scope(&root)).await;
+    let (available, nested) = match scope {
+        Ok(Ok(relative)) => (true, !relative.as_os_str().is_empty()),
+        _ => (false, false),
+    };
+    Ok(Json(json!({"available": available, "nested": nested})))
+}
+
 async fn project_tree_status(State(app): State<Arc<App>>, Path(id): Path<String>) -> ResultJson {
     let root = active_working_folder(&app, &id, "").await?;
     project::tree_status(&root)
@@ -10003,6 +10536,8 @@ struct RunAction {
     model: Option<String>,
     #[serde(default)]
     guarded_solo_stop: bool,
+    #[serde(default)]
+    expected_initial_generation: Option<String>,
 }
 
 fn can_resume_with_direct_edits(run: &Run) -> bool {
@@ -10042,7 +10577,7 @@ async fn control(
 ) -> ResultJson {
     origin(&app, &headers)?;
     // Until Pi turn identity is bound to a verified cancellation result, do not cancel an older run by mistake.
-    if body.action == "cancel" && body.guarded_solo_stop {
+    if body.action == "cancel" && body.guarded_solo_stop && body.expected_initial_generation.is_none() {
         return Err(error(
             StatusCode::CONFLICT,
             "No work was stopped. Tiller cannot safely stop this solo task yet. Let the current work finish.",
@@ -10070,6 +10605,12 @@ async fn control(
         .position(|run| run.id == id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found."))?;
     let previous = data.runs[index].clone();
+    if body.action == "cancel" && body.guarded_solo_stop
+        && (previous.status != "Queued" || previous.initial_dispatched || jobs.contains_key(&id)
+            || previous.initial_generation.as_deref() != body.expected_initial_generation.as_deref())
+    {
+        return Err(error(StatusCode::CONFLICT, "The run started or changed. No queued stop was sent."));
+    }
     if previous.cleanup_unknown {
         return Err(error(
             StatusCode::CONFLICT,
@@ -10182,6 +10723,20 @@ async fn control(
                 "This action is not available for the run's current state.",
             ));
         }
+    }
+    if body.action == "cancel" && body.guarded_solo_stop {
+        let run = &mut data.runs[index];
+        run.initial_terminal = Some(tiller_core::InitialRunTerminal {
+            generation: body.expected_initial_generation.clone().expect("guarded generation checked"),
+            transcript_id: if run.permission.is_some() { run.chat_id.clone() } else { id.clone() },
+            original_goal: run.goal.clone(),
+            prompt_digest: None,
+            operation_id: None,
+            entry_id: None,
+            kind: tiller_core::InitialRunTerminalKind::NotStarted,
+            local_cleanup_verified: false,
+            external_state: None,
+        });
     }
     let status = data.runs[index].status.clone();
     if status != "Queued" {
@@ -10594,6 +11149,10 @@ impl Runner {
         let file = runtime.join("state.json");
         let mut data = tiller_core::load_with_directory_sync(&file, sync_state_directory)?;
         native_sessions::hydrate(&tiller_native_sessions::Registry::at(&runtime), &mut data)?;
+        workspace_backup::recover_older_imports(
+            &mut data,
+            &tiller_native_sessions::Registry::at(&runtime),
+        );
         for project in data
             .projects
             .iter()
@@ -10954,6 +11513,10 @@ impl Runner {
             .route("/api/projects/{id}/find-files", get(find_project_files))
             .route("/api/projects/{id}/tree-status", get(project_tree_status))
             .route(
+                "/api/projects/{id}/worktree-capability",
+                get(project_worktree_capability),
+            )
+            .route(
                 "/api/settings/pi/chat-model/{provider}",
                 get(get_chat_model_target),
             )
@@ -11005,6 +11568,7 @@ impl Runner {
             .route("/api/chats/{id}/context/trim", post(chat_context::trim))
             .route("/api/chats/{id}/live", get(live_reply))
             .route("/api/chats/{id}/stop-turn", post(stop_chat_turn))
+            .route("/api/chats/{id}/stop-request", post(stop_chat_request))
             .route("/api/chats/{id}/live-input", post(pi_runtime::chat_input))
             .route("/api/chats/{id}/reply", post(reply_action))
             .route("/api/chats/{id}/messages/{index}", post(message_action))
@@ -11014,6 +11578,7 @@ impl Runner {
                 post(retry_initial_run),
             )
             .route("/api/runs/{id}/stop-turn", post(stop_run_turn))
+            .route("/api/runs/{id}/stop-initial", post(stop_initial_run))
             .route(
                 "/api/runs/{id}/approve",
                 post(approve_plan).layer(DefaultBodyLimit::max(32 * 1024)),
@@ -11491,6 +12056,7 @@ mod queue_restart_tests {
                 action: "cancel".into(),
                 model: None,
                 guarded_solo_stop: false,
+                expected_initial_generation: None,
             }),
         )
         .await
@@ -11741,6 +12307,168 @@ mod file_tree_route_tests {
         );
         assert!(!project.path().join("new.txt").exists());
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn worktree_capability_tracks_plain_uncommitted_and_committed_folders() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(registered) = register_project(
+            State(runner.app.clone()),
+            headers,
+            Json(RegisterProject {
+                path: project.path().to_string_lossy().into_owned(),
+                check: None,
+                verification_setup: None,
+                verification_runtimes: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let id = registered["id"].as_str().unwrap().to_owned();
+        let available = || project_worktree_capability(State(runner.app.clone()), Path(id.clone()));
+        assert_eq!(available().await.unwrap().0["available"], false);
+        let git = |args: &[&str]| {
+            let mut command = std::process::Command::new("git");
+            command
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .current_dir(project.path())
+                .args(args);
+            if let Some(root) = std::env::var_os("SystemRoot") {
+                command.env("SystemRoot", root);
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        assert_eq!(available().await.unwrap().0["available"], false);
+        fs::write(project.path().join("file.txt"), "fixture").unwrap();
+        git(&["add", "file.txt"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Initial",
+        ]);
+        assert_eq!(available().await.unwrap().0["available"], true);
+        let nested = project.path().join("selected-subfolder");
+        fs::create_dir(&nested).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(nested_project) = register_project(
+            State(runner.app.clone()),
+            headers,
+            Json(RegisterProject {
+                path: nested.to_string_lossy().into_owned(),
+                check: None,
+                verification_setup: None,
+                verification_runtimes: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let nested_id = nested_project["id"].as_str().unwrap().to_owned();
+        let result = project_worktree_capability(State(runner.app.clone()), Path(nested_id))
+            .await
+            .unwrap();
+        assert_eq!(result.0["available"], false);
+        let error = match project::lane_worktree(&nested, runtime.path(), Uuid::new_v4()).await {
+            Ok(_) => panic!(
+                "A selected subfolder must not create a worktree at the parent repository root"
+            ),
+            Err(error) => error,
+        };
+        assert!(error.contains("committed project folder"));
+        fs::write(nested.join("nested.txt"), "committed nested content").unwrap();
+        git(&["add", "selected-subfolder/nested.txt"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Add subfolder",
+        ]);
+        let nested_id = nested_project["id"].as_str().unwrap().to_owned();
+        let nested_capability =
+            project_worktree_capability(State(runner.app.clone()), Path(nested_id))
+                .await
+                .unwrap()
+                .0;
+        assert_eq!(nested_capability["available"], true);
+        assert_eq!(nested_capability["nested"], true);
+        assert_eq!(available().await.unwrap().0["nested"], false);
+        let checkout = project::lane_worktree(&nested, runtime.path(), Uuid::new_v4())
+            .await
+            .unwrap();
+        assert_eq!(checkout.path.file_name().unwrap(), "selected-subfolder");
+        assert_eq!(
+            fs::read_to_string(checkout.path.join("nested.txt")).unwrap(),
+            "committed nested content"
+        );
+        let checkout_root = checkout.path.parent().unwrap().to_path_buf();
+        assert!(checkout_root.join("file.txt").is_file());
+        #[cfg(target_os = "linux")]
+        {
+            let plan = tiller_core::VerificationPlan {
+                setup: String::new(),
+                test: "test -f nested.txt && test ! -e ../file.txt".into(),
+                runtimes: Default::default(),
+            };
+            let mut sandbox =
+                project::verification_sandbox(&checkout.path, &plan, None, true).unwrap();
+            sandbox.env("TILLER_PRIVATE_ROOT", runtime.path());
+            assert!(
+                project::verification_output(sandbox, &plan, Duration::from_secs(20))
+                    .await
+                    .unwrap()
+                    .0
+            );
+        }
+        drop(checkout);
+        assert!(!checkout_root.exists());
+        assert_eq!(
+            fs::read_to_string(nested.join("nested.txt")).unwrap(),
+            "committed nested content"
+        );
+        #[cfg(unix)]
+        {
+            let name = r"back\slash";
+            let folder = project.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("file"), "fixture").unwrap();
+            git(&["add", "--", r"back\slash/file"]);
+            git(&[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "Add literal backslash",
+            ]);
+            assert_eq!(
+                project::worktree_scope(&folder).await.unwrap(),
+                PathBuf::from(name)
+            );
+        }
     }
 
     #[tokio::test]
@@ -12178,6 +12906,7 @@ mod solo_native_event_tests {
                 headers,
                 Json(ChatTurnStop {
                     turn_id: expected.into(),
+                    expected_dispatch_id: None,
                 }),
             )
             .await;
@@ -12187,6 +12916,124 @@ mod solo_native_event_tests {
             assert!(!active.is_finished());
         }
         active.abort();
+    }
+
+    #[tokio::test]
+    async fn early_stop_for_an_old_request_cannot_stop_the_replacement() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut chat = new_chat("chat".into(), None);
+        chat.pending_attempt = Some(tiller_core::ChatPendingAttempt {
+            dispatch_id: "new-dispatch".into(),
+            request_id: "new-request".into(),
+            stop_request_id: Some("new-request".into()),
+            message_index: 0,
+            transcript_id: "session".into(),
+            stop_operation_id: None,
+            local_cleanup_verified: false,
+        });
+        runner.app.data.lock().await.chats.push(chat);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let response = stop_chat_request(
+            State(Arc::clone(&runner.app)),
+            Path("chat".into()),
+            headers.clone(),
+            Json(ChatRequestStop {
+                request_id: "old-request".into(),
+            }),
+        )
+        .await;
+        assert_eq!(response.unwrap_err().0, StatusCode::CONFLICT);
+        assert!(runner.app.data.lock().await.chats[0]
+            .pending_attempt.as_ref().unwrap().stop_operation_id.is_none());
+        // A retry can retain the original message request ID but is a new
+        // attempt and must not inherit the first attempt's Stop.
+        runner.app.data.lock().await.chats[0]
+            .pending_attempt.as_mut().unwrap().stop_request_id = None;
+        let response = stop_chat_request(
+            State(Arc::clone(&runner.app)),
+            Path("chat".into()),
+            headers.clone(),
+            Json(ChatRequestStop {
+                request_id: "new-request".into(),
+            }),
+        )
+        .await;
+        assert_eq!(response.unwrap_err().0, StatusCode::CONFLICT);
+        runner.app.data.lock().await.chats[0]
+            .pending_attempt.as_mut().unwrap().stop_request_id = Some("retry:reply:new-dispatch:next".into());
+        let response = stop_chat_request(
+            State(Arc::clone(&runner.app)),
+            Path("chat".into()),
+            headers,
+            Json(ChatRequestStop {
+                request_id: "retry:reply:old-dispatch:next".into(),
+            }),
+        )
+        .await;
+        assert_eq!(response.unwrap_err().0, StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn older_pending_attempts_do_not_gain_a_request_bound_stop() {
+        let attempt: tiller_core::ChatPendingAttempt = serde_json::from_value(json!({
+            "dispatch_id": "old", "request_id": "request", "message_index": 0,
+            "transcript_id": "session"
+        }))
+        .unwrap();
+        assert!(attempt.stop_request_id.is_none());
+    }
+
+    #[test]
+    fn retry_stop_identity_is_bound_to_the_specific_retry() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let first = retry_stop_identity(Some("initial:run:gen:0"), Some(nonce)).unwrap();
+        let second = retry_stop_identity(Some("initial:run:gen:1"), Some(nonce)).unwrap();
+        assert_ne!(first, second);
+        assert!(retry_stop_identity(Some("initial:run:gen:0"), Some("bad")).is_err());
+        assert!(retry_stop_identity(None, Some(nonce)).is_err());
+        assert_eq!(retry_stop_identity(None, None).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn completed_legacy_queued_retry_requires_its_exact_receipt_and_no_later_run_event() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        let mut chat = new_chat("chat".into(), Some("p".into()));
+        add_message(&mut chat, "You", "work", None);
+        chat.messages[0].request_id = Some("claim".into());
+        add_message(&mut chat, "Claude", "done", None);
+        chat.messages[1].attempt_id = Some("dispatch".into());
+        chat.attempt_settlements.push(tiller_core::ChatAttemptSettlement {
+            operation_id: "operation".into(), dispatch_id: Some("dispatch".into()),
+            transcript_id: "chat".into(), entry_id: "entry".into(), request_id: "claim".into(),
+            input_entry_id: "input".into(), kind: tiller_core::ChatAttemptSettlementKind::Completed,
+            provider_group_exited: true, local_cleanup_verified: true,
+        });
+        let run = Run {
+            id: "run".into(), chat_id: "chat".into(), project_id: Some("p".into()),
+            status: "Cancelled".into(), goal: "work".into(),
+            initial_generation: Some("generation".into()), initial_retry_claim: Some("claim".into()),
+            events: vec!["Task started directly from the project.".into(), "Cancelled from Tiller.".into()],
+            initial_terminal: Some(tiller_core::InitialRunTerminal {
+                generation: "generation".into(), transcript_id: "chat".into(), original_goal: "work".into(),
+                prompt_digest: None, operation_id: None, entry_id: None,
+                kind: tiller_core::InitialRunTerminalKind::NotStarted, local_cleanup_verified: false,
+                external_state: None,
+            }),
+            ..Run::default()
+        };
+        { let mut data = runner.app.data.lock().await; data.chats.push(chat); data.runs.push(run); }
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let read = || project_run_conversation(State(Arc::clone(&runner.app)), Path(("p".into(), "run".into())), headers.clone());
+        assert_eq!(read().await.unwrap().0["recoveryCompleted"], true);
+        runner.app.data.lock().await.chats[0].attempt_settlements[0].request_id = "other".into();
+        assert_eq!(read().await.unwrap().0["recoveryCompleted"], false);
+        runner.app.data.lock().await.chats[0].attempt_settlements[0].request_id = "claim".into();
+        runner.app.data.lock().await.runs[0].events.push("Later event".into());
+        assert_eq!(read().await.unwrap().0["recoveryCompleted"], false);
     }
 
     #[tokio::test]
@@ -12250,6 +13097,89 @@ mod solo_native_event_tests {
             "review and repair are not initial turns"
         );
         active.abort();
+    }
+
+    #[tokio::test]
+    async fn initial_stop_rejects_an_older_generation() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        runner.app.data.lock().await.runs.push(Run {
+            id: "run".into(),
+            chat_id: "chat".into(),
+            status: "Running".into(),
+            initial_generation: Some("new-generation".into()),
+            ..Run::default()
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let result = stop_initial_run(
+            State(Arc::clone(&runner.app)),
+            Path("run".into()),
+            headers,
+            Json(InitialRunStop { generation: "old-generation".into() }),
+        ).await;
+        assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+        assert!(runner.app.data.lock().await.runs[0].stop_intent.is_none());
+    }
+
+    #[test]
+    fn initial_retry_preserves_matching_integration_previews() {
+        let reference = integration_reference::preview(
+            tiller_integrations::Tool::Gmail,
+            "message-1".into(),
+            "Subject".into(),
+            "Original content".into(),
+        ).unwrap();
+        let context = integration_reference::context([&reference]).unwrap();
+        let mut run = Run {
+            status: "Cancelled".into(),
+            goal: "work".into(),
+            initial_generation: Some("generation".into()),
+            references: vec![ProjectReference::Integration(reference)],
+            reference_context: Some(context),
+            initial_terminal: Some(tiller_core::InitialRunTerminal {
+                generation: "generation".into(), transcript_id: "chat".into(),
+                original_goal: "work".into(), prompt_digest: None, operation_id: None,
+                entry_id: None, kind: tiller_core::InitialRunTerminalKind::NotStarted,
+                local_cleanup_verified: false, external_state: None,
+            }),
+            ..Run::default()
+        };
+        assert_eq!(initial_retry_reason(&run), Some("not_started"));
+        run.reference_context = Some("changed".into());
+        assert_eq!(initial_retry_reason(&run), None);
+        run.reference_context = None;
+        assert_eq!(initial_retry_reason(&run), None);
+        run.references = vec![ProjectReference::File("notes.txt".into())];
+        assert_eq!(initial_retry_reason(&run), None);
+        run.references.clear();
+        run.reference_context = Some("orphaned attachment context".into());
+        assert_eq!(initial_retry_reason(&run), None);
+        run.reference_context = None;
+        assert_eq!(initial_retry_reason(&run), Some("not_started"));
+    }
+
+    #[tokio::test]
+    async fn initial_stop_cancels_only_the_matching_unstarted_queued_run() {
+        let runtime = tempfile::tempdir().unwrap();
+        let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
+        runner.app.data.lock().await.runs.push(Run {
+            id: "run".into(),
+            chat_id: "chat".into(),
+            status: "Queued".into(),
+            initial_generation: Some("generation".into()),
+            ..Run::default()
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let response = stop_initial_run(
+            State(Arc::clone(&runner.app)), Path("run".into()), headers,
+            Json(InitialRunStop { generation: "generation".into() }),
+        ).await.unwrap();
+        assert_eq!(response.0["status"], "Cancelled");
+        let data = runner.app.data.lock().await;
+        assert_eq!(data.runs[0].status, "Cancelled");
+        assert_eq!(initial_retry_reason(&data.runs[0]), Some("not_started"));
     }
 
     #[tokio::test]
@@ -12825,6 +13755,12 @@ mod solo_native_event_tests {
         assert!(!verified_reply_retry(&chat, "chat"));
         chat.attempt_settlements[0].local_cleanup_verified = true;
         assert!(verified_reply_retry(&chat, "chat"));
+        assert!(reply_retry_applies_to_run(&chat, "latest", true));
+        assert!(!reply_retry_applies_to_run(&chat, "older", false));
+        chat.messages[0].recovery_of_run = Some("original".into());
+        assert!(reply_retry_applies_to_run(&chat, "original", false));
+        assert!(!reply_retry_applies_to_run(&chat, "latest", true));
+        chat.messages[0].recovery_of_run = None;
         assert_eq!(
             reply_retry_identity(&chat).as_deref(),
             Some("reply:dispatch")
@@ -12836,6 +13772,7 @@ mod solo_native_event_tests {
         chat.pending_attempt = Some(tiller_core::ChatPendingAttempt {
             dispatch_id: "new".into(),
             request_id: "request".into(),
+            stop_request_id: None,
             message_index: 0,
             transcript_id: "chat".into(),
             stop_operation_id: None,
@@ -12846,6 +13783,19 @@ mod solo_native_event_tests {
         chat.pending_attempt = None;
         add_message(&mut chat, "You", "later", None);
         assert!(!verified_reply_retry(&chat, "chat"));
+    }
+
+    #[test]
+    fn stopping_reply_keeps_its_last_visible_text_until_settlement() {
+        assert_eq!(
+            visible_stopping_preview(String::new(), Some("partial")),
+            "partial"
+        );
+        assert_eq!(
+            visible_stopping_preview("new text".into(), Some("partial")),
+            "new text"
+        );
+        assert_eq!(visible_stopping_preview(String::new(), None), "");
     }
 
     #[tokio::test]
@@ -12865,6 +13815,7 @@ mod solo_native_event_tests {
         chat.pending_attempt = Some(tiller_core::ChatPendingAttempt {
             dispatch_id: "dispatch".into(),
             request_id: "request".into(),
+            stop_request_id: None,
             message_index: 0,
             transcript_id: id.clone(),
             stop_operation_id: None,
@@ -13094,6 +14045,7 @@ mod solo_native_event_tests {
             Json(ReplyAction::Retry {
                 model: "Claude".into(),
                 expected_retry_identity: None,
+                stop_nonce: None,
             }),
         )
         .await;
@@ -13138,6 +14090,7 @@ mod solo_native_event_tests {
             Json(ReplyAction::Retry {
                 model: "Claude".into(),
                 expected_retry_identity: Some("reply:old-dispatch".into()),
+                stop_nonce: None,
             }),
         )
         .await;
@@ -13153,6 +14106,7 @@ mod solo_native_event_tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn run_cancel_does_not_abort_a_different_active_chat_turn() {
         let runtime = tempfile::tempdir().unwrap();
         let runner = Runner::open(runtime.path(), "tiller://app".into()).unwrap();
@@ -13201,6 +14155,7 @@ mod solo_native_event_tests {
                     action: "cancel".into(),
                     model: None,
                     guarded_solo_stop: true,
+                    expected_initial_generation: None,
                 }),
             ),
         )
@@ -13438,6 +14393,15 @@ mod solo_native_event_tests {
             .unwrap()
             .join(format!("fixture_{}.jsonl", session.id));
         fs::write(&transcript_path, transcript).unwrap();
+        let context_path = registry
+            .directory(&session.id)
+            .unwrap()
+            .join("context-usage.json");
+        fs::write(
+            &context_path,
+            json!({"tokens":375,"window":1000,"percent":37.5}).to_string(),
+        )
+        .unwrap();
         let mut chat = new_chat("chat".into(), Some("p".into()));
         chat.reply_session = Some(session.id.clone());
         let project_record: Project = serde_json::from_value(
@@ -13454,6 +14418,7 @@ mod solo_native_event_tests {
                     project_id: Some("p".into()),
                     chat_id: "chat".into(),
                     mode: "Build".into(),
+                    context_usage: vec![json!({"context_tokens":10,"context_window":1000})],
                     ..Run::default()
                 }],
             },
@@ -13476,11 +14441,71 @@ mod solo_native_event_tests {
         .await
         .unwrap();
         assert_eq!(value["runMode"], "Build");
+        assert_eq!(value["contextPercent"], 38.0);
         let events = value["nativeEvents"].as_array().expect("native events");
         assert_eq!(events[0]["calls"][0]["name"], "read");
         assert_eq!(events[0]["calls"][0]["path"], "src/main.rs");
         assert_eq!(events[1]["role"], "toolResult");
         assert_eq!(events[1]["text"], "source content");
+        fs::write(
+            &context_path,
+            json!({"tokens":null,"window":1000,"percent":null}).to_string(),
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(unknown) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "r".into())),
+            headers,
+        )
+        .await
+        .unwrap();
+        assert!(unknown["contextPercent"].is_null());
+        let dir = registry.directory(&session.id).unwrap();
+        let writer = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("writer.lock"))
+            .unwrap();
+        writer.lock().unwrap();
+        fs::write(
+            dir.join("owner.json"),
+            json!({"epoch":"epoch-1","busy":true}).to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("approvals")).unwrap();
+        let approval = Uuid::new_v4().to_string();
+        fs::write(dir.join("approvals").join(format!("{approval}.pending.json")),
+            json!({"id":approval,"session":session.id,"epoch":"epoch-1","entry":"call-entry","tool":"write","path":"a.txt","patch":"example"}).to_string()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(waiting) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "r".into())),
+            headers,
+        )
+        .await
+        .unwrap();
+        assert_eq!(waiting["nativeApprovals"][0]["id"], approval);
+        fs::write(
+            dir.join("owner.json"),
+            json!({"epoch":"epoch-2","busy":true}).to_string(),
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
+        let Json(stale) = project_run_conversation(
+            State(Arc::clone(&runner.app)),
+            Path(("p".into(), "r".into())),
+            headers,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale["nativeApprovals"], json!([]));
+        drop(writer);
         fs::write(&transcript_path, b"not valid JSON\n").unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "tiller://app".parse().unwrap());
@@ -13501,6 +14526,7 @@ mod solo_native_event_tests {
 mod run_base_branch_tests {
     use super::*;
     #[tokio::test]
+    #[cfg(unix)]
     async fn slow_git_does_not_block_branch_metadata() {
         const FIXTURE: &str = "TILLER_SLOW_GIT_FIXTURE";
         if std::env::var_os(FIXTURE).is_some() {

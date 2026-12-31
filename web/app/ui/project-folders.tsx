@@ -139,7 +139,7 @@ export function ProjectFolders({ project }: { project: string }) {
     })}
     <Actions><Button variant="default" type="button" disabled={busy !== null || !!operation?.pending || refreshing || stale || !!operation?.stale} onClick={() => void choose()}>Choose a folder</Button></Actions>
     <Field label="Folder path" hint="Or type the folder's full path.">
-      <Text label="Folder path" value={typed} placeholder="/home/you/code" disabled={busy !== null || !!operation?.pending || refreshing || stale || !!operation?.stale} onChange={setTyped} />
+      <Text label="Folder path" value={typed} placeholder="Choose or enter a folder" disabled={busy !== null || !!operation?.pending || refreshing || stale || !!operation?.stale} onChange={setTyped} />
     </Field>
     <Actions><Button variant="default" type="button" disabled={busy !== null || !!operation?.pending || refreshing || stale || !!operation?.stale || !typed.trim().startsWith('/')} onClick={() => { add(typed); setTyped(''); }}>Add folder</Button></Actions>
   </section>;

@@ -15,6 +15,7 @@ extra_roots = os.environ.pop("TILLER_COMMAND_ROOTS", "[]")
 command_cache = os.environ.pop("TILLER_COMMAND_CACHE", None)
 npm_downloads = os.environ.pop("TILLER_NPM_DOWNLOADS", None)
 local_git = os.environ.pop("TILLER_LOCAL_GIT", None)
+git_source = os.environ.pop("TILLER_GIT_SOURCE", None)
 archive = tarfile.open(fileobj=sys.stdout.buffer, mode="w|") if arguments == ["--tiller-archive"] else None
 archive_size = 0
 split = 0 if fingerprint_only or archive else arguments.index("--tiller-project")
@@ -144,9 +145,9 @@ def validate_git_mounts(*directories):
             if any(destination.startswith(root + "/") for root in roots):
                 raise ValueError("Git metadata contains a separate mounted folder.")
 
-def git_view(folder, rootfd, target, repositories, operation=None):
+def git_view(folder, rootfd, target, repositories, operation=None, scopefd=None):
     filesystem = mount_id(rootfd)
-    privacy_folders = [folder]
+    privacy_folders = [os.path.realpath(root) if scopefd is not None else folder]
     def git_file(directory, name, destination):
         try:
             fd = os.open(name, file_flags, dir_fd=directory)
@@ -236,7 +237,7 @@ def git_view(folder, rootfd, target, repositories, operation=None):
             finally:
                 os.close(refs)
         if operation:
-            validate_stage_paths(rootfd, operation["paths"])
+            validate_stage_paths(scopefd if scopefd is not None else rootfd, operation["paths"])
             private_path = os.path.realpath(private) if private else None
             private_prefixes = [os.path.relpath(private_path, base) for base in privacy_folders
                                 if private_path and os.path.commonpath([base, private_path]) == base]
@@ -319,11 +320,61 @@ try:
         if private and os.path.commonpath([os.path.realpath(root), os.path.realpath(private)]) == os.path.realpath(private):
             raise ValueError("The project folder is inside private Tiller storage.")
         filesystem = mount_id(rootfd)
-        visit(rootfd, "/work", filesystem)
+        # Preserve the project folder's path inside a parent
+        # repository without exposing any of its siblings. Linked worktrees
+        # still require an explicitly authorized common repository.
+        nested_git = None
+        if operation and operation["root"] is None:
+            current = os.dup(rootfd)
+            current_path = os.path.realpath(root)
+            prefix = []
+            try:
+                while True:
+                    try:
+                        metadata = os.open(".git", directory_flags, dir_fd=current)
+                    except (FileNotFoundError, NotADirectoryError):
+                        metadata = None
+                    if metadata is not None:
+                        os.close(metadata)
+                        if prefix:
+                            nested_git = (current_path, os.dup(current), list(reversed(prefix)))
+                        break
+                    try:
+                        os.stat(".git", dir_fd=current, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        # A linked worktree or other control file is a boundary,
+                        # never a reason to select an unrelated parent repository.
+                        if prefix:
+                            nested_git = (current_path, os.dup(current), list(reversed(prefix)))
+                        break
+                    parent = os.open("..", directory_flags, dir_fd=current)
+                    info, parent_info = os.fstat(current), os.fstat(parent)
+                    if ((info.st_dev, info.st_ino) == (parent_info.st_dev, parent_info.st_ino)
+                            or mount_id(parent) != filesystem
+                            or (parent_info.st_dev, parent_info.st_ino) == private_id):
+                        os.close(parent)
+                        break
+                    prefix.append(os.path.basename(current_path))
+                    current_path = os.path.dirname(current_path)
+                    os.close(current)
+                    current = parent
+            finally:
+                os.close(current)
+        project_target = "/work"
+        if nested_git:
+            for component in nested_git[2]:
+                project_target += "/" + component
+                mounts.extend(["--dir", project_target])
+            cwd = project_target
+        visit(rootfd, project_target, filesystem)
         if mount_downloads:
             npm_batches.append((None, package_lock_digest(rootfd, filesystem)))
         if operation:
-            repositories.append((root, os.dup(rootfd), "/work"))
+            repositories.append((root, os.dup(rootfd), project_target))
+            if nested_git:
+                nested_scopefd = os.dup(rootfd)
     finally:
         os.close(rootfd)
     if archive:
@@ -359,9 +410,57 @@ try:
                 repositories.append((folder, os.dup(handle), target))
         finally:
             os.close(handle)
+    # This source is supplied by the team policy for a Tiller-owned worktree.
+    # It is used only to locate and verify Git metadata, never mounted as a
+    # command root. git_view still checks the linked worktree's backlink.
+    if operation and git_source and operation["root"] is None:
+        source = os.path.realpath(git_source)
+        if private and os.path.commonpath((source, os.path.realpath(private))) in (source, os.path.realpath(private)):
+            raise ValueError("The Git source overlaps private Tiller storage.")
+        handle = os.open(source, directory_flags)
+        try:
+            source_mount = mount_id(handle)
+            while True:
+                try:
+                    metadata = os.open(".git", directory_flags, dir_fd=handle)
+                except (FileNotFoundError, NotADirectoryError):
+                    metadata = None
+                if metadata is not None:
+                    os.close(metadata)
+                    repositories.append((source, os.dup(handle), None))
+                    break
+                try:
+                    os.stat(".git", dir_fd=handle, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    break
+                parent = os.open("..", directory_flags, dir_fd=handle)
+                current_info, parent_info = os.fstat(handle), os.fstat(parent)
+                if ((current_info.st_dev, current_info.st_ino) == (parent_info.st_dev, parent_info.st_ino)
+                        or mount_id(parent) != source_mount
+                        or (parent_info.st_dev, parent_info.st_ino) == private_id):
+                    os.close(parent)
+                    break
+                os.close(handle)
+                handle = parent
+                source = os.path.dirname(source)
+        finally:
+            os.close(handle)
     try:
+        if nested_git:
+            folder, parentfd, prefix = nested_git
+            try:
+                git_mounts = git_view(folder, parentfd, "/work/.git", repositories,
+                                      operation, scopefd=nested_scopefd)
+            finally:
+                os.close(parentfd)
+                os.close(nested_scopefd)
+            if git_mounts:
+                git_mounts.extend(["--setenv", "GIT_WORK_TREE", "/work",
+                                   "--setenv", "TILLER_GIT_SCOPE", "/".join(prefix)])
         for folder, handle, target in repositories:
-            if operation and target == cwd:
+            if operation and not nested_git and target == cwd:
                 git_mounts = git_view(folder, handle, target + "/.git", repositories, operation)
                 break
     finally:

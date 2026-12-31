@@ -1,9 +1,12 @@
 //! Linux implementations of native desktop actions.
-use super::{AnnouncementResult, DialogKind};
+use super::AnnouncementResult;
+#[cfg(feature = "legacy-shell")]
+use super::DialogKind;
 use gtk::{gio, prelude::*};
+#[cfg(feature = "legacy-shell")]
+use std::{future::Future, path::PathBuf};
 use std::{
-    future::Future,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -47,10 +50,12 @@ pub(super) fn open_terminal(cwd: &Path) -> bool {
     false
 }
 
+#[cfg(feature = "legacy-shell")]
 pub(super) fn spawn_local(future: impl Future<Output = ()> + 'static) {
     gtk::glib::MainContext::default().spawn_local(future);
 }
 
+#[cfg(feature = "legacy-shell")]
 pub(super) fn choose_path(
     kind: DialogKind,
     title: &str,

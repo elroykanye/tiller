@@ -116,6 +116,9 @@ pub struct TurnPermissions {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
+    /// A completed run reply displayed under Tiller's name, rather than a status notice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context_reply: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,6 +297,11 @@ pub struct Chat {
     /// Saved before dispatch; retained when the provider outcome is uncertain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_attempt: Option<ChatPendingAttempt>,
+    /// A portable backup captured work whose outcome was not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_interruption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_interruption_ack: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempt_settlements: Vec<ChatAttemptSettlement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -310,6 +318,10 @@ pub struct Chat {
 pub struct ChatPendingAttempt {
     pub dispatch_id: String,
     pub request_id: String,
+    /// Client identity permitted to request Stop for this particular attempt.
+    /// Retries retain the original message request ID but must not reuse this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_request_id: Option<String>,
     pub message_index: usize,
     pub transcript_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -678,6 +690,7 @@ pub fn add_message(
     run_id: Option<String>,
 ) {
     chat.messages.push(Message {
+        context_reply: false,
         attempt_id: None,
         native_entry: None,
         native_text_bytes: None,

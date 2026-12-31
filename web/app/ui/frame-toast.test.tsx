@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { render, screen, within } from './test-render';
 import userEvent from '@testing-library/user-event';
 import { CalmFrame } from './frame';
+import { mockSnapshot } from './teams-mock';
 import type { CalmWorkspace } from './sample';
 
 const base: CalmWorkspace = { sample: false, project: 'p', spendToday: '', tasks: [
@@ -36,4 +37,49 @@ describe('the needs-you toast', () => {
     expect(toasts()).toBeNull();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Fix restore');
   });
+
+  it('removes a notification when the task no longer needs attention', () => {
+    const { rerender } = render(<CalmFrame opensOn="task" workspace={base} />);
+    rerender(<CalmFrame opensOn="task" workspace={waiting(base)} />);
+    expect(toasts()).toHaveTextContent('Calendar export needs you');
+    rerender(<CalmFrame opensOn="task" workspace={base} />);
+    expect(toasts()).toBeNull();
+  });
+
+  it('keeps notifications out of the way of a dialog and restores them afterwards', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<CalmFrame opensOn="task" workspace={base} />);
+    rerender(<CalmFrame opensOn="task" workspace={waiting(base)} />);
+    expect(toasts()).toHaveTextContent('Calendar export needs you');
+    await user.click(screen.getByRole('button', { name: 'Settings (Ctrl ,)' }));
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
+    expect(toasts()).toBeNull();
+    await user.keyboard('{Escape}');
+    expect(toasts()).toHaveTextContent('Calendar export needs you');
+  });
+
+  it('keeps notifications out of the team composer and restores them after leaving', async () => {
+    const user = userEvent.setup();
+    const team = { teams: mockSnapshot.teams, templates: mockSnapshot.templates, models: [] };
+    const { rerender } = render(<CalmFrame opensOn="task" workspace={base} team={team} />);
+    rerender(<CalmFrame opensOn="task" workspace={waiting(base)} team={team} />);
+    await user.click(screen.getByRole('button', { name: 'Board: manager and lanes' }));
+    expect(toasts()).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Files' }));
+    expect(toasts()).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Board: manager and lanes' }));
+    expect(toasts()).toHaveTextContent('Calendar export needs you');
+  });
+});
+
+it('does not toast already-waiting tasks when the workspace first loads', () => {
+  const empty = { ...base, tasks: [] };
+  const loaded = waiting(base);
+  const { rerender } = render(<CalmFrame opensOn="task" workspace={empty} notificationsReady={false} />);
+  rerender(<CalmFrame opensOn="task" workspace={loaded} notificationsReady />);
+  expect(toasts()).toBeNull();
+  expect(screen.getByRole('navigation', { name: 'Tasks' })).toHaveTextContent('Calendar export');
+  rerender(<CalmFrame opensOn="task" workspace={base} notificationsReady />);
+  rerender(<CalmFrame opensOn="task" workspace={loaded} notificationsReady />);
+  expect(toasts()).toHaveTextContent('Calendar export needs you');
 });

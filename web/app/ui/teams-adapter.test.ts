@@ -295,11 +295,50 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     expect(soloChanges(snapshot(solo('a')), { a: wrong }).a).toBeUndefined();
   });
 
+  it('reports an active initial run separately from a later chat reply', () => {
+    const active = read('a', 'x', 'a.txt');
+    expect(soloConversations(snapshot(solo('a')), { a: active }).a.initialRunActive).toBe(true);
+    const completed = { ...active, status: 'Completed', chatBusy: true };
+    const result = soloConversations(snapshot(solo('a', { status: 'Completed' })), { a: completed }).a;
+    expect(result.running).toBe(true);
+    expect(result.initialRunActive).toBe(false);
+  });
+
+  it('shows interrupted imported work as needing attention before its conversation loads', () => {
+    const snap = snapshot(solo('a', { status: 'Imported', importedInterruption: true }));
+    expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }).tasks[0])
+      .toMatchObject({ state: 'needs', note: 'Solo · check imported work' });
+  });
+
   it('uses only a native session identity supplied by the engine for a solo task', () => {
     const result = read('a', 'did a', 'a.txt');
     result.nativeSession = { projectId: 'p1', sessionId: 'native-a' };
     const conv = soloConversations(snapshot(solo('a')), { a: result });
     expect(conv.a.nativeSession).toEqual({ projectId: 'p1', sessionId: 'native-a' });
+  });
+
+  it('shows only approvals for the solo chat’s verified session', () => {
+    const result = read('a', 'working', 'a.txt');
+    result.nativeSession = { projectId: 'p1', sessionId: 'native-a' };
+    result.nativeApprovals = [{ id: 'approval', session: 'native-a', entry: 'e', epoch: 'epoch', call: 'call', tool: 'write',
+      path: 'new.txt', patch: '--- new.txt\n+++ new.txt\n@@ -0,0 +1,1 @@\n+hello\n', requested_ms: 1, input: {} },
+    { id: 'other', session: 'native-b', entry: 'e', epoch: 'other', call: 'call', tool: 'write',
+      path: 'other.txt', patch: '--- other.txt\n+++ other.txt\n@@ -0,0 +1,1 @@\n+other\n', requested_ms: 1, input: {} }];
+    const snap = snapshot(solo('a'));
+    expect(soloConversations(snap, { a: result }).a.entries.filter((entry) => entry.kind === 'ask-edit'))
+      .toMatchObject([{ id: 'approval', file: { path: 'new.txt', status: 'added' } }]);
+    expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: result }).tasks[0].state).toBe('needs');
+    const later = { ...solo('b'), chatId: 'chat-a' };
+    const laterRead = { ...result, runId: 'b', chatId: 'chat-a' };
+    const two = snapshot(solo('a'), later);
+    const conversations = soloConversations(two, { a: result, b: laterRead });
+    expect(conversations.a.entries.some((entry) => entry.kind === 'ask-edit')).toBe(false);
+    expect(conversations.b.entries.some((entry) => entry.kind === 'ask-edit')).toBe(true);
+    const recovering = soloConversations(two, {
+      a: { ...result, activeRecoveryRunId: 'a' }, b: { ...laterRead, activeRecoveryRunId: 'a' },
+    });
+    expect(recovering.a.entries.some((entry) => entry.kind === 'ask-edit')).toBe(true);
+    expect(recovering.b.entries.some((entry) => entry.kind === 'ask-edit')).toBe(false);
   });
 
   // Walk of 17 Dec: the list and the header said "done" while a follow-up was working and waiting for an approval.
@@ -340,6 +379,15 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
     }).tasks;
     expect(active[0].state).toBe('running');
     expect(active[1].state).toBe('blocked');
+  });
+
+  it('shows a successful retry as ready while retaining the stopped run outcome', () => {
+    const snap = snapshot(solo('a', { status: 'Cancelled' }));
+    const result = { ...read('a', 'recovered', 'a.txt'), status: 'Cancelled', chatBusy: false, recoveryCompleted: true };
+    expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: result }).tasks[0])
+      .toMatchObject({ state: 'idle', note: 'Solo · reply completed · original run stopped' });
+    expect(workspaceFromSnapshot(snap, { project: 'p', sample: false }, { a: { ...result, recoveryCompleted: false } }).tasks[0].state)
+      .toBe('stopped');
   });
 
   it('shows each solo run only its own messages', () => {
@@ -386,6 +434,13 @@ describe('a solo task has its own conversation and changes (audit #6)', () => {
       { path: 'index.html', added: null, removed: null },
       { path: 'style.css', added: null, removed: null },
     ]);
+  });
+
+  it('includes verified later chat edits without duplicating files already recorded by the run', () => {
+    const result = { ...read('a', 'did a', 'a.txt'), patch: '', directEditPaths: ['index.html'], chatEditPaths: ['index.html', 'followup.txt'] };
+    const changes = soloChanges(snapshot(solo('a')), { a: result });
+    expect(changes.a.files.map(({ path }) => path)).toEqual(['index.html', 'followup.txt']);
+    expect(changes.a.files.map(({ status }) => status)).toEqual(['changed', 'changed']);
   });
 
   it('says what the automatic review is and whether it passed, and never offers a team review', () => {

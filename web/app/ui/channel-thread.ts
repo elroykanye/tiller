@@ -41,7 +41,9 @@ export function threadsFor(letters: Letter[], session: NativeSessionInspection, 
   for (const entry of entries) {
     const text = deliveredText(entry);
     if (text !== null) {
-      const letter = letters.find((l) => !used.has(l.id) && l.text.trim() === text.trim());
+      const letter = entry.delivery_key
+        ? letters.find((l) => !used.has(l.id) && entry.delivery_key === `team-letter-${l.id}`)
+        : letters.find((l) => !used.has(l.id) && l.text.trim() === text.trim());
       current = null;
       if (letter) { used.add(letter.id); current = { replies: [], working: false, delivered: true }; out.set(letter.id, current); }
       continue;

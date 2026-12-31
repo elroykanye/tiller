@@ -82,6 +82,19 @@ describe('the Changes tab count and the side panel reason', () => {
     expect(screen.queryByText('Nothing here yet.')).toBeNull();
   });
 
+  it('does not claim later solo replies changed no files when only the original run was measured', () => {
+    const solo = { ...ws.tasks[1], chatId: 'solo-chat' };
+    render(<CalmFrame opensOn="task" workspace={{ ...ws, tasks: [solo] }} changes={{ [solo.id]: { files: [] } }} />);
+    const panel = screen.getByRole('complementary', { name: 'Side panel' });
+    expect(within(panel).getByText('No file changes were recorded for the original run. Later replies may change files.')).toBeInTheDocument();
+    expect(within(panel).queryByText('This task has not changed any files.')).toBeNull();
+  });
+
+  it('says when file changes have not been read', () => {
+    render(<CalmFrame opensOn="task" workspace={{ ...ws, tasks: [ws.tasks[1]] }} />);
+    expect(within(screen.getByRole('complementary', { name: 'Side panel' })).getByText('File changes have not been read yet.')).toBeInTheDocument();
+  });
+
   it('says no task is open when there is none', () => {
     render(<CalmFrame opensOn="task" workspace={{ ...ws, tasks: [] }} />);
     const panel = screen.queryByRole('complementary', { name: 'Side panel' });

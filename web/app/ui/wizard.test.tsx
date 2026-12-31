@@ -29,6 +29,19 @@ async function choose(label: string, option: string, n = 0) {
 }
 
 describe('New team', () => {
+  it('opens each step at the top without resetting scroll while editing it', async () => {
+    setup();
+    const steps = screen.getByRole('navigation', { name: 'Steps' });
+    const body = screen.getByRole('dialog', { name: 'New team' }).querySelector('.c-wzb') as HTMLElement;
+    await userEvent.click(within(steps).getByRole('button', { name: /Limits/ }));
+    body.scrollTop = 120;
+    await userEvent.click(within(steps).getByRole('button', { name: /Manager/ }));
+    expect(body.scrollTop).toBe(0);
+    body.scrollTop = 60;
+    await userEvent.type(screen.getByLabelText('Team name'), 'x');
+    expect(body.scrollTop).toBe(60);
+  });
+
   it('starts an empty team without token limits by default', async () => {
     const p = setup();
     await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
@@ -691,5 +704,54 @@ describe('sweep B18 and B19', () => {
     const del = screen.getByRole('button', { name: 'Delete team' });
     expect(del).toHaveAttribute('data-variant', 'light');
     expect(del.getAttribute('style') ?? '').not.toContain('color: var(--red)');
+  });
+});
+
+describe('project-aware lane defaults', () => {
+  it.each([[false, 'This folder'], [null, 'This folder'], [true, 'Git worktree']] as const)(
+    'uses the usable default when worktree availability is %s', async (available, expected) => {
+      setup({ worktreeAvailable: available });
+      await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+      await next(); await next();
+      await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
+      expect(box('Runs in')).toHaveValue(expected);
+    },
+  );
+
+  it('does not change an existing lane when the capability check finishes', async () => {
+    const props: TeamWizardProps = { mode: 'create', templates: [five], models, dispatch: vi.fn(), onClose: vi.fn(), worktreeAvailable: null };
+    const { rerender } = render(<TeamWizard {...props} />);
+    await userEvent.click(screen.getByRole('radio', { name: /Start empty/ }));
+    await next(); await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Add lane' }));
+    expect(box('Runs in')).toHaveValue('This folder');
+    rerender(<TeamWizard {...props} worktreeAvailable />);
+    expect(box('Runs in')).toHaveValue('This folder');
+  });
+
+  it('offers worktrees for a nested committed project without a stale Git warning', async () => {
+    const builtIn: Template = { ...five, id: 'starter', name: 'Starter', builtin: true };
+    setup({ templates: [builtIn], worktreeAvailable: true, worktreeNested: true });
+    await userEvent.click(screen.getByRole('radio', { name: /Starter/ }));
+    expect(screen.queryByText(/Git tools do not yet support projects rooted in a repository subfolder/)).not.toBeInTheDocument();
+  });
+
+  it('does not rewrite a user-saved template', async () => {
+    const p = setup({ worktreeAvailable: false });
+    await userEvent.click(screen.getByRole('radio', { name: /My lanes/ }));
+    expect(screen.getByText(/this saved template uses worktrees/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    const created = sent(p)[0] as Extract<Command, { kind: 'create' }>;
+    expect(created.spec.lanes.every((lane) => lane.environment === 'worktree')).toBe(true);
+  });
+
+  it('uses the shared folder for built-in starter lanes when worktrees cannot be verified', async () => {
+    const builtIn: Template = { ...five, id: 'starter', name: 'Starter', builtin: true };
+    const p = setup({ templates: [builtIn], worktreeAvailable: false });
+    await userEvent.click(screen.getByRole('radio', { name: /Starter/ }));
+    expect(screen.getByText(/These lanes use the same project folder/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Start now' }));
+    const created = sent(p)[0] as Extract<Command, { kind: 'create' }>;
+    expect(created.spec.lanes.every((lane) => lane.environment === 'project')).toBe(true);
   });
 });

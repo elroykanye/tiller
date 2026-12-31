@@ -26,6 +26,19 @@ mod platform;
 #[cfg(unix)]
 const SOCKET: &str = "desktop-v1.sock";
 
+// A service launched during attach must not survive a failed or cancelled
+// startup. Once the authenticated version check succeeds, it may persist.
+struct StartingService(Option<std::process::Child>);
+
+impl Drop for StartingService {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 pub async fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // Bundled Pi is installed before the runner opens; protect the profile
     // before that first write, and retain the guard while the service lives.
@@ -71,6 +84,7 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
     #[cfg(not(windows))]
     fs::create_dir_all(profile)?;
     let socket = platform::endpoint(profile)?;
+    let mut starting = None;
     let stream = match platform::connect(&socket).await {
         Ok(stream) => stream,
         Err(e)
@@ -79,14 +93,20 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            let mut child = Command::new(env::current_exe()?)
+            let child = Command::new(env::current_exe()?)
                 .arg("--local-service")
                 .env("WORKBENCH_RUNTIME", profile)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()?;
-            wait_for_service(&socket, &mut child, STARTUP).await?
+            starting = Some(StartingService(Some(child)));
+            wait_for_service(
+                &socket,
+                starting.as_mut().unwrap().0.as_mut().unwrap(),
+                STARTUP,
+            )
+            .await?
         }
         Err(e) => return Err(e),
     };
@@ -113,6 +133,11 @@ pub async fn attach(profile: &Path) -> io::Result<Router> {
         .map_err(io::Error::other)?;
     if !reply.status().is_success() {
         return Err(io::Error::other("Incompatible Tiller desktop service."));
+    }
+    if let Some(mut started) = starting.take() {
+        // Dropping a Child does not stop it; the shared service intentionally
+        // stays alive after successful attachment.
+        drop(started.0.take());
     }
     let router = Router::new().fallback(move |mut request: Request<Body>| {
         let path = socket.clone();
@@ -176,9 +201,21 @@ async fn wait_for_service(
                     e.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                 ) => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
         }
-        if let Some(status) = child.try_wait()? {
+        let status = match child.try_wait() {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        if let Some(status) = status {
             return Err(io::Error::other(format!(
                 "The Tiller service stopped while starting ({status}). Check whether another process owns this profile."
             )));
@@ -285,5 +322,47 @@ mod tests {
             child.try_wait().unwrap().is_some(),
             "the timed-out service was left running"
         );
+    }
+
+    #[test]
+    fn stops_its_child_when_the_endpoint_cannot_be_used() {
+        let dir = tempfile::tempdir().unwrap();
+        // A Unix socket path longer than sun_path fails immediately.
+        let socket = dir.path().join("x".repeat(256));
+        let mut child = alive();
+        let result = run(wait_for_service(&socket, &mut child, STARTUP));
+        let stopped = child.try_wait().unwrap().is_some();
+        if !stopped {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(result.is_err());
+        assert!(
+            stopped,
+            "the service was left running after an endpoint error"
+        );
+    }
+
+    #[test]
+    fn cancelling_startup_stops_and_reaps_the_owned_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join(SOCKET);
+        let child = alive();
+        let pid = child.id() as libc::pid_t;
+        let result = run(async {
+            tokio::time::timeout(Duration::from_millis(100), async move {
+                let mut starting = StartingService(Some(child));
+                wait_for_service(&socket, starting.0.as_mut().unwrap(), STARTUP).await
+            })
+            .await
+        });
+        assert!(
+            result.is_err(),
+            "the fixture unexpectedly reached a service"
+        );
+        let mut status = 0;
+        // The guard should have waited for its child, leaving nothing to reap.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ECHILD));
     }
 }

@@ -41,6 +41,10 @@ const at = (t: string | number | null | undefined): number | null => {
 };
 /** Whole seconds between two reported times; null when either was not reported. */
 const seconds = (from: number | null, to: number | null) => from == null || to == null ? null : Math.max(0, Math.round((to - from) / 1_000));
+const isReadOnlyCommandFailure = (s: TurnStep) => s.tool?.toLowerCase() === 'bash' && s.status === 'error'
+  && /read-only file system/i.test(s.output ?? '');
+const isStaleEditFailure = (s: TurnStep) => ['write', 'edit'].includes(s.tool?.toLowerCase() ?? '') && s.status === 'error'
+  && /The file changed during review\. Request approval again\./i.test(s.output ?? '');
 
 /** The folded line: how long the turn worked, from its first step's start to its last step's end, and its tool count. */
 export function foldSummary(steps: TurnStep[]): string {
@@ -49,15 +53,18 @@ export function foldSummary(steps: TurnStep[]): string {
   const span = starts.length && ends.length ? seconds(Math.min(...starts), Math.max(...ends)) : null;
   const thought = steps.some((s) => s.kind === 'thinking');
   const tools = steps.filter((s) => s.kind === 'tool').length;
+  const failed = steps.filter((s) => s.kind === 'tool' && s.status === 'error').length;
   return [
     span != null ? `${thought ? 'Thought' : 'Worked'} for ${span} s` : thought ? 'Thought' : null,
     tools ? `${tools} ${tools === 1 ? 'tool' : 'tools'}` : null,
+    failed ? `${failed} failed` : null,
   ].filter(Boolean).join(' · ');
 }
 
 function ToolStep({ s, now }: { s: TurnStep; now: number }) {
   const [open, setOpen] = useState(false);
   const took = seconds(at(s.startedAt), s.status === 'running' ? now : at(s.endedAt));
+  const readOnlyProject = isReadOnlyCommandFailure(s);
   const icon = s.status === 'running' ? <span className="c-spin" aria-label="running" />
     : s.status === 'error' ? <X size={12} aria-label="failed" className="c-failed" /> : <Check size={12} aria-label="done" />;
   const head = (<>
@@ -71,6 +78,8 @@ function ToolStep({ s, now }: { s: TurnStep; now: number }) {
       <button type="button" className="c-tool c-step-row" aria-expanded={open} data-running={s.status === 'running' ? 'true' : 'false'} onClick={() => setOpen(!open)}>
         {head}<ChevronRight size={12} aria-hidden="true" className="c-step-chev" />
       </button>
+      {readOnlyProject && <p className="c-meta">Project commands run with a read-only view of the project. Pi can use its file-editing tools for persistent changes; configured scripts can request approval.</p>}
+      {isStaleEditFailure(s) && <p className="c-meta">The file changed while you were reviewing it. Your newer changes were kept; ask Pi to propose the edit again.</p>}
       {open && (<div className="c-step-out">
         {s.truncated && <p className="c-meta">Earlier output not shown</p>}
         <pre>{s.output}</pre>
@@ -100,7 +109,7 @@ export function StepList({ steps }: { steps: TurnStep[] }) {
 
 /** A finished turn's steps as one line ("Thought for 12 s · 6 tools") that opens them. */
 export function FoldedSteps({ steps }: { steps: TurnStep[] }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => steps.some((step) => isReadOnlyCommandFailure(step) || isStaleEditFailure(step)));
   return (
     <div className="c-steps-fold">
       <button type="button" className="c-steps-sum" aria-expanded={open} onClick={() => setOpen(!open)}>

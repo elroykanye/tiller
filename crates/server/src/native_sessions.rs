@@ -1331,7 +1331,11 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 run.chat_id == id && (super::run_queue::working(&run.status) || run.cleanup_unknown)
             })
             || !data.chats.iter().any(|chat| {
-                chat.id == id && !chat.archived && !chat.busy && chat.pending_attempt.is_none()
+                chat.id == id
+                    && !chat.archived
+                    && !chat.busy
+                    && chat.pending_attempt.is_none()
+                    && chat.imported_interruption.is_none()
             })
         {
             return;
@@ -1738,6 +1742,10 @@ async fn addressed_command(
             return None;
         }
         if super::teams::active_lane_claim(app, id).ok()?.as_deref() != Some(claim.as_str()) {
+            return None;
+        }
+        if matches!(session.cwd.try_exists(), Ok(false)) {
+            let _ = super::teams::block_missing_lane_folder(app, id, &claim);
             return None;
         }
         if !admissions_allow_launch(&registry, id, &mail.join("recovery")).ok()? {
@@ -2436,7 +2444,7 @@ pub(super) async fn stop_owner(
             State(app),
             Path(chat),
             headers,
-            Json(super::ChatTurnStop { turn_id }),
+            Json(super::ChatTurnStop { turn_id, expected_dispatch_id: None }),
         )
         .await;
     }

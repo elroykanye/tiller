@@ -93,6 +93,11 @@ describe('TeamBoard header', () => {
 });
 
 describe('lanes', () => {
+  it('makes the scrollable manager and lane columns keyboard focusable', () => {
+    setup();
+    expect(screen.getByRole('region', { name: 'Manager' })).toHaveAttribute('tabindex', '0');
+    expect(col('Platform')).toHaveAttribute('tabindex', '0');
+  });
   it('each lane shows its state word, model, environment, deadline and budget', () => {
     setup();
     const p = col('Platform');
@@ -120,6 +125,13 @@ describe('lanes', () => {
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'pause_lane', laneId: 'ln-platform' });
     await userEvent.click(screen.getByRole('button', { name: 'Resume Review' }));
     expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_lane', laneId: 'ln-review' });
+  });
+  it('offers Resume on a lane that failed before a session started', async () => {
+    const t = team();
+    t.lanes[0].state = 'interrupted'; t.lanes[0].taskId = null; t.lanes[0].session = null; t.lanes[0].mailSlot = null;
+    const { props } = setup({ team: t });
+    await userEvent.click(screen.getByRole('button', { name: `Resume ${t.lanes[0].name}` }));
+    expect(props.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_lane', laneId: t.lanes[0].id });
   });
   it('the name and the settings button select the lane for the lane panel', async () => {
     const { props } = setup({ selectedLaneId: 'ln-data' });

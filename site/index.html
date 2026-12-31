@@ -3,70 +3,71 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tiller</title>
-  <meta name="description" content="Tiller is a Linux desktop app that runs the Pi coding agent against your Git projects, alone or as a small team.">
+  <meta name="description" content="Tiller is a Linux desktop app for working with the Pi coding agent, your projects, and teams of agents.">
+  <title>Tiller — a desktop for Pi</title>
   <link rel="icon" href="tiller.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-  <h1><img src="tiller.svg" alt="" width="22" height="22"> Tiller</h1>
-  <p>
-    A Linux desktop app that runs the <a href="https://pi.dev">Pi</a> coding agent against your Git projects.
-    Version 0.2.0, Ubuntu 24.04, MIT licence.
-    <a href="https://github.com/elroykanye/tiller">Source</a> ·
-    <a href="https://github.com/elroykanye/tiller/releases/latest">Download</a> ·
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <a class="brand" href="#top"><img src="tiller.svg" alt="" width="25" height="25"> Tiller</a>
+  <nav aria-label="Main navigation">
+    <a href="#how-it-works">How it works</a>
     <a href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md">User guide</a>
-  </p>
+    <a href="https://github.com/elroykanye/tiller">GitHub</a>
+  </nav>
+</header>
+<main id="main">
+  <section class="hero" id="top">
+    <div class="hero-copy">
+      <p class="eyebrow">A Linux desktop app for Pi</p>
+      <h1>Your projects.<br>Your agents.<br>One place to work.</h1>
+      <p class="intro">Open a folder, pick a model and talk through the work. Tiller brings Pi's chats, tools and agent teams into a desktop workspace.</p>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/elroykanye/tiller/releases/latest">Download Tiller <span aria-hidden="true">↗</span></a>
+        <a class="button secondary" href="https://github.com/elroykanye/tiller/blob/main/docs/USER-GUIDE.md">Read the guide <span aria-hidden="true">→</span></a>
+      </div>
+      <p class="detail">Ubuntu 24.04 · amd64 and arm64 · MIT licensed</p>
+    </div>
+    <figure class="screen hero-screen">
+      <img src="screenshots/home.png" alt="Tiller's chat home, showing a project, model and permission mode" width="1360" height="860">
+      <figcaption>Start a chat in a project, or without a folder.</figcaption>
+    </figure>
+  </section>
 
-  <h2>What it does</h2>
-  <p>
-    You open a project folder and talk to a model about it. Pi reads the code, edits files and runs your
-    checks. It can read files elsewhere on your computer, but not keys, sign-ins or other secrets, and it edits
-    and runs commands only in that folder and folders you grant; commands run in a Bubblewrap sandbox. You
-    watch each step as it happens, read the diff, and leave comments on lines.
-  </p>
-  <img src="screenshots/home.png" alt="The chats screen: task list on the left, a composer with folder, model and mode on the right" width="1360" height="860">
+  <section class="section overview" id="how-it-works">
+    <div class="section-heading"><p class="eyebrow">The workspace</p><h2>From one chat to a team.</h2></div>
+    <div class="overview-copy">
+      <p>Start with a chat. Pi can read your files, propose edits and run checks; Tiller shows the conversation and tool activity as they happen. Open the diff to review changes, or use the project terminal yourself.</p>
+      <p>For larger jobs, add a manager and lanes. Give each lane a role and a model, follow their work on the board, and decide which actions need your approval.</p>
+    </div>
+  </section>
+  <figure class="screen board-screen">
+    <img src="screenshots/board.png" alt="Tiller's team board with a manager, build lane and review lane" width="1360" height="560" loading="lazy">
+    <figcaption>The board brings the manager and lanes together in one view.</figcaption>
+  </figure>
 
-  <p>
-    For bigger jobs you can start a team: one manager chat that plans, and a few lanes that each work in
-    their own Git worktree with their own model. You choose, per kind of action, what the manager may do
-    on its own: merge, push, write to a live system, message someone. Anything else comes to you as a
-    decision.
-  </p>
-  <img src="screenshots/board.png" alt="The team board: the manager and one column per lane, with state, model and spend" width="1360" height="560" loading="lazy">
+  <section class="section features" aria-label="Working with Tiller">
+    <article><span class="number">01</span><h3>Use your models</h3><p>Sign in with ChatGPT or Claude, or add an API key for a provider supported by Pi. Choose a model for each chat or lane.</p></article>
+    <article><span class="number">02</span><h3>Bring your tools</h3><p>Connect MCP servers and project resources through Settings. Project permissions control what agents can use.</p></article>
+    <article><span class="number">03</span><h3>Keep your place</h3><p>Return to chats and drafts, inspect the session history, and see context and usage as work continues.</p></article>
+  </section>
 
-  <p>
-    Models: a ChatGPT or Claude subscription (Claude goes through the official Claude Code CLI), or an API
-    key for any provider Pi supports. Keys are kept in your desktop keyring. MCP servers can be added;
-    local ones run in the same sandbox.
-  </p>
+  <section class="section install" id="install">
+    <div class="section-heading"><p class="eyebrow">Get started</p><h2>Install Tiller.</h2></div>
+    <div>
+      <p>Download the <code>.deb</code> for your architecture, open it with your package installer, then sign in under <strong>Settings → Accounts</strong>.</p>
+      <p>Pi and Node.js are included. To use Claude, install the <a href="https://code.claude.com/docs/en/setup">Claude Code CLI</a> too.</p>
+      <div class="text-links"><a href="https://github.com/elroykanye/tiller/releases/latest">Latest release ↗</a><a href="https://github.com/elroykanye/tiller/blob/main/docs/INSTALL.md">Installation and verification →</a></div>
+    </div>
+  </section>
 
-  <h2>Install</h2>
-<pre>sudo apt install ./tiller_0.2.0_amd64.deb</pre>
-  <p>
-    Take the <code>.deb</code> for amd64 or arm64 from the
-    <a href="https://github.com/elroykanye/tiller/releases/latest">release page</a>. Each package has
-    build provenance you can check with <code>gh attestation verify</code>. Open Tiller, go to
-    Settings and then Accounts to sign in, then add a project.
-    <a href="https://github.com/elroykanye/tiller/blob/main/docs/INSTALL.md">Install notes</a>.
-  </p>
-
-  <h2>Not there yet</h2>
-  <ul>
-    <li>Local MCP servers started from a script file (<code>python3 server.py</code>) don't launch. The fix is on a branch under review.</li>
-    <li>Gaming mode and the update check are placeholders.</li>
-    <li>Files can only be attached from your home folder or <code>/tmp</code>.</li>
-    <li>It is a preview. Expect rough edges and please <a href="https://github.com/elroykanye/tiller/issues">file issues</a>.</li>
-  </ul>
-
-  <h2>More</h2>
-  <p>
-    <a href="https://github.com/elroykanye/tiller/blob/main/CHANGELOG.md">Changelog</a> ·
-    <a href="https://github.com/elroykanye/tiller/blob/main/docs/DEVELOPMENT.md">Building from source</a> ·
-    <a href="https://github.com/elroykanye/tiller/blob/main/CONTRIBUTING.md">Contributing</a> ·
-    <a href="https://github.com/elroykanye/tiller/blob/main/SECURITY.md">Security</a>
-  </p>
+  <section class="note">
+    <h2>Still a preview</h2>
+    <p>Tiller is under active development and has rough edges. If you run into one, <a href="https://github.com/elroykanye/tiller/issues">tell us on GitHub</a>. The <a href="https://github.com/elroykanye/tiller/blob/main/CHANGELOG.md">changelog</a> tracks what's shipped.</p>
+  </section>
 </main>
+<footer><span>Made for working with <a href="https://pi.dev">Pi</a>.</span><span><a href="https://github.com/elroykanye/tiller">Source</a><a href="https://github.com/elroykanye/tiller/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/elroykanye/tiller/blob/main/SECURITY.md">Security</a></span></footer>
 </body>
 </html>

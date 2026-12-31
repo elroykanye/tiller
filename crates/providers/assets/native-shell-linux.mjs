@@ -34,6 +34,7 @@ export function createLinuxCommand(sdk){
       TILLER_COMMAND_ROOTS:JSON.stringify(call?.roots??[])};
     if(call?.git){
       env.TILLER_LOCAL_GIT=JSON.stringify(call.git);
+      if(call.gitSource && !call.git.root)env.TILLER_GIT_SOURCE=call.gitSource;
       args.push('--tiller-project','/usr/bin/python3','-I','-S','/run/tiller-local-git.py');
     }else{
       args.push('--tiller-project','/usr/bin/bash','--noprofile','--norc','-c',command);

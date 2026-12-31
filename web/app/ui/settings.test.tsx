@@ -113,6 +113,18 @@ describe('Settings sections', () => {
     expect(screen.getByRole('tabpanel')).toHaveClass('c-settings-body');
   });
 
+  it('starts a newly selected section at the top without moving the navigation', async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<CalmSettings theme="light" onTheme={() => {}} />);
+    const navigation = screen.getByRole('tablist', { name: 'Settings sections' }).closest('.c-settings-nav') as HTMLElement;
+    navigation.scrollTop = 80;
+    screen.getByRole('tabpanel').scrollTop = 250;
+    await user.click(screen.getByRole('tab', { name: 'Accounts' }));
+    expect(screen.getByRole('tabpanel', { name: 'Accounts' }).scrollTop).toBe(0);
+    expect(navigation.scrollTop).toBe(80);
+  });
+
   it('moves between sections with the arrow keys', async () => {
     serve();
     const user = open('Models');

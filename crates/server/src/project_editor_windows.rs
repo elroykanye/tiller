@@ -171,3 +171,39 @@ pub(crate) fn save_editor_file(
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn editor_keeps_newer_changes_and_the_original_line_endings() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let path = root.join("notes.txt");
+        fs::write(&path, "first\r\nsecond\r\n").unwrap();
+        let old = editor_file(&root, "notes.txt").unwrap();
+        fs::write(&path, "newer\r\n").unwrap();
+        assert!(matches!(
+            save_editor_file(&root, "notes.txt", &old.version, "stale\r\n"),
+            Err(EditorError::Conflict)
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "newer\r\n");
+        let current = editor_file(&root, "notes.txt").unwrap();
+        assert!(save_editor_file(&root, "notes.txt", &current.version, "wrong\n").is_err());
+        save_editor_file(&root, "notes.txt", &current.version, "saved\r\n").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "saved\r\n");
+    }
+
+    #[test]
+    fn editor_rejects_hard_links_and_parent_paths() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        fs::write(root.join("original.txt"), "original").unwrap();
+        fs::hard_link(root.join("original.txt"), root.join("alias.txt")).unwrap();
+        assert!(editor_file(&root, "alias.txt").is_err());
+        assert!(editor_file(&root, "../original.txt").is_err());
+        assert_eq!(fs::read_to_string(root.join("original.txt")).unwrap(), "original");
+    }
+}

@@ -20,7 +20,11 @@ fn profile_for(
     let base = xdg
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".local/share")))
+        .or_else(|| {
+            home.map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(".local/share"))
+        })
         .ok_or("Set HOME or XDG_DATA_HOME to store the Tiller workspace.")?;
     Ok(base.join("tiller"))
 }
@@ -86,6 +90,12 @@ mod tests {
             PathBuf::from("/home/person/.local/share/tiller")
         );
         assert!(profile_for(None, None, None, None).is_err());
+        assert!(profile_for(Some("relative".into()), None, None, None).is_err());
+        assert!(profile_for(Some("".into()), Some("relative".into()), None, None).is_err());
+        assert_eq!(
+            profile_for(Some("relative".into()), Some("/data".into()), None, None).unwrap(),
+            PathBuf::from("/data/tiller")
+        );
     }
 
     #[cfg(target_os = "macos")]

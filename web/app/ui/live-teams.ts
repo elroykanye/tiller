@@ -83,6 +83,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? readError;
   const observedStopTurns = useRef<Record<string, string>>({});
+  const sentSoloRequests = useRef<Record<string, string>>({});
   const observedRunStops = useRef<Record<string, { runId: string; generation: string; turnId: string }>>({});
   const retryInFlight = useRef(new Map<string, Promise<void>>());
   const acceptedRetries = useRef(new Map<string, Set<string>>());
@@ -156,8 +157,15 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
     const mine = ++r.next;
     r.boardOut = true;
     let snap: Snapshot;
+    let folderlessState: Awaited<ReturnType<NonNullable<TeamsClient['chats']>>> | undefined;
     try {
-      snap = await client.snapshot(project);
+      if (project) {
+        snap = await client.snapshot(project);
+      } else {
+        if (!client.chats) throw new Error('This engine cannot read chats without a project.');
+        folderlessState = await client.chats();
+        snap = { cursor: 0, teams: [], templates: [], soloTasks: [] };
+      }
     } catch (err) {
       if (mine > r.published) setError(err instanceof Error ? err.message : String(err));
       return;
@@ -192,7 +200,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         (read) => setSolos((all) => ({ ...all, [solo.id]: read })))) : []),
       // PA's own chat is left out: PA has one way in, its side panel (Manager, 7 Dec). The engine names it by id in the saved
       // PA configuration; a chat merely titled "PA" stays.
-      ...(client.chats ? [readOne('loose-chats', async () => ({ ...(await client.chats!()), pa: client.paChatId ? await client.paChatId().catch(() => null) : null }), (read) => setLoose({
+      ...(client.chats ? [readOne('loose-chats', async () => ({ ...(folderlessState ?? await client.chats!()), pa: client.paChatId ? await client.paChatId().catch(() => null) : null }), (read) => setLoose({
         chats: read.chats.filter((c) => !c.project_id && !c.archived && c.id !== read.pa), runs: read.runs.filter((r) => !r.project_id),
         modes: Object.fromEntries(read.chats.map((c) => [c.id, c.mode])),
         models: Object.fromEntries(read.chats.map((c) => {
@@ -284,12 +292,16 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
   // A solo task talks to its run’s chat. Later turns have their own writer after the original run ends.
   const soloOf = (taskId: string): SoloTask | undefined => state.current.snapshot?.soloTasks?.find((s) => s.id === taskId);
   const sendSolo = async (solo: SoloTask, text: string) => {
-    await settled(solo.chatId);
-    const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
     if (!client.sendChat) throw new Error('This engine cannot send to a solo task.');
-    if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
-    await intent(`solo|${solo.id}|${text}`, (request_id) => client.sendChat!(solo.chatId,
-      { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id, recovery_run_id: solo.id }));
+    delete observedStopTurns.current[solo.id];
+    await intent(`solo|${solo.id}|${text}`, async (request_id) => {
+      sentSoloRequests.current[solo.id] = request_id;
+      await settled(solo.chatId);
+      const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
+      if (!model) throw new Error('This task has not been read yet. Try again in a moment.');
+      return client.sendChat!(solo.chatId,
+        { text, chat_model: model, run_model: model, mode: 'Build', auto: true, manual: false, request_id, recovery_run_id: solo.id });
+    });
   };
 
   const looseOf = (taskId: string): Chat | undefined =>
@@ -339,6 +351,11 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       if (loose) return stopChatWriter('no-project', loose.id);
       const solo = soloOf(taskId);
       if (solo) {
+        const request = sentSoloRequests.current[taskId];
+        if (request && client.stopChatRequest) {
+          await client.stopChatRequest(solo.chatId, request);
+          return;
+        }
         const turn = observedStopTurns.current[taskId];
         if (turn && client.stopChatTurn) {
           await client.stopChatTurn(solo.chatId, turn);
@@ -347,6 +364,10 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         const run = observedRunStops.current[taskId];
         if (run && run.runId === solo.id && client.stopRunTurn) {
           await client.stopRunTurn(run.runId, run.generation, run.turnId);
+          return;
+        }
+        if (solo.initialGeneration && !state.current.solos[solo.id]?.chatBusy && ['Queued', 'Running', 'Checking', 'Delivering'].includes(solo.status) && client.stopInitialRun) {
+          await client.stopInitialRun(solo.id, solo.initialGeneration);
           return;
         }
         // Starting, run-owned and unknown turns remain fail-closed until they have a safe cancellation boundary.
@@ -358,6 +379,12 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       const epoch = state.current.natives[r.sessionId]?.owner?.epoch;
       if (!epoch) throw new Error('No running writer to stop.');
       await client.stop(r.projectId, r.sessionId, epoch);
+    }),
+    onStopSending: (taskId) => post(async () => {
+      const solo = soloOf(taskId);
+      const request = sentSoloRequests.current[taskId];
+      if (!solo || !request || !client.stopChatRequest) throw new Error('This send cannot be stopped yet.');
+      await client.stopChatRequest(solo.chatId, request);
     }),
     live: async (taskId) => {
       const chat = looseOf(taskId)?.id ?? soloOf(taskId)?.chatId;
@@ -373,7 +400,7 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       const loose = looseOf(taskId);
       const chatId = solo?.chatId ?? loose?.id;
       if (!chatId || chatId !== recovery.chatId || !client.replyAction) throw new Error('This recovery choice changed. Refresh and try again.');
-      await client.replyAction(chatId, { action: 'continue_without_replay', expected_dispatch_id: recovery.dispatchId });
+      await client.replyAction(chatId, recovery.imported ? { action: 'acknowledge_imported_interruption', expected_id: recovery.dispatchId } : { action: 'continue_without_replay', expected_dispatch_id: recovery.dispatchId });
     }),
     onRetry: (taskId, shownIdentity) => {
       if (shownIdentity && acceptedRetries.current.get(taskId)?.has(shownIdentity)) return Promise.resolve();
@@ -389,15 +416,21 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
         if (shownIdentity && shownIdentity !== currentIdentity)
           throw new Error('The retry target changed. Refresh before trying again.');
         const identity = shownIdentity ?? currentIdentity ?? undefined;
+        delete sentSoloRequests.current[taskId];
+        delete observedStopTurns.current[taskId];
         if (state.current.solos[solo.id]?.replyRetryEligible) {
+          const stopNonce = identity ? newRequestId() : undefined;
+          if (stopNonce) sentSoloRequests.current[taskId] = `retry:${identity}:${stopNonce}`;
           await settled(solo.chatId);
           const model = modelOf(solo.chatId)?.model ?? state.current.solos[solo.id]?.model;
           if (!model || !client.replyAction) throw new Error('This chat cannot retry the saved reply yet.');
-          await client.replyAction(solo.chatId, { action: 'retry', model, ...(identity ? { expected_retry_identity: identity } : {}) });
+          await client.replyAction(solo.chatId, { action: 'retry', model, ...(identity ? { expected_retry_identity: identity, stop_nonce: stopNonce } : {}) });
         } else {
           if (!state.current.solos[solo.id]?.initialRetryEligible || !client.retryInitialRun)
             throw new Error('This task does not have a confirmed outcome that can be retried.');
-          if (identity) await client.retryInitialRun(project, solo.id, identity);
+          const stopNonce = identity ? newRequestId() : undefined;
+          if (stopNonce) sentSoloRequests.current[taskId] = `retry:${identity}:${stopNonce}`;
+          if (identity) await client.retryInitialRun(project, solo.id, identity, stopNonce);
           else await client.retryInitialRun(project, solo.id);
         }
         if (identity) {
@@ -433,6 +466,14 @@ export function useLiveTeams(project: string, client: TeamsClient, opts: { pollM
       return started.runId;
     }),
     onAnswer: (taskId, cardId, answer) => post(async () => {
+      const solo = state.current.solos[taskId];
+      const approval = solo?.nativeApprovals?.find((item) => item.id === cardId && item.session === solo.nativeSession?.sessionId);
+      if (approval && solo.nativeSession) {
+        if (!['Allowed', 'Allow once', 'Rejected', 'Deny'].includes(answer)) throw new Error('Choose Allow or Reject for this request.');
+        await client.answerEdit(solo.nativeSession.projectId, approval.session, approval.id,
+          { epoch: approval.epoch, approved: answer === 'Allowed' || answer === 'Allow once' });
+        return;
+      }
       const { team } = find(taskId);
       const item = team.inbox.find((i) => i.id === cardId);
       if (item) {

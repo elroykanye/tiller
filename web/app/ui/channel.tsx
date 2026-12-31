@@ -5,7 +5,7 @@ import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react
 import type { Letter, NativeSessionInspection, Team } from '../../lib/teams-api';
 import { request } from '../../lib/runner';
 import { threadsFor, type Thread } from './channel-thread';
-import { channelRows } from './channel-fold';
+import { channelRows, isTeamTraffic } from './channel-fold';
 import { Icon } from './team-icons';
 import { isToolPlaceholder, ReplyText } from './channel-text';
 import { MessageMarkdown } from './message-markdown';
@@ -76,7 +76,7 @@ function useThreads(team: Team): Map<string, Thread & { target: Target }> {
     const inspected = read[session];
     if (!inspected) continue;
     const mine = team.channel.filter((l) => l.from === 'human' && targetOf(team, l.to)?.session === session);
-    const posted = new Set(team.channel.filter((l) => l.from === session && l.entryId).map((l) => l.entryId!));
+    const posted = new Set(team.channel.filter((l) => l.from === session && l.entryId && !isTeamTraffic(team, l)).map((l) => l.entryId!));
     for (const [id, thread] of threadsFor(mine, inspected, posted)) out.set(id, { ...thread, target });
   }
   return out;
@@ -111,7 +111,6 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   // to reflect on the UI"). `seen` counts your letters with these words when it was sent, so a repeat waits for a new one.
   const [pending, setPending] = useState<{ text: string; at: string; seen: number } | null>(null);
   const sameWords = (text: string) => team.channel.filter((l) => l.from === 'human' && l.text === text).length;
-  const rows = channelRows({ ...team, channel: team.channel.filter((l) => !isPlanStop(l)) });
   const plan = team.plan && !team.plan.approved ? team.plan : null;
   const planKey = plan ? `${team.id}:${plan.revision}` : null;
   const sentApproval = useRef<string | null>(null);
@@ -126,6 +125,9 @@ export function TeamChannel({ team, dispatch, prefill, onChangeModel, onOpenMana
   const box = useRef<HTMLOListElement>(null);
   const stick = useRef(true);
   const threads = useThreads(team);
+  // Direct answers are shown under the human message, not duplicated in folded team traffic.
+  const directReplies = new Set([...threads.values()].flatMap((thread) => thread.replies.map((reply) => `${thread.target.session}:${reply.entry}`)));
+  const rows = channelRows({ ...team, channel: team.channel.filter((l) => !isPlanStop(l) && !(isTeamTraffic(team, l) && l.entryId && directReplies.has(`${l.from}:${l.entryId}`))) });
   const lastMine = [...team.channel].reverse().find((l) => l.from === 'human');
   const replyCount = [...threads.values()].reduce((n, t) => n + t.replies.length + (t.working ? 1 : 0), 0);
 

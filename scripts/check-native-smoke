@@ -63,7 +63,7 @@ env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR \
     done
     echo "check-native-smoke: test keyring on the private bus (pid $keyring)" >&2
     status=0
-    cargo test --locked -p tiller-desktop --test native-smoke "$@" || status=$?
+    cargo test --locked -p tiller-desktop --no-default-features --features legacy-shell --test native-smoke "$@" || status=$?
     kill "$keyring" 2>/dev/null || true
     exit "$status"
   ' sh "$scratch" "$@"

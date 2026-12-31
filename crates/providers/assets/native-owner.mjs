@@ -173,6 +173,13 @@ export default function nativeOwner(pi) {
     lease.setActivity({tool:tools.at(-1)?.name??null,active_tools:tools.slice(0,64),active_tool_count:tools.length,
       model:ctx.model?.id,context:usage?{tokens:usage.tokens,window:usage.contextWindow,percent:usage.percent}:null,updated_ms:Date.now()});
   }
+  function saveContext(ctx){
+    const context=ctx.getContextUsage();
+    lease.saveContext({tokens:context?.tokens??null,window:context?.contextWindow??ctx.model?.contextWindow??null,percent:context?.percent??null,model:ctx.model?.id??null,at:Date.now()});
+  }
+  // Pi deliberately reports an unknown token count immediately after compaction:
+  // the last model usage was measured before the conversation was shortened.
+  pi.on('session_compact',(_,ctx)=>{activity(ctx);saveContext(ctx);});
   pi.on('before_agent_start',event=>{
     let task=event.prompt || '';
     const prefix=[assignmentHeader,notificationHeader,reviewHeader].find(header=>task.startsWith(header));
@@ -193,8 +200,7 @@ export default function nativeOwner(pi) {
   pi.on('agent_settled',(_,ctx)=>{
     const metadata=JSON.parse(readFileSync(join(lease.dir,'session.json'),'utf8'));
     const usage=sessionUsage(ctx.sessionManager.getEntries(),metadata.origin?.entry);
-    const context=ctx.getContextUsage();
-    lease.saveContext({tokens:context?.tokens??null,window:context?.contextWindow??ctx.model?.contextWindow??null,percent:context?.percent??null,model:ctx.model?.id??null,at:Date.now()});
+    saveContext(ctx);
     if(usage)lease.saveUsage({...usage,model:ctx.model?.id,at:Date.now()});
     activeTools.clear();
     lease.setActivity({task:null,tool:null,active_tools:[],active_tool_count:0});lease.setBusy(false);});
@@ -214,8 +220,8 @@ export default function nativeOwner(pi) {
         autoEdits=authorization.auto_edits===true;
         approvalContext=authorization.approval_context;
         grant=authorization.root;
-        if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName)&&authorization.command_roots?.length)
-          commandRoots.set(event.toolCallId,authorization.command_roots);
+        if(['bash','git_stage','git_commit','git_inspect'].includes(event.toolName))
+          commandRoots.set(event.toolCallId,{roots:authorization.command_roots??[],gitSource:authorization.git_source});
       }catch(error){
         pi.appendEntry(error.tillerTransport ? 'tiller.authorization-unavailable' : 'tiller.permission-denied',
           {tool:event.toolName,call:event.toolCallId});
@@ -228,8 +234,11 @@ export default function nativeOwner(pi) {
       const id=randomUUID();
       const detail=event.toolName==='bash' ? event.input.command : JSON.stringify(event.input);
       const contextDetail=event.toolName==='script_run' && approvalContext ? '\nExecutable: '+approvalContext.pin.executable+'\nSHA-256: '+approvalContext.pin.sha256+'\nKeys: '+JSON.stringify(approvalContext.pin.keys) : approvalContext ? '\nLockfile SHA-256: '+approvalContext.sha256+'\nArchives: '+approvalContext.archives+'\nPackages: '+JSON.stringify(approvalContext.packages)+(approvalContext.morePackages?' (more in package-lock.json)':'') : '';
+      const commandScope=event.toolName==='bash'
+        ? (dockerImage?'\nChanges inside the container will not be saved to the project.':'\nThe project is read-only for this command. Use file edits to make persistent changes.')
+        : '';
       const payload={version:1,id,session:ctx.sessionManager.getSessionId(),entry,epoch:lease.epoch,
-        tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,approval_context:approvalContext,patch:'Approve '+event.toolName+':\n'+detail+contextDetail,requested_ms:Date.now()};
+        tool:event.toolName,call:event.toolCallId,path:'.',input:event.input,approval_context:approvalContext,patch:'Approve '+event.toolName+':\n'+detail+contextDetail+commandScope,requested_ms:Date.now()};
       const decision=await askApproval(payload,ctx);
       if(decision!=='approved'){
         pi.appendEntry('tiller.permission-denied',{tool:event.toolName,call:event.toolCallId,decision:id,reason:decision});
@@ -237,7 +246,8 @@ export default function nativeOwner(pi) {
           const reason=decision==='expired'?'The script approval expired. Ask to run it again to receive a new request.':decision==='interrupted'?'The script request was interrupted. Ask to run it again when ready.':'You denied this script request. It was not run.';
           return {block:true,reason};
         }
-        return {block:true,reason:'Command denied or approval expired.'};
+        const reason=decision==='expired'?'The command approval expired. Ask to run it again for a new request.':decision==='interrupted'?'The command request was interrupted. Ask to run it again when ready.':'You denied this command. It was not run.';
+        return {block:true,reason};
       }
     }
     if(!edit)return;

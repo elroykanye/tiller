@@ -63,6 +63,23 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
       .catch((problem: unknown) => { if (live) setError(problem instanceof Error ? problem.message : String(problem)); });
     return () => { live = false; };
   }, [chat, round, action]);
+  const hasActiveTask = !!tasks?.some((task) => task.phase === 'starting' || task.phase === 'running');
+  useEffect(() => {
+    if (!chat || !hasActiveTask || action?.pending) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const value = await boundedSettingsRead<{ tasks: Task[] }>(`chats/${encodeURIComponent(chat)}/background`);
+        if (live) setTaskList({ chat, round, action, tasks: value.tasks });
+      } catch {
+        // Keep the last known state and retry; the manual refresh still reports errors.
+      }
+      if (live) timer = setTimeout(() => void refresh(), 1_000);
+    };
+    timer = setTimeout(() => void refresh(), 1_000);
+    return () => { live = false; clearTimeout(timer); };
+  }, [chat, round, action, hasActiveTask]);
   const act = async (body: object, operation: 'start' | 'stop' | 'output', id?: string) => {
     if (!chat || outputBusy || actions.get(chat)?.pending) return;
     const epoch = current.current.epoch;
@@ -95,7 +112,7 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
     {chat && !tasks && !error && !action?.pending && <p className="c-meta">Reading tasks…</p>}
     {tasks?.length === 0 && <p className="c-meta">No background tasks for this chat.</p>}
     {tasks?.map((task) => <section key={task.task_id} aria-label={task.script}>
-      <p><code>{task.script}</code> · {phaseLabel(task.phase)} · {formatElapsed(task.elapsed_ms)}{task.status ? ` · ${task.status.stopped ? 'Stopped' : task.status.success ? 'Succeeded' : `Exit ${task.status.code ?? 'unknown'}`}` : ''}</p>
+      <p><code>{task.script}</code> · {phaseLabel(task.phase)}{task.phase === 'unknown' ? '' : ` · ${formatElapsed(task.elapsed_ms)}`}{task.status ? ` · ${task.status.stopped ? 'Stopped' : task.status.success ? 'Succeeded' : `Exit ${task.status.code ?? 'unknown'}`}` : ''}</p>
       {task.warning && <p role="status" className="c-meta">{task.warning}</p>}
       <Actions><Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'output', task_id: task.task_id }, 'output', task.task_id)}>{output?.chat === chat && output.id === task.task_id ? 'Refresh output' : 'Show output'}</Button>
       {(task.phase === 'starting' || task.phase === 'running') && <Button variant="default" type="button" disabled={busy} onClick={() => setStopping({ chat, id: task.task_id })}>Stop</Button>}</Actions>

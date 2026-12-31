@@ -49,6 +49,7 @@
 .c-lane > * { flex: none; }
 .c-lane::-webkit-scrollbar { width: 6px; }
 .c-lane::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 3px; }
+.c-lane:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
 .c-lane-mgr { flex: 0 0 290px; max-width: none; background: color-mix(in srgb, var(--teal) 6%, var(--surface)); }
 .c-lane[data-selected='true'] { box-shadow: inset 0 0 0 1.5px var(--teal); background: var(--surface); }
 .c-lane[data-drop='true'] { box-shadow: inset 0 0 0 1px var(--teal); background: var(--teal-soft); }
@@ -127,8 +128,8 @@ button.c-lname:hover { color: var(--teal); }
 
 /* team channel (proto .chan 412-425/550/601-603/707-709) */
 .c-chan { /* The main conversation (Manager, frames 258 and 112): a third of the window by default so the board above stays usable, resizable from .c-chan-edge into --chan-h. */ position: relative; border-top: 1px solid var(--line); background: var(--surface); display: grid; grid-template-rows: auto 1fr auto; height: var(--chan-h, clamp(200px, 32vh, 400px)); min-height: 0;
-  /* A saved or dragged height never takes the lanes' room: they keep 300px (preview 3245ba7 cut the cards to about 120px). */
-  max-height: max(120px, calc(100cqh - 300px)); }
+  /* Keep room for both the board and the conversation, including short windows. */
+  max-height: min(100cqh, max(160px, calc(100cqh - clamp(110px, 42cqh, 300px)))); }
 .c-chan-edge { /* The resize grip on the channel's top border. */ position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: row-resize; z-index: 2; }
 .c-chan-edge:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; }
 .c-chan[data-min='true'] { height: 36px; }
@@ -136,8 +137,8 @@ button.c-lname:hover { color: var(--teal); }
 .c-chan-h { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; font-weight: 600; font-size: 12.5px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .c-chan-h em { font-weight: 400; color: var(--ink-3); font-style: normal; font-size: 12px; }
 .c-chan-h > button { margin-left: auto; }
-.c-msgs { overflow: auto; padding: 8px 16px; display: flex; flex-direction: column; gap: 5px; background: var(--surface); }
-.c-msg { display: grid; grid-template-columns: 38px minmax(84px, 104px) minmax(0, 1fr); gap: 8px; font-size: 13px; color: var(--ink-2); padding: 4px 0; }
+.c-msgs { overflow: auto; padding: 10px 16px; display: flex; flex-direction: column; gap: 6px; background: var(--ground); }
+.c-msg { display: grid; grid-template-columns: 38px minmax(84px, 104px) minmax(0, 1fr); gap: 8px; font-size: 13px; color: var(--ink-2); padding: 8px 10px; background: var(--raised); border-radius: 10px; }
 .c-msg-body { min-width: 0; max-inline-size: 92ch; color: var(--ink-2); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
 .c-msg-body .c-markdown > * { margin: 0; }
 .c-msg-body .c-markdown > * + *, .c-msg-body > * + * { margin-top: .65em; }
@@ -189,14 +190,14 @@ button.c-lname:hover { color: var(--teal); }
 .c-chk small { display: block; color: var(--ink-3); font-size: 11.5px; }
 
 /* wizard (proto .wz 442-448/609/638, .wzb 449-462, .fld 287, .opts 289-293, .tpl 452-459, .lt 463-467, .au 468-476, .enf 477-478) */
-.c-wz { display: grid; grid-template-columns: 190px 1fr; min-height: 470px; }
-.c-wz-nav { padding: 12px 8px; border-right: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; gap: 2px; }
+.c-wz { display: grid; grid-template-columns: 190px 1fr; flex: 1 1 470px; min-height: 0; overflow: hidden; }
+.c-wz-nav { padding: 12px 8px; border-right: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; }
 .c-wz-nav button { display: flex; gap: 9px; align-items: center; text-align: left; padding: 7px 10px; border-radius: 8px; color: var(--ink-3); }
 .c-wz-nav button i { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line-strong); display: grid; place-items: center; font: 600 11px var(--sans); font-style: normal; flex: none; }
 .c-wz-nav button[aria-current='step'] { background: var(--sunk); color: var(--ink); }
 .c-wz-nav button[aria-current='step'] i { border-color: var(--teal); color: var(--teal); border-radius: 0; }
 .c-wz-nav button[data-done='true'] i { background: var(--teal-soft); border-color: transparent; color: var(--teal); border-radius: 0; }
-.c-wzb { padding: 16px 20px; max-height: 62vh; overflow: auto; }
+.c-wzb { padding: 16px 20px; min-height: 0; overflow: auto; }
 .c-wzb h3 { margin: 0 0 4px; font: 600 15px var(--sans); }
 .c-wzb > p, .c-wzb > fieldset > p { margin: 0 0 14px; color: var(--ink-3); font-size: 12.5px; }
 .c-wzb textarea { resize: none; height: 64px; font: 400 12.5px var(--mono); }
@@ -240,9 +241,9 @@ button.c-lname:hover { color: var(--teal); }
 .c-enf b { color: var(--ink); }
 .c-wz-sum { margin-right: auto; align-self: center; font-size: 12px; color: var(--ink-3); }
 .c-lp > .c-panel-head { /* prototype .panel-h: 40px with its border */ height: 40px; padding-block: 0; }
-.c-sheet:has(> .c-wz) { /* prototype team sheet: 940px, head, steps and footer flush to the edges */ width: min(940px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
-.c-sheet:has(> .c-wz) > .c-sheet-head { margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
-.c-sheet:has(> .c-wz) > .c-sheet-foot { /* prototype .sheet-f */ margin: 0; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface); }
+.c-sheet:has(> .c-wz) { /* Keep the actions visible while the selected step scrolls. */ width: min(940px, calc(100vw - 32px)); max-height: calc(93vh - 16px); padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.c-sheet:has(> .c-wz) > .c-sheet-head { flex: none; margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.c-sheet:has(> .c-wz) > .c-sheet-foot { flex: none; flex-wrap: wrap; margin: 0; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--surface); }
 .c-msg-fail { color: var(--red); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .c-msg-note { /* a tool call a model wrote as text (channel-text.tsx): said in words, quieter than the prose */ display: block; margin-top: 2px; color: var(--ink-3); font-size: 12px; }
 .c-msg-state { color: var(--ink-3); font-style: italic; }

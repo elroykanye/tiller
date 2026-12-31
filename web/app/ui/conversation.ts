@@ -5,8 +5,7 @@ import type { Chat, Run } from '../../lib/runner';
 import { readSteps, toolName, type TurnStep } from './steps';
 
 export type PermissionMode = LaneSpec['mode'];
-// The spec's names, the same as a chat's mode (TILLER-SPEC section 2; Manager, frame 112). ask_edits has no spec name: it
-// is an engine mode a lane may still carry, so it keeps its plain description.
+// Permission names are shared by chats and team lanes.
 export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: 'ask_edits', label: 'Ask before edits' },
   { value: 'allow_edits', label: 'Edit auto' },
@@ -32,11 +31,13 @@ export type ChatEntry =
 /** The permission a task runs under: the mode of the lane it is on, as the engine reports it. */
 /** Who a permission mode belongs to: a team lane (lane settings), or a chat of its own (POST /api/chats/{id} mode). */
 export type Policy = { mode: PermissionMode; lane: string; laneId: string; teamId: string; chatId?: never }
-  | { mode: 'allow_all' | 'allow_edits' | 'plan_first'; lane: string; chatId: string; laneId?: never; teamId?: never };
+  | { mode: 'allow_all' | 'allow_edits' | 'ask_edits' | 'plan_first'; lane: string; chatId: string; laneId?: never; teamId?: never };
 
 export interface Conversation {
   running: boolean;
-  unknownRecovery?: { chatId: string; dispatchId: string } | null;
+  /** An initial project run is still executing or checking. */
+  initialRunActive?: boolean;
+  unknownRecovery?: { chatId: string; dispatchId: string; imported?: boolean } | null;
   initialRetryEligible?: boolean;
   initialRetryIdentity?: string | null;
   replyRetryEligible?: boolean;
@@ -157,7 +158,7 @@ export function conversationFromRun(chat: Chat, runs: Run[]): Conversation {
   const usage = latest?.context_usage?.at(-1);
   const contextPercent = usage && usage.context_window && usage.context_tokens != null
     ? Math.round((usage.context_tokens / usage.context_window) * 100) : null;
-  return { running: chat.busy || (!!latest && ACTIVE.includes(latest.status)), unknownRecovery: !chat.busy && chat.pending_attempt?.local_cleanup_verified ? { chatId: chat.id, dispatchId: chat.pending_attempt.dispatch_id } : null, contextPercent, entries, model: latest?.model ?? null };
+  return { running: chat.busy || (!!latest && ACTIVE.includes(latest.status)), initialRunActive: !!latest && ACTIVE.includes(latest.status), unknownRecovery: !chat.busy && chat.imported_interruption ? { chatId: chat.id, dispatchId: chat.imported_interruption, imported: true } : !chat.busy && chat.pending_attempt?.local_cleanup_verified ? { chatId: chat.id, dispatchId: chat.pending_attempt.dispatch_id } : null, contextPercent, entries, model: latest?.model ?? null };
 }
 
 // The figure on a tool row's right (prototype .tool .rt), only from what Pi's result reported: the lines a Read returned

@@ -244,6 +244,33 @@ it('requires explicit trust before adding a local server', async () => {
   await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', { name: 'local', type: 'stdio', command: '/usr/bin/example', args: ['serve', '--stdio'], trusted: true }));
 });
 
+it('allows explicit read-only files or folders for a local server and rejects relative paths', async () => {
+  vi.mocked(request).mockReset().mockImplementation(async (path, body) => {
+    if (path === 'connectors' && body) return {} as never;
+    if (path === 'connectors') return { servers: {}, sign_in: {} } as never;
+    if (path === 'state') return { projects: [] } as never;
+    if (path === 'keys') return { keys: [] } as never;
+    return { approvals: [] } as never;
+  });
+  render(<McpSettings />);
+  await screen.findByRole('region', { name: 'MCP servers' });
+  choose('Transport', 'Local executable');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'local' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Executable' }), { target: { value: '/usr/bin/python3' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Arguments, one per line' }), { target: { value: '/srv/server.py' } });
+  fireEvent.click(screen.getByRole('switch', { name: 'I trust this executable' }));
+  const paths = screen.getByRole('textbox', { name: 'Extra files or folders, one per line' });
+  fireEvent.change(paths, { target: { value: 'relative/path' } });
+  expect(screen.getByText(/Enter up to 20 absolute or ~\/ paths/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add server' })).toBeDisabled();
+  fireEvent.change(paths, { target: { value: '/srv/modules\n~/shared data' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('connectors', {
+    name: 'local', type: 'stdio', command: '/usr/bin/python3', args: ['/srv/server.py'], trusted: true,
+    mounts: ['/srv/modules', '~/shared data'],
+  }));
+});
+
 it('saves the selected tools for a chosen project', async () => {
   vi.mocked(request).mockReset();
   vi.mocked(request).mockImplementation(async (path, body) => {
@@ -939,7 +966,12 @@ it('reports an unavailable keyring status instead of saying saved keys are missi
   });
   render(<McpSettings compact />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not check saved keys: Keyring unavailable');
-  expect(screen.getByText('Ready servers').closest('details')).toHaveAttribute('open');
+  const ready = screen.getByText('Ready servers');
+  expect(ready.closest('details')).not.toHaveAttribute('open');
+  const custom = screen.getByText('Add a custom server');
+  expect(custom.compareDocumentPosition(ready) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(ready);
+  expect(ready.closest('details')).toHaveAttribute('open');
   const row = screen.getByRole('region', { name: 'GitHub with a token' });
   expect(within(row).getByRole('switch', { name: 'Use GitHub with a token' })).toBeDisabled();
   expect(within(row).queryByText(/Save the GitHub/)).toBeNull();

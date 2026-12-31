@@ -9,7 +9,7 @@ import { formatTokens } from './teams-adapter';
 import type { TaskState } from './sample';
 
 export type LaneShown = 'running' | 'waiting' | 'queued' | 'paused' | 'pausing' | 'stopped' | 'interrupted' | 'idle';
-export type ManagerShown = 'running' | 'waiting' | 'paused' | 'planning' | 'plan_stopped' | 'stopped';
+export type ManagerShown = 'running' | 'idle' | 'starting' | 'unknown' | 'waiting' | 'paused' | 'planning' | 'plan_stopped' | 'stopped';
 
 export function gptUsage(budget: Budget): number {
   const providers = budget.providerUsage?.providers;
@@ -29,12 +29,12 @@ export const STATE_LABEL: Record<LaneShown, string> = {
   stopped: 'stopped', interrupted: 'interrupted',
 };
 export const MANAGER_LABEL: Record<ManagerShown, string> = {
-  paused: 'paused', waiting: 'waiting on you', running: 'working', planning: 'planning', plan_stopped: 'stopped · no plan', stopped: 'stopped',
+  paused: 'paused', waiting: 'waiting on you', running: 'working', idle: 'idle', starting: 'starting', unknown: 'status unavailable', planning: 'planning', plan_stopped: 'stopped · no plan', stopped: 'stopped',
 };
 /** The drawn symbol (DESIGN.md, Shapes) that goes with each lane state; always paired with its word. */
 export const LANE_SYMBOL: Record<LaneShown | ManagerShown, TaskState> = {
   running: 'running', waiting: 'needs', queued: 'queued', paused: 'paused', pausing: 'paused', stopped: 'stopped',
-  interrupted: 'stopped', idle: 'done', planning: 'queued', plan_stopped: 'stopped',
+  interrupted: 'stopped', idle: 'done', starting: 'queued', unknown: 'queued', planning: 'queued', plan_stopped: 'stopped',
 };
 export const CARD_LABEL: Record<TaskState, string> = {
   idle: 'Ready', needs: 'Needs you', running: 'Running', review: 'Ready to review', stopped: 'Stopped', done: 'Done', queued: 'Queued',
@@ -128,14 +128,13 @@ export function retryTaskReason(task: Task) {
   return task.progress || 'This task stopped.';
 }
 
-/** The next lane's spec, the same from every surface that adds one: the next free "Lane N", with the last lane's model and
- * token limit (or the manager's model and the team limit for a first lane), in a worktree, asking before edits. */
-export function nextLaneSpec(team: Team): LaneSpec {
+/** Use a worktree only when the open project has been verified to support one. */
+export function nextLaneSpec(team: Team, worktreeAvailable = false): LaneSpec {
   let n = 1;
   while (team.lanes.some((l) => l.name === `Lane ${n}`)) n++;
   const last = team.lanes[team.lanes.length - 1];
   return {
-    name: `Lane ${n}`, model: last?.model ?? team.managerModel, scope: '', environment: 'worktree', dockerImage: null,
+    name: `Lane ${n}`, model: last?.model ?? team.managerModel, scope: '', environment: worktreeAvailable ? 'worktree' : 'project', dockerImage: null,
     mode: 'ask_edits', dailyTokens: 0, deadline: null, showStatus: false,
   };
 }
@@ -147,8 +146,14 @@ export function laneDisplayState(lane: Lane, team: Team): LaneShown {
     case 'needs_you': return 'waiting';
     default:
       if (openInbox(team).some((i) => i.laneId === lane.id)) return 'waiting';
-      return lane.state === 'running' ? 'running' : 'idle';
+      return lane.state === 'running' || lane.session?.status === 'working' ? 'running' : 'idle';
   }
+}
+
+/** A failed setup with no session or claim can be started again after its settings are fixed. */
+export function laneCanResume(lane: Lane, shown: LaneShown): boolean {
+  return shown === 'paused' || shown === 'stopped'
+    || (shown === 'interrupted' && !lane.taskId && !lane.mailSlot && !lane.session?.id);
 }
 
 export function teamManagerState(team: Team): ManagerShown {
@@ -158,7 +163,15 @@ export function teamManagerState(team: Team): ManagerShown {
   // The engine parked the plan (planningStopped, 699bb00): the chip says what the channel's banner says (MGR 7 Dec).
   if (team.state === 'planning' && !team.plan && team.planningStopped === true) return 'plan_stopped';
   if (team.state === 'planning') return 'planning';
-  return 'running';
+  switch (team.manager?.status) {
+    case 'working': return 'running';
+    case 'starting': return 'starting';
+    case 'idle': return 'idle';
+    // A cold Manager in an active team wakes on the next message.
+    case 'stopped': return team.manager.lastError ? 'stopped' : 'idle';
+    case 'stopping': case 'interrupted': return 'stopped';
+    default: return 'unknown';
+  }
 }
 
 export const modelLabel = (m: ModelChoice): string => ('strategy' in m ? 'Opposite vendor' : m.id);

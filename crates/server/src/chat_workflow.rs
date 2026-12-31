@@ -45,6 +45,9 @@ pub(super) fn enqueue(
     options: &RunOptions,
 ) -> Result<String, String> {
     let chat = &data.chats[index];
+    if chat.imported_interruption.is_some() {
+        return Err("Confirm that the original work has stopped before continuing this imported chat.".into());
+    }
     let id = chat.id.clone();
     if let Some(run) = data.runs.iter().find(|run| {
         run.chat_id == id
@@ -1675,6 +1678,9 @@ async fn begin_exchange(
         });
     let waking = native_wake_active(app, target);
     let unresolved_attempt = data.chats[to].pending_attempt.is_some();
+    if data.chats[to].imported_interruption.is_some() {
+        return Err("That imported chat needs its previous work resolved before it can receive another question.".into());
+    }
     let busy = data.chats[to].busy || jobs.contains_key(target) || live_session.is_some() || waking;
     if !busy && (data.chats[to].retry_message.is_some() || data.chats[to].pending_attempt.is_some())
     {
@@ -1882,6 +1888,7 @@ pub(super) fn dispatch_queued(
             && !chat.busy
             && chat.retry_message.is_none()
             && chat.pending_attempt.is_none()
+            && chat.imported_interruption.is_none()
     }) else {
         return;
     };
@@ -2116,7 +2123,7 @@ pub(super) fn coordination_notices(data: &Workbench) -> Option<Workbench> {
     next
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod team_review_wake_tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -2198,6 +2205,80 @@ mod team_review_wake_tests {
 mod shown_title_tests {
     use super::super::new_chat;
     use super::*;
+
+    #[tokio::test]
+    async fn imported_interruption_blocks_new_runs_and_peer_delivery_without_losing_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = super::super::Runner::open(root.path(), "tiller://app".into()).unwrap();
+        let app = runner.app.clone();
+        let mut sender = new_chat("sender".into(), None);
+        let mut recipient = new_chat("recipient".into(), None);
+        recipient.imported_interruption = Some("original-work".into());
+        exchange_message(
+            &mut sender,
+            &recipient,
+            "queued question",
+            "exchange",
+            false,
+            false,
+            ExchangeStatus::Queued,
+            1,
+        );
+        exchange_message(
+            &mut recipient,
+            &sender,
+            "queued question",
+            "exchange",
+            false,
+            true,
+            ExchangeStatus::Queued,
+            1,
+        );
+        {
+            let mut data = app.data.lock().await;
+            data.chats.extend([sender, recipient]);
+            let options = RunOptions {
+                provider: "Claude".into(),
+                mode: "Chat".into(),
+                reviewer: None,
+                delivery: None,
+                references: Vec::new(),
+                reference_context: None,
+            };
+            assert!(
+                enqueue(&mut data, 1, "new task", &options)
+                    .unwrap_err()
+                    .contains("original work")
+            );
+            assert!(data.runs.is_empty());
+            let mut jobs = HashMap::new();
+            dispatch_queued(&app, &mut jobs, &mut data, "recipient");
+            assert!(jobs.is_empty());
+            assert!(data.chats[1].messages.iter().any(|message| {
+                message
+                    .exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.status == ExchangeStatus::Queued)
+            }));
+        }
+        let result = begin_exchange(
+            &app,
+            "sender",
+            "recipient",
+            "new question",
+            &HarnessSettings::default(),
+            None,
+            false,
+            false,
+        )
+        .await;
+        assert!(matches!(result, Err(ref reason) if reason.contains("imported chat")));
+        let data = app.data.lock().await;
+        assert_eq!(
+            data.chats[1].imported_interruption.as_deref(),
+            Some("original-work")
+        );
+    }
 
     #[tokio::test]
     async fn queued_exchange_wakes_on_the_saved_reply() {

@@ -42,6 +42,15 @@ const live = async (c = fake()) => {
 };
 
 describe('chats with no folder (managed Pi chats, edb3415)', () => {
+  it('uses the imported-recovery decision without pretending the previous process settled', async () => {
+    const c = fake();
+    c.chats = vi.fn(async () => ({ runs: [], chats: [{ id: 'c7', project_id: null, title: 'Imported', model: 'GPT', busy: false, messages: [], imported_interruption: 'import-token' }] as never }));
+    c.replyAction = vi.fn(async () => ({}));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations['chat:c7']?.unknownRecovery).toEqual({ chatId: 'c7', dispatchId: 'import-token', imported: true }));
+    await act(async () => { await result.current.routes.onContinueUnknown!('chat:c7', { chatId: 'c7', dispatchId: 'import-token', imported: true }); });
+    expect(c.replyAction).toHaveBeenCalledWith('c7', { action: 'acknowledge_imported_interruption', expected_id: 'import-token' });
+  });
   it('uses the exact chat and attempt for unknown-outcome recovery', async () => {
     const c = fake();
     c.chats = vi.fn(async () => ({ runs: [], chats: [{ id: 'c7', project_id: null, title: 'Explain', model: 'GPT', busy: false, messages: [], pending_attempt: { dispatch_id: 'attempt-a', local_cleanup_verified: true } }] as never }));
@@ -519,6 +528,36 @@ describe('solo tasks in the live source (audit #6)', () => {
     });
   };
 
+  it('answers only the approval bound to the solo session and epoch', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r1' ? {
+      ...reads[run], nativeSession: { projectId: 'pi-workbench', sessionId: 'session-1' },
+      nativeApprovals: [{ id: 'approval-1', session: 'session-1', entry: 'entry', epoch: 'epoch-1', call: 'call', tool: 'write',
+        path: 'new.txt', patch: '--- new.txt\n+++ new.txt\n@@ -0,0 +1,1 @@\n+hello\n', requested_ms: 1, input: {} }],
+    } : reads[run]);
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r1?.entries.some((entry) => entry.kind === 'ask-edit')).toBe(true));
+    await act(() => result.current.routes.onAnswer!('r1', 'approval-1', 'Rejected'));
+    expect(c.answerEdit).toHaveBeenCalledWith('pi-workbench', 'session-1', 'approval-1', { epoch: 'epoch-1', approved: false });
+  });
+
+  it('answers a solo command with the exact one-time choice', async () => {
+    const c = soloFake();
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r1' ? {
+      ...reads[run], nativeSession: { projectId: 'pi-workbench', sessionId: 'session-1' },
+      nativeApprovals: [{ id: 'command-1', session: 'session-1', entry: 'entry', epoch: 'epoch-1', call: 'call', tool: 'bash',
+        path: '.', patch: 'Approve bash:\nprintf ok\nThe project is read-only for this command.', requested_ms: 1, input: { command: 'printf ok' } }],
+    } : reads[run]);
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r1?.entries.some((entry) => entry.kind === 'ask-command')).toBe(true));
+    expect(result.current.conversations.r1?.entries.find((entry) => entry.kind === 'ask-command')).toMatchObject({ command: 'printf ok', why: 'The project is read-only for this command.' });
+    await act(() => result.current.routes.onAnswer!('r1', 'command-1', 'Deny'));
+    expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 'session-1', 'command-1', { epoch: 'epoch-1', approved: false });
+    await act(() => result.current.routes.onAnswer!('r1', 'command-1', 'Allow once'));
+    expect(c.answerEdit).toHaveBeenLastCalledWith('pi-workbench', 'session-1', 'command-1', { epoch: 'epoch-1', approved: true });
+    await act(async () => { await expect(result.current.routes.onAnswer!('r1', 'command-1', 'Always allowed')).rejects.toThrow('Choose Allow or Reject'); });
+  });
+
   it('sends the captured recovery identity for a solo chat and surfaces a rejected decision', async () => {
     const c = soloFake();
     c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
@@ -634,6 +673,38 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(retryInitialRun).not.toHaveBeenCalled();
   });
 
+  it('binds Stop during retry startup to the new attempt', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})) };
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', replyRetryEligible: true, replyRetryIdentity: 'reply:old' }
+      : reads[run]);
+    const replyAction = vi.fn(async (_chat: string, _action: { stop_nonce?: string }) => ({}));
+    Object.assign(c, { replyAction });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.replyRetryEligible).toBe(true));
+    await act(async () => { await result.current.routes.onRetry!('r2', 'reply:old'); });
+    const sent = replyAction.mock.calls[0][1] as { stop_nonce: string };
+    await act(() => result.current.routes.onStop!('r2'));
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', `retry:reply:old:${sent.stop_nonce}`);
+    expect(sent.stop_nonce).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it('binds Stop during an initial-run retry to its new request', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})) };
+    c.soloConversation.mockImplementation(async (_p, run) => run === 'r2'
+      ? { ...reads[run], status: 'Blocked', initialRetryEligible: true, initialRetryIdentity: 'initial:run:generation:0' }
+      : reads[run]);
+    const retryInitialRun = vi.fn(async (_project: string, _run: string, _identity?: string, _nonce?: string) => ({}));
+    Object.assign(c, { retryInitialRun });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2?.initialRetryEligible).toBe(true));
+    await act(async () => { await result.current.routes.onRetry!('r2', 'initial:run:generation:0'); });
+    const nonce = retryInitialRun.mock.calls[0][3];
+    await act(() => result.current.routes.onStop!('r2'));
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', `retry:initial:run:generation:0:${nonce}`);
+    expect(nonce).toMatch(/^[0-9a-f]{32}$/);
+  });
+
   it('reads each solo run by its own id into its own conversation and changes', async () => {
     const c = soloFake();
     const { result } = await live(c);
@@ -654,6 +725,32 @@ describe('solo tasks in the live source (audit #6)', () => {
     expect(c.input).not.toHaveBeenCalled();
   });
 
+  it('binds an early stop to the exact submitted solo reply', async () => {
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})) };
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    await act(() => result.current.routes.onSend!('r2', 'slow followup'));
+    const requestId = c.sendChat.mock.calls[0][1].request_id;
+    await act(() => result.current.routes.onStop!('r2'));
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', requestId);
+    expect(c.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('retains the request identity while the send is still being accepted', async () => {
+    let finishSend!: () => void;
+    const c = { ...soloFake(), stopChatRequest: vi.fn(async () => ({})) };
+    c.sendChat.mockImplementation(() => new Promise((resolve) => { finishSend = () => resolve({}); }));
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
+    let sending!: Promise<unknown>;
+    act(() => { sending = Promise.resolve(result.current.routes.onSend!('r2', 'slow followup')); });
+    await waitFor(() => expect(c.sendChat).toHaveBeenCalled());
+    const requestId = c.sendChat.mock.calls[0][1].request_id;
+    await act(() => result.current.routes.onStop!('r2'));
+    expect(c.stopChatRequest).toHaveBeenCalledWith('c2', requestId);
+    await act(async () => { finishSend(); await sending; });
+  });
+
   it('stops a solo task by cancelling its own run, not a lane session', async () => {
     const c = soloFake();
     const { result } = await live(c);
@@ -661,6 +758,17 @@ describe('solo tasks in the live source (audit #6)', () => {
     await act(() => result.current.routes.onStop!('r1'));
     expect(c.cancelRun).toHaveBeenCalledWith('r1', true);
     expect(c.stop).not.toHaveBeenCalled();
+  });
+
+  it('binds initial Stop to the saved run generation', async () => {
+    const c = { ...soloFake(), stopInitialRun: vi.fn(async () => ({})) };
+    c.snapshot.mockResolvedValue({ ...soloSnap, soloTasks: soloSnap.soloTasks.map((task) =>
+      task.id === 'r1' ? { ...task, initialGeneration: 'generation-a' } : task) });
+    const { result } = await live(c);
+    await waitFor(() => expect(result.current.conversations.r1).toBeDefined());
+    await act(() => result.current.routes.onStop!('r1'));
+    expect(c.stopInitialRun).toHaveBeenCalledWith('r1', 'generation-a');
+    expect(c.cancelRun).not.toHaveBeenCalled();
   });
 
   it('asks the server to decide how to stop a solo follow-up', async () => {
@@ -760,7 +868,7 @@ describe('solo tasks in the live source (audit #6)', () => {
     await waitFor(() => expect(result.current.conversations.r2).toBeDefined());
     let failure: unknown;
     await act(async () => { try { await result.current.routes.onRetry!('r2'); } catch (error) { failure = error; } });
-    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('No work was stopped or retried') }));
+    expect(failure).toEqual(expect.objectContaining({ message: expect.stringContaining('does not have a confirmed outcome') }));
     expect(c.replyAction).not.toHaveBeenCalled();
   });
 

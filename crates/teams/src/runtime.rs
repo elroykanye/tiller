@@ -61,12 +61,21 @@ pub enum RuntimeEvent {
         detail: String,
         received_entry: Option<String>,
     },
+    /// Bind an old, not-yet-delivered operator task to its durable identity.
+    BindClaimOrigin {
+        lane_id: String,
+        session_id: String,
+        task_id: String,
+        claim: String,
+    },
     ClaimOutcomeUnknown {
         lane_id: String,
         session_id: String,
         task_id: String,
         claim: String,
         received_entry: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     ClaimResolvedWithoutReplay {
         lane_id: String,
@@ -727,12 +736,44 @@ pub(crate) fn apply(
             );
             Ok(("task", task_id))
         }
+        RuntimeEvent::BindClaimOrigin {
+            lane_id,
+            session_id,
+            task_id,
+            claim,
+        } => {
+            if team["state"] != "active" || team["plan"]["entryId"].is_string() {
+                return Err(conflict("The task origin has changed"));
+            }
+            let lane = find(team, "lanes", &lane_id)?;
+            if lane["session"]["id"] != session_id
+                || lane["taskId"] != task_id
+                || lane["state"] != "running"
+                || lane["stopRequested"].is_string()
+            {
+                return Err(conflict("The lane claim has changed"));
+            }
+            let task = find(team, "tasks", &task_id)?;
+            if task["state"] != "running"
+                || task["laneId"] != lane_id
+                || task["claim"] != claim
+                || task["claimProtocol"] != "supervised-v1"
+                || task["planEntryId"].is_string()
+                || task["operatorOrigin"].is_string()
+                || task["unknownClaim"].is_string()
+            {
+                return Err(conflict("The task claim or origin has changed"));
+            }
+            task["operatorOrigin"] = json!(format!("team-task:{task_id}"));
+            Ok(("task", task_id))
+        }
         RuntimeEvent::ClaimOutcomeUnknown {
             lane_id,
             session_id,
             task_id,
             claim,
             received_entry,
+            reason,
         } => {
             let lane = find(team, "lanes", &lane_id)?;
             if !matches!(lane["state"].as_str(), Some("running" | "pausing"))
@@ -745,7 +786,7 @@ pub(crate) fn apply(
             if task["state"] != "running" || task["claim"] != claim {
                 return Err(conflict("This unknown outcome belongs to an older claim"));
             }
-            let detail = "The lane stopped unexpectedly. Its previous work may still be running or may have changed the project. Inspect the session; Tiller has not resent the assignment.";
+            let detail = reason.as_deref().unwrap_or("The lane stopped unexpectedly. Its previous work may still be running or may have changed the project. Inspect the session; Tiller has not resent the assignment.");
             task["state"] = json!("blocked");
             task["claim"] = Value::Null;
             task["interruptedClaim"] = json!(claim);
@@ -1028,7 +1069,14 @@ pub(crate) fn apply(
                 if lane["nextSessionId"].is_string() && lane["nextSessionId"] != session_id {
                     return Err(conflict("Lane environment changed during setup"));
                 }
+                if !lane["session"].is_null() && lane["session"]["id"] != session_id {
+                    return Err(conflict("Session binding already exists"));
+                }
                 lane["rebind"] = json!(false);
+                if lane["setupError"].is_string() && lane["status"] == lane["setupError"] {
+                    lane["status"] = json!("");
+                }
+                lane["setupError"] = Value::Null;
                 &mut lane["session"]
             } else {
                 &mut team["manager"]
@@ -1571,6 +1619,7 @@ pub(crate) fn apply(
                 let l = find(team, "lanes", id)?;
                 l["state"] = json!("interrupted");
                 l["status"] = json!(reason);
+                l["setupError"] = json!(reason);
                 l["session"]["lastError"] = json!(reason);
             } else {
                 team["manager"]["lastError"] = json!(reason);
@@ -1818,6 +1867,7 @@ pub(crate) fn apply(
             if let Some(key) = &lane_id {
                 let l = find(team, "lanes", key)?;
                 l["status"] = json!(reason);
+                l["setupError"] = json!(reason);
                 l["state"] = json!("interrupted");
             }
             let entry = note(team, "service", "team", &reason, at, None);
@@ -1830,6 +1880,74 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+
+    #[test]
+    fn successful_matching_setup_clears_only_its_own_old_error() {
+        let mut team = json!({"id":"team","state":"active","limits":{"timezone":"UTC"},
+            "budget":{"day":"1970-01-01","used":0,"limit":0},"channel":[],
+            "lanes":[{"id":"lane","state":"idle","taskId":null,"session":null,
+                "nextSessionId":"new","budget":{"day":"1970-01-01","used":0,"limit":0}}]});
+        apply(
+            &mut team,
+            RuntimeEvent::Problem {
+                lane_id: Some("lane".into()),
+                reason: "old setup error".into(),
+            },
+            0,
+            "now",
+        )
+        .unwrap();
+        let ready = |session: &str| RuntimeEvent::SessionReady {
+            lane_id: Some("lane".into()),
+            session_id: session.into(),
+            model: Model {
+                provider: "fixture".into(),
+                id: "model".into(),
+            },
+            cwd: "/project".into(),
+        };
+        let before = team.clone();
+        assert!(apply(&mut team, ready("stale"), 0, "now").is_err());
+        assert_eq!(team, before);
+        let mut newer = team.clone();
+        newer["lanes"][0]["status"] = json!("new progress");
+        apply(&mut newer, ready("new"), 0, "now").unwrap();
+        assert_eq!(newer["lanes"][0]["status"], "new progress");
+        apply(&mut team, ready("new"), 0, "now").unwrap();
+        assert_eq!(team["lanes"][0]["status"], "");
+        assert_eq!(team["channel"][0]["text"], "old setup error");
+    }
+
+    #[test]
+    fn unknown_claim_event_without_reason_keeps_its_existing_receipt_shape() {
+        let legacy = json!({"kind":"claim_outcome_unknown","laneId":"lane","sessionId":"pi",
+            "taskId":"task","claim":"claim","receivedEntry":null});
+        let event: RuntimeEvent = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(event).unwrap(), legacy);
+    }
+
+    #[test]
+    fn legacy_origin_binding_requires_the_exact_current_claim() {
+        let team = json!({"id":"team","state":"active","plan":null,"limits":{"timezone":"UTC"},"budget":{"day":"1970-01-01"},
+            "lanes":[{"id":"lane","state":"running","taskId":"task","session":{"id":"pi"},"budget":{"day":"1970-01-01"}}],
+            "tasks":[{"id":"task","state":"running","laneId":"lane","claim":"claim","claimProtocol":"supervised-v1"}]});
+        let event = |claim: &str| RuntimeEvent::BindClaimOrigin {
+            lane_id: "lane".into(),
+            session_id: "pi".into(),
+            task_id: "task".into(),
+            claim: claim.into(),
+        };
+        let mut stale = team.clone();
+        assert!(apply(&mut stale, event("old"), 0, "now").is_err());
+        assert_eq!(stale, team);
+        let mut planned = team.clone();
+        planned["plan"] = json!({"entryId":"plan"});
+        assert!(apply(&mut planned, event("claim"), 0, "now").is_err());
+        let mut current = team.clone();
+        apply(&mut current, event("claim"), 0, "now").unwrap();
+        assert_eq!(current["tasks"][0]["operatorOrigin"], "team-task:task");
+        assert!(apply(&mut current, event("claim"), 0, "now").is_err());
+    }
 
     #[test]
     fn unknown_claim_cannot_be_requeued_by_handover_retry_or_claim() {
@@ -1846,6 +1964,7 @@ mod fallback_tests {
                 task_id: "task".into(),
                 claim: "old-claim".into(),
                 received_entry: Some("entry".into()),
+                reason: None,
             },
             0,
             "now",

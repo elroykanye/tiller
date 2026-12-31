@@ -1,18 +1,26 @@
 //! Native desktop actions for the Windows and macOS event loops.
-use super::{AnnouncementResult, DialogKind};
+use super::AnnouncementResult;
+#[cfg(feature = "legacy-shell")]
+use super::DialogKind;
+use std::path::Path;
+#[cfg(any(windows, feature = "legacy-shell"))]
+use std::path::PathBuf;
+#[cfg(feature = "legacy-shell")]
 use std::{
     cell::RefCell,
     future::Future,
-    path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
 };
 
+#[cfg(feature = "legacy-shell")]
 type UiFuture = Pin<Box<dyn Future<Output = ()> + 'static>>;
+#[cfg(feature = "legacy-shell")]
 type UiWake = Arc<dyn Fn() + Send + Sync>;
 
+#[cfg(feature = "legacy-shell")]
 #[derive(Default)]
 struct UiTasks {
     tasks: Vec<UiFuture>,
@@ -22,12 +30,15 @@ struct UiTasks {
     closing: bool,
 }
 
+#[cfg(feature = "legacy-shell")]
 thread_local! {
     static TASKS: RefCell<UiTasks> = RefCell::new(UiTasks::default());
     static PARENT: RefCell<Option<Rc<tao::window::Window>>> = const { RefCell::new(None) };
 }
 
+#[cfg(feature = "legacy-shell")]
 struct WakeUi(UiWake);
+#[cfg(feature = "legacy-shell")]
 impl Wake for WakeUi {
     fn wake(self: Arc<Self>) {
         (self.0)();
@@ -38,15 +49,18 @@ impl Wake for WakeUi {
 }
 
 /// Install the event-loop wakeup on its UI thread before creating the app view.
+#[cfg(feature = "legacy-shell")]
 pub fn initialize_ui_tasks(wake: impl Fn() + Send + Sync + 'static) {
     TASKS.with(|tasks| tasks.borrow_mut().wake = Some(Arc::new(wake)));
 }
 
 /// Associate native dialogs with the app's window on the UI thread.
+#[cfg(feature = "legacy-shell")]
 pub fn set_ui_parent(window: Rc<tao::window::Window>) {
     PARENT.with(|parent| *parent.borrow_mut() = Some(window));
 }
 
+#[cfg(feature = "legacy-shell")]
 pub(super) fn spawn_local(future: impl Future<Output = ()> + 'static) {
     let wake = TASKS.with(|tasks| {
         let mut tasks = tasks.borrow_mut();
@@ -60,6 +74,7 @@ pub(super) fn spawn_local(future: impl Future<Output = ()> + 'static) {
 }
 
 /// Poll pending replies on the native UI thread, where WebView objects live.
+#[cfg(feature = "legacy-shell")]
 pub fn poll_ui_tasks() -> bool {
     let Some((mut pending, wake)) = TASKS.with(|tasks| {
         let mut tasks = tasks.borrow_mut();
@@ -91,6 +106,7 @@ pub fn poll_ui_tasks() -> bool {
 }
 
 /// Release pending responders before destroying the view.
+#[cfg(feature = "legacy-shell")]
 pub fn clear_ui_tasks() -> bool {
     let (pending, can_close) = TASKS.with(|tasks| {
         let mut tasks = tasks.borrow_mut();
@@ -103,6 +119,7 @@ pub fn clear_ui_tasks() -> bool {
     can_close
 }
 
+#[cfg(feature = "legacy-shell")]
 pub(super) fn choose_path(
     kind: DialogKind,
     title: &str,
@@ -208,7 +225,7 @@ pub(super) fn announce(_message: &str) -> AnnouncementResult {
     AnnouncementResult::Unsupported
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy-shell"))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};

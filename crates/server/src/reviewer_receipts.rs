@@ -343,7 +343,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod verification_tests {
     use super::*;
 
@@ -396,7 +396,7 @@ mod verification_tests {
                 )
                 .unwrap();
             }
-            let command = project::verification_sandbox(&copy, &plan, None, true);
+            let command = project::verification_sandbox(&copy, &plan, None, true).unwrap();
             let (passed, output) =
                 project::verification_output(command, &plan, std::time::Duration::from_secs(20))
                     .await

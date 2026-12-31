@@ -340,6 +340,21 @@ describe('LanePanel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
     expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_lane', laneId: 'ln-platform' });
   });
+  it('offers Resume after a lane fails before creating a session', async () => {
+    const t = team();
+    const lane = t.lanes.find((item) => item.id === 'ln-data')!;
+    lane.state = 'interrupted'; lane.taskId = null; lane.session = null; lane.mailSlot = null;
+    const p = setup({ team: t });
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(p.dispatch).toHaveBeenLastCalledWith({ kind: 'resume_lane', laneId: 'ln-data' });
+  });
+  it('does not offer the setup resume shortcut for an interrupted claimed task', () => {
+    const t = team();
+    const lane = t.lanes.find((item) => item.id === 'ln-data')!;
+    lane.state = 'interrupted'; lane.taskId = 'existing-task'; lane.session = null;
+    setup({ team: t });
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+  });
   it('a stopped lane offers no dead Hand over or Stop now, and Remove lane is red', () => {
     const t = team(); t.lanes[1].state = 'stopped';
     setup({ team: t });

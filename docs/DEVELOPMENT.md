@@ -75,6 +75,12 @@ For a native accessibility layout check, run the desktop smoke test with `TILLER
 
 ## Build a Linux package
 
+The default desktop build uses Tauri. The legacy Linux walkthroughs select the legacy shell explicitly; their results do not verify Tauri. Windows and macOS builds still require testing on those operating systems.
+
+The macOS interactive terminal uses a portable PTY. Its shared adapter has been exercised on Linux, not macOS; its macOS current-directory lookup and termination of detached or background jobs still need testing on a Mac. Agent project commands still require a macOS isolation backend and are not enabled by this terminal work.
+
+Agent command isolation must also hide private files reached through links and keep the project view read-only. The Linux implementation excludes hard-linked files as well as protected names and symlinks. When evaluating a shared backend, do not assume its default policy provides those properties: the published `@anthropic-ai/sandbox-runtime` 0.0.84 describes reads as allowed by default, notes limits around macOS hard links, and requires Windows account and network-filter setup. It is not integrated or qualified for Tiller. Any replacement needs platform-specific tests of these boundaries on the actual operating system, including aliases, links, writes, network and cancellation. See the [sandbox runtime documentation](https://github.com/anthropics/sandbox-runtime#readme).
+
 On Ubuntu 24.04, also install `binutils`, `dpkg-dev`, and `desktop-file-utils`. Set `TILLER_BUILD_ID` to the source commit and build with `cargo build --locked --release -p tiller-desktop`. With the same Rust toolchain, run `scripts/package-deb` to write the native architecture's package to `dist/`. Run `scripts/check-deb dist/tiller_VERSION_ARCH.deb` to exercise installation, upgrade, and rollback in a temporary root. To test startup, set `TILLER_DEB_SMOKE=1` and run the check with `xvfb-run -a dbus-run-session --`.
 
 The package includes `/usr/share/doc/tiller/copyright`. To preview it, run `node scripts/dependency-notices.mjs` after building the locked desktop dependencies. The report uses the Rust dependency graph and installed npm lockfile entries. Package assembly reads the Pi inventory directly from the executable’s embedded archive. Known compiler and image optimization packages are excluded from the browser inventory. For upstream notices missing from an archive, `packaging/third-party/index.json` records the exact package version and source. Entries with only a published license declaration are described explicitly.
@@ -107,8 +113,8 @@ Register these applications once for a Tiller distribution. Tiller keeps browser
 | `npm test --prefix web` | The Vitest suite for the interface (about 1,070 tests; CI does not run it yet) |
 | `cargo test --locked --workspace` | Every Rust crate |
 | `node --test tests/*.test.mjs` | Guard, sandbox and provider-key tests, including real Bubblewrap runs |
-| `scripts/check-native-smoke` | The real desktop window on its own Xvfb, with a throwaway HOME, D-Bus session and keyring (`XVFB=/path/to/Xvfb`; CI runs it) |
-| `scripts/check-native-tour` | A walk through every screen against the design, with frames and a report |
+| `scripts/check-native-smoke` | Legacy-shell walkthrough on its own Xvfb, with a throwaway HOME, D-Bus session and keyring (`XVFB=/path/to/Xvfb`; this does not test the Tauri shell) |
+| `scripts/check-native-tour` | Legacy-shell screen tour with frames and a report; it does not test the Tauri shell |
 
 Native checks refuse display `:0` and run on a private X display, so they never touch your own screen.
 

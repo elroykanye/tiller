@@ -1720,7 +1720,7 @@ mod pi_adoption_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod check_cleanup_tests {
     use super::*;
 

@@ -31,6 +31,50 @@ const base = (over: Partial<Conversation> = {}): Conversation => ({
 });
 
 const policy = { mode: 'ask_edits' as PermissionMode, lane: 'Platform', laneId: 'ln-platform', teamId: 'team-sprint' };
+
+it('asks the person to check the original work before continuing an interrupted import', async () => {
+  const user = userEvent.setup();
+  const recover = vi.fn(async () => {});
+  render(<ChatView conversation={base({ entries: [], unknownRecovery: { chatId: 'chat', dispatchId: 'import-token', imported: true } })} onAnswer={() => {}} onContinueUnknown={recover} />);
+  expect(screen.getByText(/cannot verify what happened on the original system/i)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Continue without replay' }));
+  const dialog = screen.getByRole('dialog', { name: 'Continue without replay' });
+  expect(dialog).toHaveTextContent('Confirm that the original work has stopped');
+  expect(recover).not.toHaveBeenCalled();
+  await user.click(within(dialog).getByRole('button', { name: 'I checked; continue' }));
+  expect(recover).toHaveBeenCalledWith({ chatId: 'chat', dispatchId: 'import-token', imported: true });
+});
+
+it('keeps a draft without sending while imported work needs checking', async () => {
+  const user = userEvent.setup();
+  const send = vi.fn();
+  const pending = base({ entries: [], unknownRecovery: { chatId: 'chat', dispatchId: 'import-token', imported: true } });
+  const { rerender } = render(<ChatView conversation={pending} onAnswer={() => {}} onSend={send} onContinueUnknown={vi.fn()} />);
+  const composer = screen.getByRole('textbox', { name: 'Message' });
+  await user.type(composer, 'A new draft{enter}');
+  expect(send).not.toHaveBeenCalled();
+  expect(composer).toHaveValue('A new draft');
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  rerender(<ChatView conversation={{ ...pending, unknownRecovery: null }} onAnswer={() => {}} onSend={send} onContinueUnknown={vi.fn()} />);
+  await user.click(screen.getByRole('button', { name: 'Send' }));
+  expect(send).toHaveBeenCalledWith('A new draft');
+});
+it('routes Escape during a pending send to the request-bound stop', async () => {
+  let finish!: () => void;
+  const sending = new Promise<void>((resolve) => { finish = resolve; });
+  const stopSending = vi.fn();
+  const stop = vi.fn();
+  render(<ChatView conversation={base({ entries: [], running: false })} onAnswer={() => {}}
+    onSend={() => sending} onStop={stop} onStopSending={stopSending} />);
+  const input = screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(input, { target: { value: 'slow reply' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(stopSending).toHaveBeenCalledOnce();
+  expect(stop).not.toHaveBeenCalled();
+  await act(async () => finish());
+});
+
 function Harness({ start, onSend, onQueue, onStop, onModeChange, pending = null }: {
   start: Conversation; onSend?: (t: string) => void | Promise<void>; onQueue?: (t: string) => void | Promise<void>; onStop?: () => void;
   onModeChange?: (m: PermissionMode) => void; pending?: PermissionMode | null;
@@ -208,6 +252,48 @@ describe('the composer', () => {
     expect(idleStop).not.toHaveBeenCalled();
   });
 
+  it('keeps Escape available after clicking Send during a running turn', async () => {
+    const user = userEvent.setup();
+    const stop = vi.fn();
+    render(<Harness start={base({ running: true })} onSend={vi.fn()} onStop={stop} />);
+    const box = screen.getByRole('textbox', { name: 'Message' });
+    await user.type(box, 'Follow up');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(box).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Stop for an initial run waiting in the queue', async () => {
+    const user = userEvent.setup();
+    const stop = vi.fn();
+    render(<Harness start={base({ running: false, initialRunActive: true })} onStop={stop} />);
+    await user.click(screen.getByRole('textbox', { name: 'Message' }));
+    await user.keyboard('{Escape}');
+    expect(stop).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole('button', { name: 'Stop the agent (Esc)' }));
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it('focuses the message box when a new running chat opens without another focused control', async () => {
+    const user = userEvent.setup();
+    const stop = vi.fn();
+    render(<Harness start={base({ running: false, initialRunActive: true })} onStop={stop} />);
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not steal focus from another control when a running chat opens', () => {
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    try {
+      render(<Harness start={base({ running: true })} onStop={vi.fn()} />);
+      expect(outside).toHaveFocus();
+    } finally { outside.remove(); }
+  });
+
   it('lets a pointer stop a running agent from the Esc hint, which stays a plain hint when idle (tour: no Stop control)', async () => {
     const user = userEvent.setup();
     const onStop = vi.fn();
@@ -358,4 +444,17 @@ describe('the model chip (audit #13)', () => {
     render(<ChatView conversation={conv({ model: 'claude-opus' })} onAnswer={vi.fn()} />);
     expect(screen.getByRole('note', { name: 'Composer keys' })).not.toHaveTextContent('Model: unknown');
   });
+});
+
+it('opens context and compaction from the composer indicator when available', async () => {
+  const open = vi.fn();
+  render(<ChatView conversation={base({ contextPercent: 86 })} onAnswer={() => {}} onOpenContext={open} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Context 86% used. Open context and compaction' }));
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it('shows a noninteractive context indicator when the session cannot be inspected', () => {
+  render(<ChatView conversation={base({ contextPercent: 24 })} onAnswer={() => {}} />);
+  expect(screen.getByRole('img', { name: '24% of context used' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Open context and compaction/ })).not.toBeInTheDocument();
 });

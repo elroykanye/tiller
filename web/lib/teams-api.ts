@@ -136,7 +136,7 @@ export interface EventPage { cursor: number; events: TeamEvent[]; reset: boolean
 /** Added/removed sum verified edits during this assignment. Files are distinct paths. */
 export interface AppliedEditCounts { added: number; removed: number; files: number }
 /** review is the automatic review's verdict when one finished (e.g. "Passed"), else null. */
-export interface SoloTask { id: Id; chatId: Id; title: string; status: string; reviewPending: boolean; review?: string | null }
+export interface SoloTask { id: Id; chatId: Id; title: string; status: string; initialGeneration?: Id | null; importedInterruption?: boolean; reviewPending: boolean; review?: string | null }
 /** A message to a chat (POST /api/chats/{id}/messages), as the engine's Input takes it. */
 export interface ChatMessage { text: string; chat_model: string; run_model: string; /** Left out for a chat with no folder, as the engine's own start route (POST /api/runs) sends it. */ mode?: string; auto: boolean; manual: boolean; request_id: string; recovery_run_id?: string }
 /** One solo run read by its id: its own chat's messages and its own patch (GET /api/projects/{id}/runs/{run}/conversation). */
@@ -151,10 +151,12 @@ export interface SoloConversation {
   mailRecovery?: MailRecovery | null;
   initialRetryReason?: 'not_started' | 'failed' | 'interrupted' | null;
   activeRecoveryRunId?: string | null;
-  unknownRecovery?: { chatId: Id; dispatchId: Id } | null;
+  unknownRecovery?: { chatId: Id; dispatchId: Id; imported?: boolean } | null;
   patch: string; model: string;
   /** Paths of successful direct edits that have no proposal patch. */
   directEditPaths?: string[];
+  /** Confirmed write/edit results from the verified active chat history. */
+  chatEditPaths?: string[];
   /** The model recorded on the run, and the one it was handed over from, if any (audit #13). */
   runModel?: string | null; fallbackFrom?: string | null;
   /** The exact model and context share Pi reported on the run's newest context sample; absent when it reported none. */
@@ -165,6 +167,8 @@ export interface SoloConversation {
   /** Verified native session entries, including the provider stop reason for finished replies. */
   recoveryEntry?: string | null;
   nativeEvents?: { entry?: string | null; role?: string | null; stopReason?: string | null }[] | null;
+  /** Approvals for this verified solo Pi session, bound to its writer epoch. */
+  nativeApprovals?: NativeEditApproval[] | null;
   /** steps: the turn's steps on the reply that ended it, when the engine sends them (app/ui/steps.tsx readSteps). */
   messages: { speaker: string; text: string; runId: Id | null; steps?: unknown }[];
 }
@@ -214,7 +218,7 @@ export interface SessionStop { epoch: Id }
 export interface NativeSessionStatus {
   state: 'idle' | 'starting' | 'working'; owner: NativeOwner | null; context: NativeContext | null;
   stopTurnId?: Id | null;
-  unknownRecovery?: { chatId: Id; dispatchId: Id } | null;
+  unknownRecovery?: { chatId: Id; dispatchId: Id; imported?: boolean } | null;
   approvals: NativeEditApproval[]; held: HeldMessage[];
 }
 export interface MailRecovery { pendingAdmissions: number; activeAdmissions: number; unknownAdmissions: number; pendingSettlements: number; laterEvidence?: number; unknownDeliveries?: { key: string; source: string | null; nonce?: string | null; canDecide?: boolean }[] }

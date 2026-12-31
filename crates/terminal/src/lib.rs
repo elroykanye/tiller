@@ -3,6 +3,13 @@
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+// Exercise the Unix PTY adapter on Linux too, without claiming macOS coverage.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "macos.rs"]
+mod macos_candidate;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
@@ -372,10 +379,12 @@ fn missing() -> io::Error {
     )
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
+    #[cfg(target_os = "linux")]
     use super::platform::exited;
     use super::*;
+    #[cfg(target_os = "linux")]
     use rustix::process::{Pid, PidfdFlags, pidfd_open};
     use std::{
         fs,
@@ -416,25 +425,46 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let child = project.path().join("nested");
         fs::create_dir(&child).unwrap();
+        // macOS may expose its temporary directory through a /var symlink.
+        let project_path = project.path().canonicalize().unwrap();
+        let child_path = child.canonicalize().unwrap();
         let sessions = Sessions::new(runtime.path().join("history"));
         let mut shell = sessions
             .start(
                 "project-test",
-                project.path(),
+                &project_path,
                 Geometry { cols: 80, rows: 24 },
             )
             .unwrap();
         collect_until(&sessions, &mut shell, "$ ");
-        assert_eq!(shell.current_cwd.as_deref(), Some(project.path()));
+        assert_eq!(
+            shell
+                .current_cwd
+                .as_ref()
+                .and_then(|path| path.canonicalize().ok())
+                .as_deref(),
+            Some(project_path.as_path())
+        );
         shell = sessions
             .exchange(&shell.id, shell.next, "cd nested\r".into(), None)
             .unwrap();
         collect_until(&sessions, &mut shell, "$ ");
-        assert_eq!(shell.cwd, project.path());
-        assert_eq!(shell.current_cwd.as_deref(), Some(child.as_path()));
+        assert_eq!(shell.cwd, project_path);
         assert_eq!(
-            sessions.tabs("project-test")[0].current_cwd.as_deref(),
-            Some(child.as_path())
+            shell
+                .current_cwd
+                .as_ref()
+                .and_then(|path| path.canonicalize().ok())
+                .as_deref(),
+            Some(child_path.as_path())
+        );
+        assert_eq!(
+            sessions.tabs("project-test")[0]
+                .current_cwd
+                .as_ref()
+                .and_then(|path| path.canonicalize().ok())
+                .as_deref(),
+            Some(child_path.as_path())
         );
         sessions.end(&shell.id).unwrap();
         wait_for_exit(&sessions, "project-test");
@@ -451,12 +481,13 @@ mod tests {
     fn interactive_shell_uses_target_geometry_and_private_history() {
         let runtime = tempfile::tempdir().unwrap();
         let target = tempfile::tempdir().unwrap();
+        let target_path = target.path().canonicalize().unwrap();
         let history = runtime.path().join("history");
         let sessions = Sessions::new(history.clone());
         let mut shell = sessions
             .start(
                 "project-test",
-                target.path(),
+                &target_path,
                 Geometry { cols: 90, rows: 25 },
             )
             .unwrap();
@@ -473,11 +504,11 @@ mod tests {
             )
             .unwrap();
         let text = collect_until(&sessions, &mut shell, "history-check");
-        assert!(text.contains(target.path().to_str().unwrap()));
+        assert!(text.contains(target_path.to_str().unwrap()));
         assert!(text.contains("37 121"));
         collect_until(&sessions, &mut shell, "$ ");
         assert_eq!(sessions.attach("project-test").unwrap().id, shell.id);
-        let history_file = sessions.history_file("project-test", target.path());
+        let history_file = sessions.history_file("project-test", &target_path);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !fs::read_to_string(&history_file)
             .unwrap()
@@ -499,7 +530,7 @@ mod tests {
         let mut restarted = sessions
             .start(
                 "project-test",
-                target.path(),
+                &target_path,
                 Geometry { cols: 90, rows: 25 },
             )
             .unwrap();
@@ -583,6 +614,7 @@ mod tests {
         assert_eq!(transcript.bytes.back(), Some(&b'w'));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn ending_a_shell_reaps_its_disowned_background_job() {
         let runtime = tempfile::tempdir().unwrap();

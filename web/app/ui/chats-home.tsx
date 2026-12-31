@@ -1,7 +1,6 @@
 'use client';
 // The chats home (TILLER-SPEC-0.1.0 row 1): Tiller opens here. Typing starts a chat with your defaults; Enter sends.
-// Each chat has a mode (full auto, edit auto, plan). The engine cannot take a mode or a folderless chat yet, so those
-// choices are shown, not offered, and say why: Tiller never pretends a setting was applied.
+// Each chat has a permission mode and can work in the open folder or without one.
 import { forwardRef, useMemo, type KeyboardEvent } from 'react';
 import { Button, Title } from '@mantine/core';
 import { Segmented, StateSymbol } from './frame-parts';
@@ -10,10 +9,11 @@ import type { Model } from '../../lib/teams-api';
 import { ModelPicker, type RunPick } from './run-model';
 import { MESSAGE_LIMIT_NOTICE, messageExceedsLimit } from '../../lib/message-size';
 
-export type ChatMode = 'allow_all' | 'allow_edits' | 'plan_first';
+export type ChatMode = 'allow_all' | 'allow_edits' | 'ask_edits' | 'plan_first';
 export const CHAT_MODES: { value: ChatMode; label: string }[] = [
   { value: 'allow_all', label: 'Full auto' },
   { value: 'allow_edits', label: 'Edit auto' },
+  { value: 'ask_edits', label: 'Ask before edits' },
   { value: 'plan_first', label: 'Plan' },
 ];
 
@@ -45,7 +45,7 @@ export type ChatsHomeProps = {
   onAddProject?: () => void;
   /** Opens the folder's files in Code; absent when no folder is open. */
   onOpenFiles?: () => void;
-  /** Starts the prompt once per subscription, each in its own worktree (Run on two models); absent without the route. */
+  /** Starts the prompt once per subscription; absent without the route. */
   onStartTwo?: () => void;
   /** The providers Pi lists that a chat can start on; two are needed to run on two models. */
   twoProviders?: string[];
@@ -57,7 +57,8 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
   { folder, where = 'folder', onWhere, text, onText, models, modelNames, modelsProblem, pick, onPick, mode, onMode, modeAvailable = false, busy, error, onStart, chats, onOpen, onAddProject, onOpenFiles, onStartTwo, twoProviders = [], sample = false }, composer,
 ) {
   const oversized = useMemo(() => messageExceedsLimit(text), [text]);
-  const canStart = folder !== '' && text.trim() !== '' && !busy && !oversized && (pick !== null || sample);
+  const canChat = folder !== '' || !!onWhere;
+  const canStart = canChat && text.trim() !== '' && !busy && !oversized && (pick !== null || sample);
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (canStart) onStart(); }
   };
@@ -65,8 +66,8 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
     <div className="c-home">
       <Title order={1} className="c-home-title">What do you want to do?</Title>
       <div className="c-cbox c-home-box">
-        <textarea id="c-home-text" ref={composer} aria-label="Start a chat" value={text} rows={3} placeholder={folder ? 'Ask, plan or build. Enter sends.' : 'Add a folder first.'}
-          disabled={!folder || busy} aria-describedby={!folder ? 'c-home-folder-why' : oversized ? 'c-home-size-why' : undefined} onChange={(e) => onText(e.target.value)} onKeyDown={keys} />
+        <textarea id="c-home-text" ref={composer} aria-label="Start a chat" value={text} rows={3} placeholder={canChat ? 'Ask, plan or build. Enter sends.' : 'Add a folder first.'}
+          disabled={!canChat || busy} aria-describedby={!folder ? 'c-home-folder-why' : oversized ? 'c-home-size-why' : undefined} onChange={(e) => onText(e.target.value)} onKeyDown={keys} />
         <div className="c-crow">
           {onWhere && folder
             ? <Segmented label="Folder" value={where} onChange={onWhere} options={[{ value: 'folder', label: folder }, { value: 'none', label: 'No folder' }]} />
@@ -81,8 +82,8 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
       {pick && modelsProblem && <p className="c-meta c-home-note" role="note">{modelsProblem}</p>}
       <RunOptions folder={folder} where={where} canStart={canStart} onStartTwo={onStartTwo} providers={twoProviders} />
       {!modeAvailable && <p id="c-home-mode-why" className="c-meta c-home-note">The engine does not take a chat&apos;s mode yet, so chats run as your project is set up.</p>}
-      {!folder && <p id="c-home-folder-why" className="c-meta c-home-note">Chats work in a folder for now. Add one first.
-        {onAddProject && <> <Button variant="default" size="compact-sm" type="button" onClick={onAddProject}>Add a folder</Button></>}</p>}
+      {!folder && <p id="c-home-folder-why" className="c-meta c-home-note">{canChat ? 'No project yet. Start a chat here, or add a folder to work with files.' : 'Add a project folder to start a chat.'}
+        {onAddProject && <> <Button variant="default" size="compact-sm" type="button" onClick={onAddProject}>Add project</Button></>}</p>}
       {oversized ? <p id="c-home-size-why" className="c-meta c-home-note" role="alert">{MESSAGE_LIMIT_NOTICE}</p>
         : error && <p className="c-meta c-home-note" role="alert">{error}</p>}
       {onOpenFiles && <p className="c-home-note"><button type="button" className="c-home-link" onClick={onOpenFiles}>Open project files</button></p>}
@@ -119,12 +120,12 @@ function RunOptions({ folder, where, canStart, onStartTwo, providers }: { folder
         <div className="c-fld" role="group" aria-label="Where it runs">
           <small>Where it runs</small>
           <div className="c-opts">
-            <button type="button" className="c-opt" disabled aria-describedby="c-run-folder-why">This folder<em>shares your files</em></button>
-            <button type="button" className="c-opt" disabled aria-pressed={inFolder} aria-describedby="c-run-worktree-why">Git worktree<em>own folder</em></button>
+            <button type="button" className="c-opt" disabled aria-pressed={inFolder} aria-describedby="c-run-folder-why">This folder<em>shares your files</em></button>
+            <button type="button" className="c-opt" disabled aria-describedby="c-run-worktree-why">Git worktree<em>own folder</em></button>
             <button type="button" className="c-opt" disabled aria-describedby="c-run-docker-why">Docker<em>sealed</em></button>
           </div>
-          <p id="c-run-worktree-why" className="c-meta">{inFolder ? 'Each project chat runs in its own git worktree of the folder.' : 'A chat with no folder runs in no worktree.'}</p>
-          <p id="c-run-folder-why" className="c-meta" hidden>The engine does not run a chat directly in your folder yet.</p>
+          <p id="c-run-folder-why" className="c-meta">{inFolder ? 'This chat uses the selected project folder. Edits follow the permission mode you choose.' : 'A chat with no folder is not tied to a project.'}</p>
+          <p id="c-run-worktree-why" className="c-meta" hidden>Separate Git worktrees are not available for these chats yet.</p>
           <p id="c-run-docker-why" className="c-meta" hidden>The engine cannot run a chat in Docker yet.</p>
         </div>
         <div className="c-fld" role="group" aria-label="When it finishes">
@@ -140,9 +141,9 @@ function RunOptions({ folder, where, canStart, onStartTwo, providers }: { folder
           <Button variant="default" size="compact-sm" type="button" disabled={!onStartTwo || !inFolder || !two || !canStart}
             aria-describedby="c-run-two-why" onClick={onStartTwo}>Run on two models</Button>
           <p id="c-run-two-why" className="c-meta">{!onStartTwo ? 'Sample data: nothing can be started.'
-            : !inFolder ? 'Two models need a folder: each runs in its own worktree.'
+            : !inFolder ? 'Two models need a project folder.'
             : !two ? (providers.length ? `Pi lists only ${providers[0]}; a second provider must be signed in to run on two models.` : 'Pi lists no models to run on.')
-            : `Starts the prompt on ${providers[0]} and ${providers[1]}, each with Pi's default model in its own worktree, to compare the diffs.`}</p>
+            : `Starts the prompt on ${providers[0]} and ${providers[1]} in the same folder. Their edits can overlap.`}</p>
         </div>
       </div>
     </details>

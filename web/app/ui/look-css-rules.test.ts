@@ -7,6 +7,12 @@ const css = (f: string) => readFileSync(join(__dirname, f), 'utf8');
 const ruleFor = (text: string, selector: string) => text.split('}').find((r) => r.split('{')[0].replace(/\/\*[\s\S]*?\*\//g, '').split(',').map((s) => s.trim()).includes(selector)) ?? '';
 
 describe('selected and clipped states', () => {
+  it('keeps notifications and decisions below modal dialogs', () => {
+    const style = css('look.css');
+    const layer = (selector: string) => Number(/z-index:\s*(\d+)/.exec(ruleFor(style, selector))?.[1]);
+    expect(layer('.c-toasts')).toBeLessThan(layer('.c-scrim'));
+    expect(layer('.c-popup')).toBeLessThan(layer('.c-scrim'));
+  });
   it('a pressed top-bar button has a selected background in both themes (theme tokens, not a fixed colour)', () => {
     expect(ruleFor(css('frame.module.css'), ".quiet[aria-pressed='true']")).toMatch(/background:\s*var\(--/);
     // The .calm subtle-button rules (0,3,0) outrank a module's .quiet[aria-pressed] (0,2,0), so the pressed look must be said
@@ -378,9 +384,10 @@ describe('a connector or key row (row 6)', () => {
 });
 
 describe('the New chat button', () => {
-  it('writes New chat on the teal fill in the theme’s on-teal ink, dark in dark mode as the prototype does (tour 42ba813: white vs rgb(20, 21, 20))', () => {
+  it('uses a soft, theme-aware fill and readable ink for New chat', () => {
     const rule = ruleFor(css('frame.module.css'), '.newTask');
-    expect(rule).toMatch(/color:\s*var\(--on-teal\)/);
+    expect(rule).toMatch(/background:\s*var\(--land\)/);
+    expect(rule).toMatch(/color:\s*var\(--ink\)/);
     expect(rule).not.toMatch(/color:\s*#/);
   });
 });
