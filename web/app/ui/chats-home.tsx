@@ -6,7 +6,7 @@ import { Button, Title } from '@mantine/core';
 import { Segmented, StateSymbol } from './frame-parts';
 import type { CalmTask } from './sample';
 import type { Model } from '../../lib/teams-api';
-import { ModelPicker, type RunPick } from './run-model';
+import { ModelPicker, modelProblemForPick, type RunPick } from './run-model';
 import { MESSAGE_LIMIT_NOTICE, messageExceedsLimit } from '../../lib/message-size';
 
 export type ChatMode = 'allow_all' | 'allow_edits' | 'ask_edits' | 'plan_first';
@@ -79,7 +79,7 @@ export const ChatsHome = forwardRef<HTMLTextAreaElement, ChatsHomeProps>(functio
           <Button variant="filled" type="button" disabled={!canStart} onClick={onStart}>{busy ? 'Starting…' : 'Start chat'}</Button>
         </div>
       </div>
-      {pick && modelsProblem && <p className="c-meta c-home-note" role="note">{modelsProblem}</p>}
+      {pick && modelsProblem && <p className="c-meta c-home-note" role="note">{modelProblemForPick(modelsProblem, pick)}</p>}
       <RunOptions folder={folder} where={where} canStart={canStart} onStartTwo={onStartTwo} providers={twoProviders} />
       {!modeAvailable && <p id="c-home-mode-why" className="c-meta c-home-note">The engine does not take a chat&apos;s mode yet, so chats run as your project is set up.</p>}
       {!folder && <p id="c-home-folder-why" className="c-meta c-home-note">{canChat ? 'No project yet. Start a chat here, or add a folder to work with files.' : 'Add a project folder to start a chat.'}

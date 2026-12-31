@@ -33,7 +33,7 @@ import type { TaskChanges } from './changes';
 import { ChangesView, CommentBox, FILE_LETTER, FileCounts, FileRow, type ReviewComment } from './changes-view';
 import { CodeWorkspace } from './code-workspace';
 import { CHAT_MODES, ChatsHome, type ChatMode } from './chats-home';
-import { ADD_MODELS, ModelPicker, noModelsText, pickIn, startArgs, subscriptionsOf, type RunPick } from './run-model';
+import { ADD_MODELS, ModelPicker, modelProblemForPick, noModelsText, pickIn, startArgs, subscriptionsOf, type RunPick } from './run-model';
 import { PaScreen, usePaChat, usePaOverview } from './pa';
 import { teamScriptAttention, useAttention, type Attention } from './attention';
 import { RecordsPanel } from './records';
@@ -1328,7 +1328,7 @@ function FrameContent({ workspace, conversations = NO_CONVERSATIONS, changes = N
                 options={[{ value: 'solo', label: 'On its own' }, { value: 'team', label: `In ${shownTeam.name}` }]} />}
               {(taskWhere === 'solo' || !shownTeam) && <>
                 <ModelPicker models={piModels} names={team?.modelNames} problem={team?.modelsProblem} pick={pick} onPick={setTaskPick} />
-                {pick && team?.modelsProblem && <p className="c-meta" role="note">{team.modelsProblem}</p>}
+                {pick && team?.modelsProblem && <p className="c-meta" role="note">{modelProblemForPick(team.modelsProblem, pick)}</p>}
                 <Segmented label="Permissions" value={chatMode} onChange={setChatMode} options={CHAT_MODES} disabled={!routes.chatModes}
                   describedBy={routes.chatModes ? undefined : 'c-nt-mode-why'} />
                 {!routes.chatModes && <p id="c-nt-mode-why" className="c-meta">The engine does not take a task&apos;s mode yet, so it runs as your project is set up.</p>}
