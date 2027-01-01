@@ -54,6 +54,23 @@ async fn partial_filtered_output_marks_task_running_before_exit() {
     assert_eq!(manager.list("chat").await[0].phase, TaskPhase::Exited);
 }
 
+#[tokio::test]
+async fn filtered_partial_output_does_not_expose_a_split_secret() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(TaskManager::open(
+        output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender,
+    ).unwrap().with_output_filter(|line| line.contains("SYNTHETIC_PRIVATE_VALUE")));
+    let mut task = manager.launch(request(
+        "chat", project.path(), "printf SYNTHETIC_; sleep 0.2; printf 'PRIVATE_VALUE\\n'",
+    )).await.unwrap();
+    let chunk = timeout(Duration::from_secs(3), task.output.recv()).await.unwrap().unwrap();
+    assert_eq!(chunk.bytes, b"[redacted]\n");
+    let event = timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+    assert_eq!(fs::read(event.output_file).unwrap(), b"[redacted]\n");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn reopening_preserves_completed_history_and_marks_unfinished_work_unknown() {
