@@ -642,6 +642,43 @@ mod delivery_tests {
 
     #[tokio::test]
     #[cfg(unix)]
+    async fn incomplete_output_warning_reaches_the_owning_chat() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let chat = super::super::new_chat(session.id.clone(), None);
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench { chats: vec![chat], ..Workbench::default() },
+        ).unwrap();
+        let pi = PiRuntime {
+            node: "/missing/node".into(), cli: "/missing/pi".into(),
+            sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into(),
+        };
+        let runner = super::super::Runner::open_with_pi(
+            runtime.path(), "tiller://app".into(), Some(pi),
+        ).unwrap();
+        let task_id = Uuid::new_v4();
+        let event = CompletionEvent {
+            chat_id: session.id.clone(), task_id,
+            status: tiller_background_tasks::TaskExitStatus {
+                success: true, code: Some(0), signal: None, stopped: false,
+            },
+            elapsed_ms: 12, output_file: runtime.path().join("output.log"),
+            warning: Some("The output file may be incomplete.".into()),
+        };
+        assert!(wake(&runner.app, &event).await);
+        let path = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("background:{task_id}")),
+        );
+        let message: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert!(message["text"].as_str().unwrap().contains("The output file may be incomplete."));
+        assert_eq!(message["target"], session.id);
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
     async fn completed_task_starts_an_unattended_native_session() {
         let runtime = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
