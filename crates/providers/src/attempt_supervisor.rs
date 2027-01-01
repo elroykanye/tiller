@@ -335,6 +335,9 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
     let mut leader = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
+            if let Some(ns) = namespace.as_mut() {
+                ns.save_cleanup(None, true)?;
+            }
             // No provider was started. Remove only the marker created by this
             // attempt; if identity or durable cleanup fails, leave recovery to
             // the next owner rather than touching another attempt's marker.
@@ -350,12 +353,13 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
         }
     };
     drop(command);
-    if let Some(ns) = namespace.as_mut()
-        && let Err(error) = ns.provide_host_pid(&mut leader)
-    {
+    // Even when namespace setup fails the child may have forked. Keep the
+    // reservation through the same waitpid/ECHILD boundary as normal exit.
+    let startup_error = namespace
+        .as_mut()
+        .and_then(|ns| ns.provide_host_pid(&mut leader).err());
+    if startup_error.is_some() {
         let _ = leader.kill();
-        let _ = leader.wait();
-        return Err(error);
     }
     // The supervised program keeps its original SIGPIPE disposition. If the
     // reader disappears, this helper must still wait for its local children.
@@ -427,7 +431,7 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
         "local_descendants_reaped": true,
     });
     if !evidence_lost && let Some(ns) = namespace.as_mut() {
-        ns.save_cleanup(status)?;
+        ns.save_cleanup(Some(status), startup_error.is_some())?;
     }
     if (write_failed && namespace.is_none()) || evidence_lost {
         return Err(io::Error::other("supervisor cleanup could not be verified"));
@@ -459,6 +463,9 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
         fs::remove_file(transfer_path)?;
     }
     File::open(&transcript)?.sync_all()?;
+    if let Some(error) = startup_error {
+        return Err(error);
+    }
     Ok(0)
 }
 

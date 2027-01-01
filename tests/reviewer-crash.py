@@ -34,7 +34,10 @@ with tempfile.TemporaryDirectory() as tmp:
     """
     # Use the same high descriptor as the packaged parent.
     os.dup2(child.fileno(), 200)
-    proc = subprocess.Popen([binary, "--internal-attempt-supervisor", attempt, "200", "10000",
+    denied = "--deny" in sys.argv
+    prefix = ["/usr/bin/bwrap", "--unshare-user", "--disable-userns", "--bind", "/", "/",
+              "--dev-bind", "/dev", "/dev", "--proc", "/proc"] if denied else []
+    proc = subprocess.Popen(prefix + [binary, "--internal-attempt-supervisor", attempt, "200", "10000",
                              directory, shutil.which("node"), "--input-type=module", "-e", script],
                             cwd=root, env=dict(os.environ, TILLER_REVIEW_NAMESPACE="1"), pass_fds=(200,))
     os.close(200)
@@ -44,11 +47,21 @@ with tempfile.TemporaryDirectory() as tmp:
             if (root / "ready").exists() or proc.poll() is not None:
                 break
             time.sleep(.05)
-        assert (root / "ready").exists(), "reviewer did not start"
-        assert proof.read_bytes() == b""
+        if denied:
+            assert not (root / "ready").exists() and proc.poll() is not None
+        else:
+            assert (root / "ready").exists(), "reviewer did not start"
+            assert proof.read_bytes() == b""
     finally:
         parent.close()
         code = proc.wait(timeout=15)
+    assert not (directory / "admission-unresolved.json").exists(), "stranded admission"
+    if denied:
+        assert code != 0
+        assert json.loads(proof.read_text())["startupFailed"] is True
+        assert not (directory / "owner.json").exists()
+        print("PASS denied namespace, no provider, cleanup recorded, reservation released")
+        sys.exit(0)
     assert code == 0, code
     receipt = json.loads(proof.read_text())
     assert receipt["intent"] == intent and receipt["localDescendantsReaped"] is True

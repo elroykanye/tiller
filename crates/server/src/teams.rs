@@ -5595,6 +5595,9 @@ pub(super) async fn native(
                     Some(chosen) => chosen,
                     None => {
                         if let Some(item) = existing {
+                            if item["admission"]["state"] == "interrupted" {
+                                return Err("The reviewer stopped. Continue without this review. Its approval cannot be reused.".into());
+                            }
                             if item["admission"]["state"] == "settled" {
                                 return Err("This approved review has already settled. No second review was started.".into());
                             }

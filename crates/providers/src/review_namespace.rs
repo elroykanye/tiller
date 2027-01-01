@@ -182,7 +182,11 @@ impl ReviewNamespace {
         ))
     }
 
-    pub(crate) fn save_cleanup(&mut self, status: ExitStatus) -> io::Result<()> {
+    pub(crate) fn save_cleanup(
+        &mut self,
+        status: Option<ExitStatus>,
+        startup_failed: bool,
+    ) -> io::Result<()> {
         use std::os::unix::process::ExitStatusExt;
         let current = fs::symlink_metadata(&self.proof_path)?;
         if !current.is_file()
@@ -193,7 +197,7 @@ impl ReviewNamespace {
             return Err(io::Error::other("review proof was replaced"));
         }
         let record = serde_json::json!({"version":1,"session":self.session,"attempt":self.attempt.to_string(),
-            "intent":self.intent,"namespace":"pid","localDescendantsReaped":true,"exitCode":status.code(),"signal":status.signal()});
+            "intent":self.intent,"namespace":"pid","localDescendantsReaped":true,"startupFailed":startup_failed,"exitCode":status.and_then(|s|s.code()),"signal":status.and_then(|s|s.signal())});
         serde_json::to_writer(&mut self.proof, &record)?;
         self.proof.write_all(b"\n")?;
         self.proof.sync_all()?;
