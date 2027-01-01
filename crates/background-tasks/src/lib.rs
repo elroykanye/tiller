@@ -308,6 +308,9 @@ enum PreparedCommand {
 #[derive(Clone)]
 pub struct TaskManager {
     output_filter: Option<fn(&str) -> bool>,
+    output_safe_prefix: Option<fn(&[u8]) -> usize>,
+    output_may_continue: Option<fn(&str) -> bool>,
+    output_key_boundaries: Option<fn(&str) -> (bool, bool)>,
     output_root: PathBuf,
     _output_guard: Arc<platform::OutputRootGuard>,
     permission: Arc<dyn CommandPermission>,
@@ -330,6 +333,9 @@ impl TaskManager {
         let saved = load_summaries(&output_root)?;
         Ok(Self {
             output_filter: None,
+            output_safe_prefix: None,
+            output_may_continue: None,
+            output_key_boundaries: None,
             output_root: output_root.clone(),
             _output_guard: Arc::new(output_guard),
             permission,
@@ -348,6 +354,27 @@ impl TaskManager {
     /// Apply the host's private-data detector before a line reaches storage or subscribers.
     pub fn with_output_filter(mut self, sensitive: fn(&str) -> bool) -> Self {
         self.output_filter = Some(sensitive);
+        self.output_safe_prefix = None;
+        self.output_may_continue = None;
+        self.output_key_boundaries = None;
+        self
+    }
+
+    /// Release only prefixes that the host can prove cannot become sensitive.
+    /// Callers must keep all callbacks in step with `sensitive`, including
+    /// credentials split across reads or lines and private-key block bodies.
+    /// Without these callbacks, the conservative filter holds complete lines.
+    pub fn with_streaming_output_filter(
+        mut self,
+        sensitive: fn(&str) -> bool,
+        safe_prefix: fn(&[u8]) -> usize,
+        may_continue: fn(&str) -> bool,
+        key_boundaries: fn(&str) -> (bool, bool),
+    ) -> Self {
+        self.output_filter = Some(sensitive);
+        self.output_safe_prefix = Some(safe_prefix);
+        self.output_may_continue = Some(may_continue);
+        self.output_key_boundaries = Some(key_boundaries);
         self
     }
 
@@ -502,6 +529,9 @@ impl TaskManager {
 
         let monitor = Monitor {
             output_filter: self.output_filter,
+            output_safe_prefix: self.output_safe_prefix,
+            output_may_continue: self.output_may_continue,
+            output_key_boundaries: self.output_key_boundaries,
             shared: self.shared.clone(),
             completion: self.completion.clone(),
             task_id,
@@ -602,6 +632,9 @@ async fn read_pipe(
     stream: OutputStream,
     tx: mpsc::Sender<PipeEvent>,
     filter: Option<fn(&str) -> bool>,
+    safe_prefix: Option<fn(&[u8]) -> usize>,
+    may_continue: Option<fn(&str) -> bool>,
+    key_boundaries: Option<fn(&str) -> (bool, bool)>,
 ) {
     let mut line = Vec::new();
     let mut discard = false;
@@ -619,6 +652,11 @@ async fn read_pipe(
                 let detect = filter.unwrap();
                 let mut safe = Vec::new();
                 for &b in &buffer[..read] {
+                    if b == b'\n' && !discard && !pem
+                        && let Some(prefix) = safe_prefix {
+                        let count = prefix(&line).min(line.len());
+                        safe.extend(line.drain(..count));
+                    }
                     if line.len() >= 65536 {
                         discard = true;
                         line.clear();
@@ -628,9 +666,14 @@ async fn read_pipe(
                     }
                     if b == b'\n' {
                         let text = String::from_utf8_lossy(&line);
-                        let begin =
-                            text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----");
-                        let end = text.contains("-----END") && text.contains("PRIVATE KEY-----");
+                        if !discard && !pem && may_continue.is_some_and(|check| check(&text)) {
+                            continue;
+                        }
+                        let (begin, end) = key_boundaries.map_or_else(
+                            || (text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----"),
+                                text.contains("-----END") && text.contains("PRIVATE KEY-----")),
+                            |check| check(&text),
+                        );
                         if discard || pem || begin || detect(&text) {
                             safe.extend_from_slice(b"[redacted]\n")
                         } else {
@@ -640,6 +683,10 @@ async fn read_pipe(
                         line.clear();
                         discard = false;
                     }
+                }
+                if !discard && !pem && let Some(prefix) = safe_prefix {
+                    let count = prefix(&line).min(line.len());
+                    safe.extend(line.drain(..count));
                 }
                 if !safe.is_empty() && tx.send(PipeEvent::Bytes(stream, safe)).await.is_err() {
                     return;
@@ -667,6 +714,9 @@ async fn read_pipe(
 
 struct Monitor {
     output_filter: Option<fn(&str) -> bool>,
+    output_safe_prefix: Option<fn(&[u8]) -> usize>,
+    output_may_continue: Option<fn(&str) -> bool>,
+    output_key_boundaries: Option<fn(&str) -> (bool, bool)>,
     shared: Arc<Shared>,
     completion: mpsc::UnboundedSender<CompletionEvent>,
     task_id: Uuid,
@@ -693,12 +743,18 @@ impl Monitor {
             OutputStream::Stdout,
             pipe_tx.clone(),
             self.output_filter,
+            self.output_safe_prefix,
+            self.output_may_continue,
+            self.output_key_boundaries,
         ));
         tokio::spawn(read_pipe(
             stderr,
             OutputStream::Stderr,
             pipe_tx,
             self.output_filter,
+            self.output_safe_prefix,
+            self.output_may_continue,
+            self.output_key_boundaries,
         ));
         let started = Instant::now();
         let mut produced_output = false;
@@ -759,9 +815,12 @@ impl Monitor {
                         Some(PipeEvent::Bytes(stream, bytes)) => {
                             if !bytes.is_empty() {
                                 produced_output = true;
-                                if !output_failed && self.file.write_all(&bytes).await.is_err() {
-                                    output_failed = true;
-                                    set_warning(&self.shared, self.task_id, Some(OUTPUT_WARNING)).await;
+                                if !output_failed {
+                                    let written = self.file.write_all(&bytes).await.is_ok();
+                                    if !written || self.file.flush().await.is_err() {
+                                        output_failed = true;
+                                        set_warning(&self.shared, self.task_id, Some(OUTPUT_WARNING)).await;
+                                    }
                                 }
                                 {
                                     let mut tasks = self.shared.tasks.write().await;
@@ -926,7 +985,8 @@ mod settlement_tests {
         let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
         let (completion, mut events) = mpsc::unbounded_channel();
         tokio::spawn(Monitor {
-            output_filter: None, shared: shared.clone(), completion, task_id,
+            output_filter: None, output_safe_prefix: None, output_may_continue: None,
+            output_key_boundaries: None, shared: shared.clone(), completion, task_id,
             chat_id: "chat".into(), output_file, process, child,
             file: File::from_std(full), output_tx, stop_rx,
             settlement_errors: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

@@ -35,7 +35,12 @@ impl Tasks {
             sender,
         )
         .map_err(io::Error::other)?
-        .with_output_filter(tiller_channel::private);
+        .with_streaming_output_filter(
+            tiller_channel::private,
+            tiller_channel::private_safe_prefix,
+            tiller_channel::private_may_continue,
+            tiller_channel::private_key_boundaries,
+        );
         #[cfg(target_os = "linux")]
         let manager = if let Some(path) = supervisor {
             manager.with_linux_supervisor(path, vec!["--internal-background-supervisor".into()])?
@@ -639,6 +644,28 @@ mod delivery_tests {
     use tiller_core::{Workbench, store};
     use tiller_providers::PiRuntime;
     use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn configured_filter_streams_safe_output_before_newline() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let tasks = Tasks::open(runtime.path(), None).unwrap();
+        let mut task = tasks.manager.launch_with(
+            LaunchRequest {
+                chat_id: "chat".into(), project_dir: project.path().into(),
+                script: "printf 'Working...'; sleep 3".into(),
+            },
+            |_| {
+                let mut command = tokio::process::Command::new("/bin/sh");
+                command.args(["-c", "printf 'Working...'; sleep 3"]);
+                command
+            },
+        ).await.unwrap();
+        let chunk = timeout(Duration::from_secs(2), task.output.recv()).await.unwrap().unwrap();
+        assert_eq!(chunk.bytes, b"Working...");
+        tasks.manager.stop("chat", task.task_id).await.unwrap();
+    }
 
     #[tokio::test]
     #[cfg(unix)]

@@ -71,6 +71,116 @@ async fn filtered_partial_output_does_not_expose_a_split_secret() {
     assert_eq!(fs::read(event.output_file).unwrap(), b"[redacted]\n");
 }
 
+#[tokio::test]
+async fn streams_safe_text_before_newline_and_still_stops_the_process() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(TaskManager::open(
+        output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender,
+    ).unwrap().with_streaming_output_filter(tiller_channel::private, tiller_channel::private_safe_prefix, tiller_channel::private_may_continue, tiller_channel::private_key_boundaries));
+    let mut task = manager.launch(request("chat", project.path(), "printf 'Working...'; sleep 3")).await.unwrap();
+    let chunk = timeout(Duration::from_secs(2), task.output.recv()).await.unwrap().unwrap();
+    assert_eq!(chunk.bytes, b"Working...");
+    assert_eq!(fs::read(&task.output_file).unwrap(), b"Working...");
+    assert_eq!(manager.list("chat").await[0].phase, TaskPhase::Running);
+    assert!(events.try_recv().is_err());
+    manager.stop("chat", task.task_id).await.unwrap();
+    assert!(timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap().status.stopped);
+}
+
+#[tokio::test]
+async fn streaming_filter_keeps_secret_fragments_out_of_stream_and_file() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(TaskManager::open(
+        output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender,
+    ).unwrap().with_streaming_output_filter(tiller_channel::private, tiller_channel::private_safe_prefix, tiller_channel::private_may_continue, tiller_channel::private_key_boundaries));
+    let mut task = manager.launch(request(
+        "chat", project.path(), "printf 'safe '; sleep 0.1; printf s; sleep 0.1; printf 'k-ABCDEFGHIJKLMNOP\\n'",
+    )).await.unwrap();
+    let first = timeout(Duration::from_secs(3), task.output.recv()).await.unwrap().unwrap();
+    assert_eq!(first.bytes, b"safe ");
+    let second = timeout(Duration::from_secs(3), task.output.recv()).await.unwrap().unwrap();
+    assert_eq!(second.bytes, b"[redacted]\n");
+    let event = timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+    assert_eq!(fs::read(event.output_file).unwrap(), b"safe [redacted]\n");
+}
+
+#[tokio::test]
+async fn streaming_filter_holds_a_marker_split_by_an_encoded_character() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(TaskManager::open(
+        output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender,
+    ).unwrap().with_streaming_output_filter(tiller_channel::private, tiller_channel::private_safe_prefix, tiller_channel::private_may_continue, tiller_channel::private_key_boundaries));
+    let mut task = manager.launch(request(
+        "chat", project.path(), "printf 'safe s'; sleep 0.1; printf '%s\\n' '%6b-ABCDEFGHIJKLMNOP'",
+    )).await.unwrap();
+    let first = timeout(Duration::from_secs(3), task.output.recv()).await.unwrap().unwrap();
+    assert_eq!(first.bytes, b"safe ");
+    let second = timeout(Duration::from_secs(3), task.output.recv()).await.unwrap().unwrap();
+    assert_eq!(second.bytes, b"[redacted]\n");
+    let event = timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+    assert_eq!(fs::read(event.output_file).unwrap(), b"safe [redacted]\n");
+}
+
+#[tokio::test]
+async fn streams_safe_stderr_without_a_newline() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, _events) = mpsc::unbounded_channel();
+    let manager = supervise(TaskManager::open(
+        output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender,
+    ).unwrap().with_streaming_output_filter(tiller_channel::private, tiller_channel::private_safe_prefix, tiller_channel::private_may_continue, tiller_channel::private_key_boundaries));
+    let mut task = manager.launch(request("chat", project.path(), "printf 'Waiting...' >&2; sleep 3")).await.unwrap();
+    let chunk = timeout(Duration::from_secs(2), task.output.recv()).await.unwrap().unwrap();
+    assert_eq!(chunk.stream, OutputStream::Stderr);
+    assert_eq!(chunk.bytes, b"Waiting...");
+    manager.stop("chat", task.task_id).await.unwrap();
+}
+
+#[tokio::test]
+async fn streaming_filter_keeps_private_key_body_hidden() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(TaskManager::open(
+        output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender,
+    ).unwrap().with_streaming_output_filter(tiller_channel::private, tiller_channel::private_safe_prefix, tiller_channel::private_may_continue, tiller_channel::private_key_boundaries));
+    let task = manager.launch(request(
+        "chat", project.path(),
+        "printf '%s\\n' 'safe' '-----BEGIN PRIVATE KEY-----' 'SYNTHETIC_KEY_BODY' '-----END PRIVATE KEY-----' 'next'",
+    )).await.unwrap();
+    let event = timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+    let text = fs::read_to_string(event.output_file).unwrap();
+    assert!(!text.contains("SYNTHETIC_KEY_BODY"));
+    assert_eq!(text, "safe\n[redacted]\n[redacted]\n[redacted]\nnext\n");
+    assert_eq!(event.task_id, task.task_id);
+}
+
+#[tokio::test]
+async fn streaming_filter_hides_multiline_bearer_and_encoded_key_body() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(TaskManager::open(
+        output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender,
+    ).unwrap().with_streaming_output_filter(tiller_channel::private, tiller_channel::private_safe_prefix, tiller_channel::private_may_continue, tiller_channel::private_key_boundaries));
+    let task = manager.launch(request(
+        "chat", project.path(),
+        "printf '%s\\n' 'Bearer' 'abcdefghijklmnopqrst' '-----BEGIN%20PRIVATE%20KEY-----' 'SYNTHETIC_KEY_BODY' '-----END%20PRIVATE%20KEY-----' 'next'",
+    )).await.unwrap();
+    let event = timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+    let text = fs::read_to_string(event.output_file).unwrap();
+    assert!(!text.contains("abcdefghijklmnopqrst"));
+    assert!(!text.contains("SYNTHETIC_KEY_BODY"));
+    assert_eq!(text, "[redacted]\n[redacted]\n[redacted]\n[redacted]\nnext\n");
+    assert_eq!(event.task_id, task.task_id);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn reopening_preserves_completed_history_and_marks_unfinished_work_unknown() {

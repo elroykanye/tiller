@@ -4,6 +4,67 @@ import { expect, it, vi } from 'vitest';
 import { BackgroundSettings } from './background-settings';
 vi.mock('../../lib/runner', () => ({ request: vi.fn() }));
 import { request } from '../../lib/runner';
+it('follows selected output through completion without a manual refresh', async () => {
+  let text = 'first';
+  let phase = 'running';
+  vi.mocked(request).mockReset().mockImplementation(async (_path, body) => {
+    if ((body as { action?: string } | undefined)?.action === 'output') return { text, phase, truncated: false } as never;
+    return { tasks: [{ task_id: 't', script: 'watch', phase, elapsed_ms: 20 }] } as never;
+  });
+  render(<BackgroundSettings chat="live-output" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show output' }));
+  expect(await screen.findByText('first')).toBeInTheDocument();
+  expect(screen.getByText('Output updates while the task runs.')).toBeInTheDocument();
+  text = 'first and more';
+  expect(await screen.findByText('first and more', {}, { timeout: 3_000 })).toBeInTheDocument();
+  text = 'final result'; phase = 'exited';
+  expect(await screen.findByText('final result', {}, { timeout: 3_000 })).toBeInTheDocument();
+  expect(screen.getByText(/Output is a snapshot/)).toBeInTheDocument();
+});
+it('does not let an older automatic read replace a newly selected task', async () => {
+  let reads = 0;
+  let finishOld!: (value: unknown) => void;
+  vi.mocked(request).mockReset().mockImplementation(async (_path, body) => {
+    const action = body as { action?: string; task_id?: string } | undefined;
+    if (action?.action === 'output' && action.task_id === 'first') {
+      reads += 1;
+      if (reads > 1) return new Promise((resolve) => { finishOld = resolve; }) as never;
+      return { text: 'first output', phase: 'running', truncated: false } as never;
+    }
+    if (action?.action === 'output') return { text: 'second output', phase: 'running', truncated: false } as never;
+    return { tasks: [
+      { task_id: 'first', script: 'first command', phase: 'running', elapsed_ms: 20 },
+      { task_id: 'second', script: 'second command', phase: 'running', elapsed_ms: 20 },
+    ] } as never;
+  });
+  render(<BackgroundSettings chat="live-output-switch" />);
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Show output' }))[0]);
+  expect(await screen.findByText('first output')).toBeInTheDocument();
+  await waitFor(() => expect(reads).toBe(2), { timeout: 3_000 });
+  fireEvent.click(screen.getByRole('button', { name: 'Show output' }));
+  expect(await screen.findByText('second output')).toBeInTheDocument();
+  await act(async () => { finishOld({ text: 'stale first output', phase: 'running', truncated: false }); });
+  expect(screen.queryByText('stale first output')).not.toBeInTheDocument();
+  expect(screen.getByText('second output')).toBeInTheDocument();
+});
+it('keeps output visible and reports a failed automatic refresh until it recovers', async () => {
+  let reads = 0;
+  vi.mocked(request).mockReset().mockImplementation(async (_path, body) => {
+    if ((body as { action?: string } | undefined)?.action === 'output') {
+      reads += 1;
+      if (reads === 2) throw new Error('unavailable');
+      return { text: reads > 2 ? 'recovered output' : 'earlier output', phase: 'running', truncated: false } as never;
+    }
+    return { tasks: [{ task_id: 't', script: 'watch', phase: 'running', elapsed_ms: 20 }] } as never;
+  });
+  render(<BackgroundSettings chat="live-output-retry" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show output' }));
+  expect(await screen.findByText('earlier output')).toBeInTheDocument();
+  expect(await screen.findByText('Could not update output; retrying.', {}, { timeout: 3_000 })).toBeInTheDocument();
+  expect(screen.getByText('earlier output')).toBeInTheDocument();
+  expect(await screen.findByText('recovered output', {}, { timeout: 3_000 })).toBeInTheDocument();
+  expect(screen.queryByText('Could not update output; retrying.')).not.toBeInTheDocument();
+});
 it('updates an active task when it finishes without a manual refresh', async () => {
   let phase = 'starting';
   vi.mocked(request).mockReset().mockImplementation(async () => ({ tasks: [{

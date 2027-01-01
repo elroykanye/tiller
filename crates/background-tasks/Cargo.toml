@@ -13,5 +13,8 @@ tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
+[dev-dependencies]
+tiller-channel = { path = "../channel" }
+
 [target.'cfg(windows)'.dependencies]
 tiller-native-sessions = { path = "../native-sessions" }
