@@ -351,8 +351,9 @@ async fn wake(app: &Arc<App>, e: &CompletionEvent) -> bool {
         .map(|n| format!("exit {n}"))
         .unwrap_or_else(|| format!("signal {:?}", e.status.signal));
     let text = format!(
-        "Background task {} {outcome} ({exit}, {} ms).",
-        e.task_id, e.elapsed_ms
+        "Background task {} {outcome} ({exit}, {} ms).{}",
+        e.task_id, e.elapsed_ms,
+        e.warning.as_deref().map(|warning| format!(" {warning}")).unwrap_or_default()
     );
     let input = Input {
         text,

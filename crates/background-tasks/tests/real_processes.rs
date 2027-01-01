@@ -32,6 +32,28 @@ fn supervise(manager: TaskManager) -> TaskManager {
     }
 }
 
+#[tokio::test]
+async fn partial_filtered_output_marks_task_running_before_exit() {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let manager = supervise(TaskManager::open(
+        output.path(), Arc::new(|_: &LaunchRequest| Ok(())), sender,
+    ).unwrap().with_output_filter(|_| false));
+    let task = manager.launch(request("chat", project.path(), "printf working; sleep 3")).await.unwrap();
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if manager.list("chat").await[0].phase == TaskPhase::Running { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("partial output did not mark the running task");
+    assert!(events.try_recv().is_err());
+    manager.stop("chat", task.task_id).await.unwrap();
+    let completed = timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+    assert!(completed.status.stopped);
+    assert_eq!(manager.list("chat").await[0].phase, TaskPhase::Exited);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn reopening_preserves_completed_history_and_marks_unfinished_work_unknown() {

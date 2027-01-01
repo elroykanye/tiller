@@ -142,6 +142,8 @@ pub struct CompletionEvent {
     pub status: TaskExitStatus,
     pub elapsed_ms: u64,
     pub output_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 pub struct LaunchedTask {
@@ -588,6 +590,7 @@ impl TaskManager {
 }
 
 enum PipeEvent {
+    Observed,
     Bytes(OutputStream, Vec<u8>),
     Closed,
 }
@@ -602,10 +605,15 @@ async fn read_pipe(
     let mut discard = false;
     let mut pem = false;
     let mut buffer = vec![0; 8192];
+    let mut observed = false;
     loop {
         match pipe.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
             Ok(read) if filter.is_some() => {
+                if !observed {
+                    observed = true;
+                    if tx.send(PipeEvent::Observed).await.is_err() { return; }
+                }
                 let detect = filter.unwrap();
                 let mut safe = Vec::new();
                 for &b in &buffer[..read] {
@@ -698,6 +706,7 @@ impl Monitor {
         let mut acknowledgements = Vec::<oneshot::Sender<bool>>::new();
         let mut wait_retry = tokio::time::Instant::now();
         let mut settlement_warning = false;
+        let mut output_failed = false;
 
         loop {
             if exit.is_some() && closed == 2 {
@@ -738,10 +747,20 @@ impl Monitor {
                 }
                 event = pipe_rx.recv(), if closed < 2 => {
                     match event {
+                        Some(PipeEvent::Observed) => {
+                            produced_output = true;
+                            let mut tasks = self.shared.tasks.write().await;
+                            if let Some(task) = tasks.get_mut(&self.task_id) {
+                                task.summary.phase = TaskPhase::Running;
+                            }
+                        }
                         Some(PipeEvent::Bytes(stream, bytes)) => {
                             if !bytes.is_empty() {
                                 produced_output = true;
-                                let _ = self.file.write_all(&bytes).await;
+                                if !output_failed && self.file.write_all(&bytes).await.is_err() {
+                                    output_failed = true;
+                                    set_warning(&self.shared, self.task_id, Some("Tiller could not save all task output. The output file may be incomplete.")).await;
+                                }
                                 {
                                     let mut tasks = self.shared.tasks.write().await;
                                     if let Some(task) = tasks.get_mut(&self.task_id) {
@@ -778,7 +797,9 @@ impl Monitor {
                 _ = tokio::time::sleep(if settlement_warning { Duration::from_secs(1) } else { Duration::from_millis(25) }), if exit.is_some() && closed == 2 => {}
             }
         }
-        let _ = self.file.flush().await;
+        if self.file.flush().await.is_err() {
+            output_failed = true;
+        }
         let exit = exit.expect("monitor exits only after child wait");
         let elapsed_ms = millis(started.elapsed());
         let status = match platform::exit_status(&mut self.process, exit, stopped).await {
@@ -806,6 +827,7 @@ impl Monitor {
             }
         };
         let stop_confirmed = status.stopped;
+        let mut completion_warning = output_failed.then(|| "Tiller could not save all task output. The output file may be incomplete.".to_owned());
         {
             let mut tasks = self.shared.tasks.write().await;
             if let Some(task) = tasks.get_mut(&self.task_id) {
@@ -817,9 +839,14 @@ impl Monitor {
                 task.summary.status = Some(status.clone());
                 task.summary.elapsed_ms = elapsed_ms;
                 task.stop = None;
+                task.summary.warning.clone_from(&completion_warning);
                 if let Err(error) = save_summary(&self.shared.history_root, &task.summary) {
-                    task.summary.warning =
-                        Some("Tiller could not save this task's outcome for reopening.".into());
+                    let warning = "Tiller could not save this task's outcome for reopening.";
+                    completion_warning = Some(match completion_warning {
+                        Some(existing) => format!("{existing} {warning}"),
+                        None => warning.into(),
+                    });
+                    task.summary.warning.clone_from(&completion_warning);
                     eprintln!("Could not save background task outcome: {error}");
                 }
             }
@@ -830,6 +857,7 @@ impl Monitor {
             status,
             elapsed_ms,
             output_file: self.output_file,
+            warning: completion_warning,
         });
         for acknowledgement in acknowledgements {
             let _ = acknowledgement.send(stop_confirmed);
@@ -864,6 +892,49 @@ async fn set_warning(shared: &Shared, task_id: Uuid, warning: Option<&str>) {
 mod settlement_tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn output_write_failure_is_reported_with_completion() {
+        let project = tempfile::tempdir().unwrap();
+        let history = tempfile::tempdir().unwrap();
+        let task_id = Uuid::new_v4();
+        let output_file = history.path().join(format!("{task_id}.log"));
+        let (output_tx, _) = broadcast::channel(8);
+        let (stop_tx, stop_rx) = mpsc::unbounded_channel();
+        let summary = TaskSummary {
+            chat_id: "chat".into(), task_id, project_dir: project.path().into(),
+            script: "printf output".into(), output_file: output_file.clone(),
+            phase: TaskPhase::Starting, status: None, warning: None,
+            started_at_ms: 0, elapsed_ms: 0,
+        };
+        let shared = Arc::new(Shared {
+            tasks: RwLock::new(HashMap::from([(task_id, StoredTask {
+                summary, output: output_tx.clone(), stop: Some(stop_tx),
+            })])),
+            history_root: history.path().into(),
+        });
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "printf output"]);
+        let (mut child, process) = platform::spawn(command, project.path()).unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let (completion, mut events) = mpsc::unbounded_channel();
+        tokio::spawn(Monitor {
+            output_filter: None, shared: shared.clone(), completion, task_id,
+            chat_id: "chat".into(), output_file, process, child,
+            file: File::from_std(full), output_tx, stop_rx,
+            settlement_errors: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }.run(stdout, stderr));
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await.unwrap().unwrap();
+        assert!(event.status.success);
+        let json = serde_json::to_value(event).unwrap();
+        assert!(json["warning"].as_str().is_some_and(|w| w.contains("output")));
+        assert!(shared.tasks.read().await[&task_id].summary.warning.as_deref()
+            .is_some_and(|w| w.contains("output")));
+    }
 
     #[tokio::test]
     async fn failed_settlement_query_warns_before_real_completion() {
