@@ -305,9 +305,17 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
     File::open(&transcript)?.sync_all()?;
     // Provider group signals must not kill the independent reaper.
     let admission_fd = admission.as_raw_fd();
-    let mut command = Command::new(program);
+    let (mut namespace, mut command) = if std::env::var_os("TILLER_REVIEW_NAMESPACE").is_some() {
+        let (ns, cmd) = crate::review_namespace::ReviewNamespace::prepare(
+            profile, id, attempt, program, arguments,
+        )?;
+        (Some(ns), cmd)
+    } else {
+        let mut cmd = Command::new(program);
+        cmd.args(arguments).env_remove("TILLER_NATIVE_HOST_PID_FD");
+        (None, cmd)
+    };
     command
-        .args(arguments)
         .process_group(0)
         .env_remove("TILLER_CLAIM_ADMISSION_FD")
         .env("TILLER_ADMISSION_FD", "199")
@@ -327,6 +335,9 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
     let mut leader = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
+            if let Some(ns) = namespace.as_mut() {
+                ns.save_cleanup(None, true)?;
+            }
             // No provider was started. Remove only the marker created by this
             // attempt; if identity or durable cleanup fails, leave recovery to
             // the next owner rather than touching another attempt's marker.
@@ -341,6 +352,15 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
             return Err(error);
         }
     };
+    drop(command);
+    // Even when namespace setup fails the child may have forked. Keep the
+    // reservation through the same waitpid/ECHILD boundary as normal exit.
+    let startup_error = namespace
+        .as_mut()
+        .and_then(|ns| ns.provide_host_pid(&mut leader).err());
+    if startup_error.is_some() {
+        let _ = leader.kill();
+    }
     // The supervised program keeps its original SIGPIPE disposition. If the
     // reader disappears, this helper must still wait for its local children.
     let can_report = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } != libc::SIG_ERR;
@@ -351,6 +371,20 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
     let mut leader_status = None;
     loop {
         if leader_status.is_none() {
+            if namespace.is_some() {
+                // The parent owns the only other endpoint. On a desktop crash
+                // tear down this namespace, then wait for the adopted children.
+                let mut peer = libc::pollfd {
+                    fd,
+                    events: libc::POLLRDHUP,
+                    revents: 0,
+                };
+                if unsafe { libc::poll(&mut peer, 1, 0) } == 1
+                    && peer.revents & (libc::POLLHUP | libc::POLLRDHUP) != 0
+                {
+                    let _ = leader.kill();
+                }
+            }
             match leader.try_wait() {
                 Ok(status) => leader_status = status,
                 Err(_) => {
@@ -396,12 +430,20 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
         "leader_exit_code": status.code(), "leader_signal": status.signal(),
         "local_descendants_reaped": true,
     });
-    if write_failed || evidence_lost {
+    if !evidence_lost && let Some(ns) = namespace.as_mut() {
+        ns.save_cleanup(Some(status), startup_error.is_some())?;
+    }
+    if (write_failed && namespace.is_none()) || evidence_lost {
         return Err(io::Error::other("supervisor cleanup could not be verified"));
     }
-    serde_json::to_writer(&mut receipt, &outcome)?;
-    receipt.write_all(b"\n")?;
-    receipt.flush()?;
+    let report = serde_json::to_writer(&mut receipt, &outcome)
+        .map_err(io::Error::other)
+        .and_then(|_| receipt.write_all(b"\n"))
+        .and_then(|_| receipt.flush());
+    // An orphaned review has a durable cleanup record independent of the parent socket.
+    if namespace.is_none() {
+        report?;
+    }
     let current_marker = fs::symlink_metadata(&marker)?;
     if !current_marker.is_file()
         || current_marker.dev() != intent_identity.dev()
@@ -421,6 +463,9 @@ pub fn run(args: &[OsString]) -> io::Result<i32> {
         fs::remove_file(transfer_path)?;
     }
     File::open(&transcript)?.sync_all()?;
+    if let Some(error) = startup_error {
+        return Err(error);
+    }
     Ok(0)
 }
 

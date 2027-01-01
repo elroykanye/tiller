@@ -25,6 +25,34 @@ function processStart(pid) {
   return identity;
 }
 
+// A supervised PID namespace receives its host PID over a private startup pipe.
+// /proc/self still identifies this exact process inside that namespace.
+function writerProcessIdentity() {
+  const raw = process.env.TILLER_NATIVE_HOST_PID_FD;
+  delete process.env.TILLER_NATIVE_HOST_PID_FD;
+  if (raw === undefined) return {pid:process.pid, start:processStart(process.pid), namespaced:false};
+  if (process.platform !== 'linux' || !/^[0-9]+$/.test(raw)) throw Error('Invalid writer identity channel.');
+  const fd = Number(raw);
+  if (!Number.isSafeInteger(fd) || fd < 4) throw Error('Invalid writer identity channel.');
+  const bytes = Buffer.alloc(32);
+  let count = 0;
+  try {
+    while (count < bytes.length) {
+      const read = readSync(fd, bytes, count, bytes.length - count, null);
+      if (!read) break;
+      count += read;
+      if (bytes[count - 1] === 10) break;
+    }
+  } finally { closeSync(fd); }
+  const text = bytes.subarray(0, count).toString('ascii');
+  if (!/^[1-9][0-9]*\n$/.test(text)) throw Error('Invalid writer identity.');
+  const pid = Number(text.trim());
+  if (!Number.isSafeInteger(pid) || pid > 0x7fffffff) throw Error('Invalid writer identity.');
+  const start = readFileSync('/proc/self/stat','utf8').split(') ').at(-1).split(' ')[19];
+  if (!/^\d+$/.test(start || '')) throw Error('Tiller could not identify the session writer.');
+  return {pid, start, namespaced:true};
+}
+
 function lockDescriptor(fd) {
   if (process.platform === 'linux')
     return spawnSync('/usr/bin/flock', ['-xn','3'], {stdio:['ignore','ignore','ignore',fd]}).status === 0;
@@ -92,6 +120,7 @@ function recoverTail(path) {
 
 export function installNativeWriter(Manager, dir, surface) {
   dir = realpathSync(dir);
+  const processIdentity = writerProcessIdentity();
   const inherited = process.env.TILLER_ADMISSION_FD;
   const expectedAttempt = process.env.TILLER_ADMISSION_ATTEMPT;
   let windowsAddon, windowsLease;
@@ -181,6 +210,7 @@ export function installNativeWriter(Manager, dir, surface) {
     const request=join(dir,'release-'+previous.epoch);
     if(pathExists(request)){
       const claim=JSON.parse(readMetadata('release-'+previous.epoch));
+      if(processIdentity.namespaced)throw Error('A previous session takeover needs checking before this writer can start.');
       let live=false;
       if(claim.epoch===previous.epoch && Number.isInteger(claim.pid)){
         try{live=processStart(claim.pid)===claim.start;}catch{}
@@ -193,9 +223,9 @@ export function installNativeWriter(Manager, dir, surface) {
   }
   const epoch = randomUUID();
   const activeAttempt=inherited!==undefined||windowsAddon?expectedAttempt:undefined;
-  const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:process.pid, surface, attempt:activeAttempt,
+  const owner = {busy:false, permission:process.env.TILLER_TOOL_ACCESS||'review', edit_mode:process.env.TILLER_NATIVE_EDIT_MODE||'direct', version:1, id, epoch, pid:processIdentity.pid, surface, attempt:activeAttempt,
     boot:process.platform==='linux'?readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim():undefined,
-    process_start:processStart(process.pid)};
+    process_start:processIdentity.start};
   const heartbeat=()=>save(ownerPath,JSON.stringify({...owner,heartbeat_ms:Date.now()}),true);
   heartbeat();
   const pulse=setInterval(heartbeat,5000);
@@ -211,7 +241,7 @@ export function installNativeWriter(Manager, dir, surface) {
   };
   const proto=Manager.prototype;
   const unqueuedUsage=new Set();
-  const writerLease={epoch,dir,attempt:activeAttempt,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>pathExists(join(dir,'team-binding.json')),saveContext(value){save(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){save(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
+  const writerLease={epoch,dir,pid:processIdentity.pid,attempt:activeAttempt,unqueuedUsage,onTeamUsage:null,isTeamSession:()=>pathExists(join(dir,'team-binding.json')),saveContext(value){save(join(dir,'context-usage.json'),JSON.stringify(value),true);},saveUsage(value){save(join(dir,'usage.json'),JSON.stringify(value),true);},setActivity(activity){Object.assign(owner,activity);heartbeat();},setBusy(busy){owner.busy=busy;heartbeat();}};
   const setFile=proto._setSessionFile;
   proto._setSessionFile=function(path,...args){validate(path); return setFile.call(this,path,...args);};
   const create=proto.newSession;

@@ -35,15 +35,18 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
   const current = useRef({ chat, epoch: 0 });
   if (current.current.chat !== chat) current.current = { chat, epoch: current.current.epoch + 1 };
   const [taskList, setTaskList] = useState<{ chat: string; round: number; action: TaskAction | null; tasks: Task[] } | null>(null);
-  const [output, setOutput] = useState<{ chat: string; id: string; value: Output } | null>(null);
+  const [output, setOutput] = useState<{ chat: string; id: string; value: Output; updateFailed?: boolean } | null>(null);
+  const outputSequence = useRef(0);
   const [draft, setDraft] = useSetupDraft('background-command-drafts');
   const command = draft[chat] ?? '';
   const [outputBusy, setOutputBusy] = useState(false);
+  const outputManualPending = useRef(false);
   const busy = outputBusy || !!action?.pending;
   const [stopping, setStopping] = useState<{ chat: string; id: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const tasks = taskList && taskList.chat === chat && taskList.round === round && taskList.action === action ? taskList.tasks : null;
+  useEffect(() => { outputSequence.current += 1; setOutput(null); }, [chat]);
   useEffect(() => {
     if (given !== undefined) return;
     let live = true;
@@ -56,7 +59,7 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
   useEffect(() => {
     if (!chat) { setTaskList(null); return; }
     let live = true;
-    setError(null); setOutput(null); setTaskList(null); setStopping(null);
+    setError(null); setTaskList(null); setStopping(null);
     if (action?.pending) return () => { live = false; };
     void boundedSettingsRead<{ tasks: Task[] }>(`chats/${encodeURIComponent(chat)}/background`)
       .then((value) => { if (live) setTaskList({ chat, round, action, tasks: value.tasks }); })
@@ -80,24 +83,51 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
     timer = setTimeout(() => void refresh(), 1_000);
     return () => { live = false; clearTimeout(timer); };
   }, [chat, round, action, hasActiveTask]);
+  const outputId = output?.chat === chat ? output.id : null;
+  const outputActive = !!outputId && (output?.value.phase === 'starting' || output?.value.phase === 'running');
+  useEffect(() => {
+    if (!chat || !outputId || !outputActive || outputBusy) return;
+    let live = true;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      if (outputManualPending.current) {
+        if (live) timer = setTimeout(() => void refresh(), 1_000);
+        return;
+      }
+      const sequence = ++outputSequence.current;
+      try {
+        const value = await boundedSettingsRead<Output>(`chats/${encodeURIComponent(chat)}/background`, { action: 'output', task_id: outputId }, controller.signal);
+        if (live && sequence === outputSequence.current) setOutput((previous) =>
+          previous?.chat === chat && previous.id === outputId ? { chat, id: outputId, value } : previous);
+      } catch {
+        if (live && sequence === outputSequence.current) setOutput((previous) =>
+          previous?.chat === chat && previous.id === outputId ? { ...previous, updateFailed: true } : previous);
+      }
+      if (live) timer = setTimeout(() => void refresh(), 1_000);
+    };
+    timer = setTimeout(() => void refresh(), 1_000);
+    return () => { live = false; clearTimeout(timer); controller.abort(); };
+  }, [chat, outputId, outputActive, outputBusy]);
   const act = async (body: object, operation: 'start' | 'stop' | 'output', id?: string) => {
     if (!chat || outputBusy || actions.get(chat)?.pending) return;
     const epoch = current.current.epoch;
-    if (operation === 'output') setOutputBusy(true);
+    const sequence = operation === 'output' ? ++outputSequence.current : 0;
+    if (operation === 'output') { outputManualPending.current = true; setOutputBusy(true); }
     else setAction(chat, { pending: true, action: operation, message: operation === 'start' ? 'Starting background task…' : 'Stopping background task…' });
     setError(null);
     try {
       const path = `chats/${encodeURIComponent(chat)}/background`;
       const result = operation === 'output' ? await boundedSettingsRead<Output>(path, body) : await request<Output>(path, body);
       if (operation === 'start') setDraft((previous) => clearSubmittedDraft(previous, draft, [chat]));
-      if (operation === 'output') { if (current.current.epoch === epoch && id) setOutput({ chat, id, value: result }); }
+      if (operation === 'output') { if (current.current.epoch === epoch && sequence === outputSequence.current && id) setOutput({ chat, id, value: result }); }
       else setAction(chat, { pending: false, action: operation, message: operation === 'start' ? 'Background task started.' : 'Background task stopped.' });
     } catch (problem) {
       const reason = problem instanceof Error ? problem.message : String(problem);
       if (operation === 'output') { if (current.current.epoch === epoch) setError(`Could not refresh task output: ${reason}`); }
       else setAction(chat, { pending: false, action: operation, message: 'Background task action failed.', error: reason });
     }
-    finally { if (operation === 'output') setOutputBusy(false); }
+    finally { if (operation === 'output') { outputManualPending.current = false; setOutputBusy(false); } }
   };
   return <section className="c-controls" aria-label="Background tasks">
     {given === undefined && <Field label="Chat"><Choice label="Chat" value={chat} placeholder="Choose a chat" disabled={busy} onChange={setOwn} data={chats.map((item) => ({ value: item.id, label: item.title }))} /></Field>}
@@ -116,7 +146,7 @@ export function BackgroundSettings({ chat: given }: { chat?: string } = {}) {
       {task.warning && <p role="status" className="c-meta">{task.warning}</p>}
       <Actions><Button variant="default" type="button" disabled={busy} onClick={() => void act({ action: 'output', task_id: task.task_id }, 'output', task.task_id)}>{output?.chat === chat && output.id === task.task_id ? 'Refresh output' : 'Show output'}</Button>
       {(task.phase === 'starting' || task.phase === 'running') && <Button variant="default" type="button" disabled={busy} onClick={() => setStopping({ chat, id: task.task_id })}>Stop</Button>}</Actions>
-      {output?.chat === chat && output.id === task.task_id && <div>{output.value.text ? <pre className="c-diff-text">{output.value.text}</pre> : <p className="c-meta">No output reported yet.</p>}<p className="c-meta">Output is a snapshot; use Refresh output to check again.</p>{output.value.truncated && <p className="c-meta">Showing the end of the output.</p>}</div>}
+      {output?.chat === chat && output.id === task.task_id && <div>{output.value.text ? <pre className="c-diff-text">{output.value.text}</pre> : <p className="c-meta">No output reported yet.</p>}<p className="c-meta">{outputActive ? 'Output updates while the task runs.' : 'Output is a snapshot; use Refresh output to check again.'}</p>{output.updateFailed && <p role="status" className="c-meta">Could not update output; retrying.</p>}{output.value.truncated && <p className="c-meta">Showing the end of the output.</p>}</div>}
     </section>)}
     {stopping?.chat === chat && <div role="dialog" aria-modal="true" aria-label="Stop background task"><p>Stop this task and its child processes?</p>
       <Actions><Button variant="default" type="button" onClick={() => setStopping(null)}>Cancel</Button>

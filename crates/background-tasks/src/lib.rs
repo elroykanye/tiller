@@ -142,6 +142,8 @@ pub struct CompletionEvent {
     pub status: TaskExitStatus,
     pub elapsed_ms: u64,
     pub output_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 pub struct LaunchedTask {
@@ -306,6 +308,9 @@ enum PreparedCommand {
 #[derive(Clone)]
 pub struct TaskManager {
     output_filter: Option<fn(&str) -> bool>,
+    output_safe_prefix: Option<fn(&[u8]) -> usize>,
+    output_may_continue: Option<fn(&str) -> bool>,
+    output_key_boundaries: Option<fn(&str) -> (bool, bool)>,
     output_root: PathBuf,
     _output_guard: Arc<platform::OutputRootGuard>,
     permission: Arc<dyn CommandPermission>,
@@ -328,6 +333,9 @@ impl TaskManager {
         let saved = load_summaries(&output_root)?;
         Ok(Self {
             output_filter: None,
+            output_safe_prefix: None,
+            output_may_continue: None,
+            output_key_boundaries: None,
             output_root: output_root.clone(),
             _output_guard: Arc::new(output_guard),
             permission,
@@ -346,6 +354,27 @@ impl TaskManager {
     /// Apply the host's private-data detector before a line reaches storage or subscribers.
     pub fn with_output_filter(mut self, sensitive: fn(&str) -> bool) -> Self {
         self.output_filter = Some(sensitive);
+        self.output_safe_prefix = None;
+        self.output_may_continue = None;
+        self.output_key_boundaries = None;
+        self
+    }
+
+    /// Release only prefixes that the host can prove cannot become sensitive.
+    /// Callers must keep all callbacks in step with `sensitive`, including
+    /// credentials split across reads or lines and private-key block bodies.
+    /// Without these callbacks, the conservative filter holds complete lines.
+    pub fn with_streaming_output_filter(
+        mut self,
+        sensitive: fn(&str) -> bool,
+        safe_prefix: fn(&[u8]) -> usize,
+        may_continue: fn(&str) -> bool,
+        key_boundaries: fn(&str) -> (bool, bool),
+    ) -> Self {
+        self.output_filter = Some(sensitive);
+        self.output_safe_prefix = Some(safe_prefix);
+        self.output_may_continue = Some(may_continue);
+        self.output_key_boundaries = Some(key_boundaries);
         self
     }
 
@@ -500,6 +529,9 @@ impl TaskManager {
 
         let monitor = Monitor {
             output_filter: self.output_filter,
+            output_safe_prefix: self.output_safe_prefix,
+            output_may_continue: self.output_may_continue,
+            output_key_boundaries: self.output_key_boundaries,
             shared: self.shared.clone(),
             completion: self.completion.clone(),
             task_id,
@@ -588,27 +620,43 @@ impl TaskManager {
 }
 
 enum PipeEvent {
+    Observed,
     Bytes(OutputStream, Vec<u8>),
     Closed,
 }
+
+const OUTPUT_WARNING: &str = "Tiller could not save all task output. The output file may be incomplete.";
 
 async fn read_pipe(
     mut pipe: impl AsyncRead + Unpin,
     stream: OutputStream,
     tx: mpsc::Sender<PipeEvent>,
     filter: Option<fn(&str) -> bool>,
+    safe_prefix: Option<fn(&[u8]) -> usize>,
+    may_continue: Option<fn(&str) -> bool>,
+    key_boundaries: Option<fn(&str) -> (bool, bool)>,
 ) {
     let mut line = Vec::new();
     let mut discard = false;
     let mut pem = false;
     let mut buffer = vec![0; 8192];
+    let mut observed = false;
     loop {
         match pipe.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
             Ok(read) if filter.is_some() => {
+                if !observed {
+                    observed = true;
+                    if tx.send(PipeEvent::Observed).await.is_err() { return; }
+                }
                 let detect = filter.unwrap();
                 let mut safe = Vec::new();
                 for &b in &buffer[..read] {
+                    if b == b'\n' && !discard && !pem
+                        && let Some(prefix) = safe_prefix {
+                        let count = prefix(&line).min(line.len());
+                        safe.extend(line.drain(..count));
+                    }
                     if line.len() >= 65536 {
                         discard = true;
                         line.clear();
@@ -618,9 +666,14 @@ async fn read_pipe(
                     }
                     if b == b'\n' {
                         let text = String::from_utf8_lossy(&line);
-                        let begin =
-                            text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----");
-                        let end = text.contains("-----END") && text.contains("PRIVATE KEY-----");
+                        if !discard && !pem && may_continue.is_some_and(|check| check(&text)) {
+                            continue;
+                        }
+                        let (begin, end) = key_boundaries.map_or_else(
+                            || (text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----"),
+                                text.contains("-----END") && text.contains("PRIVATE KEY-----")),
+                            |check| check(&text),
+                        );
                         if discard || pem || begin || detect(&text) {
                             safe.extend_from_slice(b"[redacted]\n")
                         } else {
@@ -630,6 +683,10 @@ async fn read_pipe(
                         line.clear();
                         discard = false;
                     }
+                }
+                if !discard && !pem && let Some(prefix) = safe_prefix {
+                    let count = prefix(&line).min(line.len());
+                    safe.extend(line.drain(..count));
                 }
                 if !safe.is_empty() && tx.send(PipeEvent::Bytes(stream, safe)).await.is_err() {
                     return;
@@ -657,6 +714,9 @@ async fn read_pipe(
 
 struct Monitor {
     output_filter: Option<fn(&str) -> bool>,
+    output_safe_prefix: Option<fn(&[u8]) -> usize>,
+    output_may_continue: Option<fn(&str) -> bool>,
+    output_key_boundaries: Option<fn(&str) -> (bool, bool)>,
     shared: Arc<Shared>,
     completion: mpsc::UnboundedSender<CompletionEvent>,
     task_id: Uuid,
@@ -683,12 +743,18 @@ impl Monitor {
             OutputStream::Stdout,
             pipe_tx.clone(),
             self.output_filter,
+            self.output_safe_prefix,
+            self.output_may_continue,
+            self.output_key_boundaries,
         ));
         tokio::spawn(read_pipe(
             stderr,
             OutputStream::Stderr,
             pipe_tx,
             self.output_filter,
+            self.output_safe_prefix,
+            self.output_may_continue,
+            self.output_key_boundaries,
         ));
         let started = Instant::now();
         let mut produced_output = false;
@@ -698,19 +764,20 @@ impl Monitor {
         let mut acknowledgements = Vec::<oneshot::Sender<bool>>::new();
         let mut wait_retry = tokio::time::Instant::now();
         let mut settlement_warning = false;
+        let mut output_failed = false;
 
         loop {
             if exit.is_some() && closed == 2 {
                 match self.settled() {
                     Ok(true) => {
                         if settlement_warning {
-                            set_warning(&self.shared, self.task_id, None).await;
+                            set_warning(&self.shared, self.task_id, output_failed.then_some(OUTPUT_WARNING)).await;
                         }
                         break;
                     }
                     Ok(false) if settlement_warning => {
                         settlement_warning = false;
-                        set_warning(&self.shared, self.task_id, None).await;
+                        set_warning(&self.shared, self.task_id, output_failed.then_some(OUTPUT_WARNING)).await;
                     }
                     Ok(false) => (),
                     Err(_) if !settlement_warning => {
@@ -728,7 +795,7 @@ impl Monitor {
                     match status {
                         Ok(status) => {
                             exit = Some(status);
-                            set_warning(&self.shared, self.task_id, None).await;
+                            set_warning(&self.shared, self.task_id, output_failed.then_some(OUTPUT_WARNING)).await;
                         }
                         Err(_) => {
                             set_warning(&self.shared, self.task_id, Some("Tiller cannot confirm the task's exit. It will keep checking.")).await;
@@ -738,10 +805,23 @@ impl Monitor {
                 }
                 event = pipe_rx.recv(), if closed < 2 => {
                     match event {
+                        Some(PipeEvent::Observed) => {
+                            produced_output = true;
+                            let mut tasks = self.shared.tasks.write().await;
+                            if let Some(task) = tasks.get_mut(&self.task_id) {
+                                task.summary.phase = TaskPhase::Running;
+                            }
+                        }
                         Some(PipeEvent::Bytes(stream, bytes)) => {
                             if !bytes.is_empty() {
                                 produced_output = true;
-                                let _ = self.file.write_all(&bytes).await;
+                                if !output_failed {
+                                    let written = self.file.write_all(&bytes).await.is_ok();
+                                    if !written || self.file.flush().await.is_err() {
+                                        output_failed = true;
+                                        set_warning(&self.shared, self.task_id, Some(OUTPUT_WARNING)).await;
+                                    }
+                                }
                                 {
                                     let mut tasks = self.shared.tasks.write().await;
                                     if let Some(task) = tasks.get_mut(&self.task_id) {
@@ -778,7 +858,9 @@ impl Monitor {
                 _ = tokio::time::sleep(if settlement_warning { Duration::from_secs(1) } else { Duration::from_millis(25) }), if exit.is_some() && closed == 2 => {}
             }
         }
-        let _ = self.file.flush().await;
+        if self.file.flush().await.is_err() {
+            output_failed = true;
+        }
         let exit = exit.expect("monitor exits only after child wait");
         let elapsed_ms = millis(started.elapsed());
         let status = match platform::exit_status(&mut self.process, exit, stopped).await {
@@ -789,10 +871,12 @@ impl Monitor {
                     task.summary.phase = TaskPhase::Unknown;
                     task.summary.status = None;
                     task.summary.elapsed_ms = elapsed_ms;
-                    task.summary.warning = Some(
-                        "Tiller cannot confirm whether this task and its child processes stopped."
-                            .into(),
-                    );
+                    let unknown = "Tiller cannot confirm whether this task and its child processes stopped.";
+                    task.summary.warning = Some(if output_failed {
+                        format!("{unknown} {OUTPUT_WARNING}")
+                    } else {
+                        unknown.into()
+                    });
                     task.stop = None;
                     if let Err(error) = save_summary(&self.shared.history_root, &task.summary) {
                         eprintln!("Could not save background task outcome: {error}");
@@ -806,6 +890,7 @@ impl Monitor {
             }
         };
         let stop_confirmed = status.stopped;
+        let mut completion_warning = output_failed.then(|| OUTPUT_WARNING.to_owned());
         {
             let mut tasks = self.shared.tasks.write().await;
             if let Some(task) = tasks.get_mut(&self.task_id) {
@@ -817,9 +902,14 @@ impl Monitor {
                 task.summary.status = Some(status.clone());
                 task.summary.elapsed_ms = elapsed_ms;
                 task.stop = None;
+                task.summary.warning.clone_from(&completion_warning);
                 if let Err(error) = save_summary(&self.shared.history_root, &task.summary) {
-                    task.summary.warning =
-                        Some("Tiller could not save this task's outcome for reopening.".into());
+                    let warning = "Tiller could not save this task's outcome for reopening.";
+                    completion_warning = Some(match completion_warning {
+                        Some(existing) => format!("{existing} {warning}"),
+                        None => warning.into(),
+                    });
+                    task.summary.warning.clone_from(&completion_warning);
                     eprintln!("Could not save background task outcome: {error}");
                 }
             }
@@ -830,6 +920,7 @@ impl Monitor {
             status,
             elapsed_ms,
             output_file: self.output_file,
+            warning: completion_warning,
         });
         for acknowledgement in acknowledgements {
             let _ = acknowledgement.send(stop_confirmed);
@@ -864,6 +955,50 @@ async fn set_warning(shared: &Shared, task_id: Uuid, warning: Option<&str>) {
 mod settlement_tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn output_write_failure_is_reported_with_completion() {
+        let project = tempfile::tempdir().unwrap();
+        let history = tempfile::tempdir().unwrap();
+        let task_id = Uuid::new_v4();
+        let output_file = history.path().join(format!("{task_id}.log"));
+        let (output_tx, _) = broadcast::channel(8);
+        let (stop_tx, stop_rx) = mpsc::unbounded_channel();
+        let summary = TaskSummary {
+            chat_id: "chat".into(), task_id, project_dir: project.path().into(),
+            script: "printf output".into(), output_file: output_file.clone(),
+            phase: TaskPhase::Starting, status: None, warning: None,
+            started_at_ms: 0, elapsed_ms: 0,
+        };
+        let shared = Arc::new(Shared {
+            tasks: RwLock::new(HashMap::from([(task_id, StoredTask {
+                summary, output: output_tx.clone(), stop: Some(stop_tx),
+            })])),
+            history_root: history.path().into(),
+        });
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "printf output"]);
+        let (mut child, process) = platform::spawn(command, project.path()).unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let (completion, mut events) = mpsc::unbounded_channel();
+        tokio::spawn(Monitor {
+            output_filter: None, output_safe_prefix: None, output_may_continue: None,
+            output_key_boundaries: None, shared: shared.clone(), completion, task_id,
+            chat_id: "chat".into(), output_file, process, child,
+            file: File::from_std(full), output_tx, stop_rx,
+            settlement_errors: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }.run(stdout, stderr));
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await.unwrap().unwrap();
+        assert!(event.status.success);
+        let json = serde_json::to_value(event).unwrap();
+        assert!(json["warning"].as_str().is_some_and(|w| w.contains("output")));
+        assert!(shared.tasks.read().await[&task_id].summary.warning.as_deref()
+            .is_some_and(|w| w.contains("output")));
+    }
 
     #[tokio::test]
     async fn failed_settlement_query_warns_before_real_completion() {

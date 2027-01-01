@@ -177,6 +177,8 @@ Press **Ctrl+,** and search for a setting by name.
 | Team instructions and operational controls | **Harness** or **Operations** |
 | App details and a diagnostic report | **Diagnostics** |
 
+For a background task, select **Show output** to follow it while it runs. Tiller hides recognized credential patterns; text that could be part of a credential may wait for more output or a line break. The filter cannot recognize every secret, so avoid printing credentials. If saving output fails, the task and its completion message warn that the file may be incomplete.
+
 ### Stay signed in
 
 Tiller uses the Linux desktop keyring for saved provider keys. If it is locked, unlock it and check **Accounts** again. Install only trusted Pi extensions, since they run inside Pi and can access keys in memory. See [provider key protection](../SECURITY.md#provider-keys-what-is-protected-and-what-is-not).

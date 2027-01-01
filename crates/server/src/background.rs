@@ -35,7 +35,12 @@ impl Tasks {
             sender,
         )
         .map_err(io::Error::other)?
-        .with_output_filter(tiller_channel::private);
+        .with_streaming_output_filter(
+            tiller_channel::private,
+            tiller_channel::private_safe_prefix,
+            tiller_channel::private_may_continue,
+            tiller_channel::private_key_boundaries,
+        );
         #[cfg(target_os = "linux")]
         let manager = if let Some(path) = supervisor {
             manager.with_linux_supervisor(path, vec!["--internal-background-supervisor".into()])?
@@ -351,8 +356,9 @@ async fn wake(app: &Arc<App>, e: &CompletionEvent) -> bool {
         .map(|n| format!("exit {n}"))
         .unwrap_or_else(|| format!("signal {:?}", e.status.signal));
     let text = format!(
-        "Background task {} {outcome} ({exit}, {} ms).",
-        e.task_id, e.elapsed_ms
+        "Background task {} {outcome} ({exit}, {} ms).{}",
+        e.task_id, e.elapsed_ms,
+        e.warning.as_deref().map(|warning| format!(" {warning}")).unwrap_or_default()
     );
     let input = Input {
         text,
@@ -638,6 +644,65 @@ mod delivery_tests {
     use tiller_core::{Workbench, store};
     use tiller_providers::PiRuntime;
     use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn configured_filter_streams_safe_output_before_newline() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let tasks = Tasks::open(runtime.path(), None).unwrap();
+        let mut task = tasks.manager.launch_with(
+            LaunchRequest {
+                chat_id: "chat".into(), project_dir: project.path().into(),
+                script: "printf 'Working...'; sleep 3".into(),
+            },
+            |_| {
+                let mut command = tokio::process::Command::new("/bin/sh");
+                command.args(["-c", "printf 'Working...'; sleep 3"]);
+                command
+            },
+        ).await.unwrap();
+        let chunk = timeout(Duration::from_secs(2), task.output.recv()).await.unwrap().unwrap();
+        assert_eq!(chunk.bytes, b"Working...");
+        tasks.manager.stop("chat", task.task_id).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn incomplete_output_warning_reaches_the_owning_chat() {
+        let runtime = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = tiller_native_sessions::Registry::at(runtime.path());
+        let session = registry.create(project.path()).unwrap();
+        let chat = super::super::new_chat(session.id.clone(), None);
+        store(
+            &runtime.path().join("state.json"),
+            &Workbench { chats: vec![chat], ..Workbench::default() },
+        ).unwrap();
+        let pi = PiRuntime {
+            node: "/missing/node".into(), cli: "/missing/pi".into(),
+            sdk: "/missing/sdk".into(), claude_bridge: "/missing/bridge".into(),
+        };
+        let runner = super::super::Runner::open_with_pi(
+            runtime.path(), "tiller://app".into(), Some(pi),
+        ).unwrap();
+        let task_id = Uuid::new_v4();
+        let event = CompletionEvent {
+            chat_id: session.id.clone(), task_id,
+            status: tiller_background_tasks::TaskExitStatus {
+                success: true, code: Some(0), signal: None, stopped: false,
+            },
+            elapsed_ms: 12, output_file: runtime.path().join("output.log"),
+            warning: Some("The output file may be incomplete.".into()),
+        };
+        assert!(wake(&runner.app, &event).await);
+        let path = registry.directory(&session.id).unwrap().join("mail").join(
+            tiller_native_sessions::mail_filename::envelope(format!("background:{task_id}")),
+        );
+        let message: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert!(message["text"].as_str().unwrap().contains("The output file may be incomplete."));
+        assert_eq!(message["target"], session.id);
+    }
 
     #[tokio::test]
     #[cfg(unix)]

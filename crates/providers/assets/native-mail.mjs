@@ -159,7 +159,7 @@ export function installMail(pi,lease){
     if(existsSync(retirementRequest)){
       let request;
       try{request=JSON.parse(readFileSync(retirementRequest,'utf8'));}catch{return;}
-      if(request?.version!==1 || request.epoch!==lease.epoch || request.pid!==process.pid || typeof request.request!=='string')return;
+      if(request?.version!==1 || request.epoch!==lease.epoch || request.pid!==(lease.pid ?? process.pid) || typeof request.request!=='string')return;
       if(request.request!==retirementGeneration){retirementGeneration=request.request;retirementAcknowledged=false;}
       retiring=true;
     }
@@ -167,7 +167,7 @@ export function installMail(pi,lease){
     receipts();
     if(queued.size)return;
     try{
-      writeFileSync(retirementAck,JSON.stringify({epoch:lease.epoch,pid:process.pid,request:retirementGeneration}),{mode:0o600});
+      writeFileSync(retirementAck,JSON.stringify({epoch:lease.epoch,pid:lease.pid ?? process.pid,request:retirementGeneration}),{mode:0o600});
       retirementAcknowledged=true;
     }catch(error){reportError(error);}
   }
@@ -403,7 +403,7 @@ export function installMail(pi,lease){
             const header=mail.key.startsWith('team-plan')?planningHeader:assignment?assignmentHeader:mail.delivery?.review_of?reviewHeader:notificationHeader;
             const mailNonce=mail.key.startsWith('idle:')?undefined:randomUUID();
             if(mailNonce){
-              saveRecovery('admission',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce:mailNonce,epoch:lease.epoch,at:Date.now(),attempt:supervisedClaim?lease.attempt:undefined});
+              saveRecovery('admission',mail.key,{version:1,session:ctx.sessionManager.getSessionId(),key:mail.key,nonce:mailNonce,epoch:lease.epoch,at:Date.now(),attempt:lease.attempt ?? undefined});
               pendingMailTurns.set(mail.key,mailNonce);
             }
             await pi.sendMessageAccepted({customType:'tiller.delivery',content:header+JSON.stringify({from:mail.source,message:mail.text,sandbox_checks:checks||undefined,assignment_result:mail.delivery?.assignment_result,review_result:mail.delivery?.review_result,task:mail.delivery?.task}),display:true,

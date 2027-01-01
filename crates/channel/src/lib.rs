@@ -29,9 +29,167 @@ pub const KINDS: &[&str] = &[
     "HANDOFF",
     "ANSWER",
 ];
+// Each rule carries an initial literal that is held back while streaming.
+// Keep the expression and its conservative prefix together when adding rules.
+const PRIVATE_RULES: &[(&str, &[u8])] = &[
+    (r"eyJ[A-Za-z0-9_-]{20,}", b"eyj"),
+    (r"bearer\s+[A-Za-z0-9._-]{20,}", b"bearer"),
+    (r#"client_secret[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}"#, b"client_secret"),
+    (r#"api[_-]?key[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}"#, b"api"),
+    (r#"password[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}"#, b"password"),
+    (r#"passwd[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}"#, b"passwd"),
+    (r#"refresh_token[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}"#, b"refresh_token"),
+    (r#"access_token[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}"#, b"access_token"),
+    (r#"secret[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}"#, b"secret"),
+    (r"xox[bpa]-", b"xox"),
+    (r"gh[pousr]_", b"gh"),
+    (r"github_pat_", b"github_pat_"),
+    (r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}", b"sk-"),
+    (r"AKIA[0-9A-Z]{16}", b"akia"),
+    (r"AIza[0-9A-Za-z_-]{30,}", b"aiza"),
+    (r"GOCSPX-", b"gocspx-"),
+    (r"ya29\.", b"ya29."),
+    (r"1//0[A-Za-z0-9_-]{20,}", b"1//0"),
+    (r"-----BEGIN", b"-----begin"),
+    (r"ATATT3", b"atatt3"),
+];
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)eyJ[A-Za-z0-9_-]{20,}|bearer\s+[A-Za-z0-9._-]{20,}|(client_secret|api[_-]?key|password|passwd|refresh_token|access_token|secret)[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}|xox[bpa]-|gh[pousr]_|github_pat_|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|GOCSPX-|ya29\.|1//0[A-Za-z0-9_-]{20,}|-----BEGIN|ATATT3"#).unwrap()
+    let rules = PRIVATE_RULES.iter().map(|(rule, _)| *rule).collect::<Vec<_>>().join("|");
+    Regex::new(&format!("(?i)(?:{rules})")).unwrap()
 });
+static UNICODE_ASCII_LETTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^[a-z]$").unwrap());
+static BEARER_CONTINUATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)bearer\s*$").unwrap());
+static PRIVATE_KEY_BEGIN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)-----BEGIN.*PRIVATE KEY-----").unwrap());
+static PRIVATE_KEY_END: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)-----END.*PRIVATE KEY-----").unwrap());
+
+/// Prefix that cannot begin a known credential, even if more bytes arrive.
+/// Percent escapes, incomplete UTF-8 and Unicode that can fold to an ASCII
+/// letter are held for the complete-line detector.
+pub fn private_safe_prefix(bytes: &[u8]) -> usize {
+    // An escape or Unicode character can complete a partial ASCII marker.
+    // Scan only the preceding bytes so that marker suffixes remain buffered.
+    let valid = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).expect("valid prefix"),
+    };
+    let cutoff = valid.char_indices().find_map(|(index, character)| {
+        let folds_to_ascii = if character.is_ascii() {
+            false
+        } else {
+            let mut encoded = [0; 4];
+            UNICODE_ASCII_LETTER.is_match(character.encode_utf8(&mut encoded))
+        };
+        (character == '%' || folds_to_ascii).then_some(index)
+    }).unwrap_or(valid.len());
+    let plain = &bytes[..cutoff];
+    for start in 0..plain.len() {
+        let tail = &plain[start..];
+        for (_, marker) in PRIVATE_RULES {
+            let compared = tail.len().min(marker.len());
+            if tail[..compared].eq_ignore_ascii_case(&marker[..compared]) {
+                return start;
+            }
+        }
+    }
+    cutoff
+}
+
+/// A bearer label can be separated from its credential by line breaks.
+pub fn private_may_continue(text: &str) -> bool {
+    readings(text).any(|reading| BEARER_CONTINUATION.is_match(&reading))
+}
+
+/// Detect private-key block boundaries in plain or percent-encoded output.
+pub fn private_key_boundaries(text: &str) -> (bool, bool) {
+    let mut begin = false;
+    let mut end = false;
+    for reading in readings(text) {
+        begin |= PRIVATE_KEY_BEGIN.is_match(&reading);
+        end |= PRIVATE_KEY_END.is_match(&reading);
+    }
+    // If escape nesting exceeds the detector's limit, the hidden text could
+    // be a private-key header. Keep following lines hidden rather than guess.
+    begin |= !undecoded(text).is_empty();
+    (begin, end)
+}
+
+#[cfg(test)]
+mod streaming_private_tests {
+    use super::*;
+
+    #[test]
+    fn every_secret_rule_stays_buffered_at_every_chunk_boundary() {
+        let examples = [
+            "eyJabcdefghijklmnopqrst", "Bearer abcdefghijklmnopqrst",
+            "client_secret=abcdefgh", "api_key=abcdefgh", "password=abcdefgh",
+            "passwd=abcdefgh", "refresh_token=abcdefgh", "access_token=abcdefgh",
+            "secret=abcdefgh", "xoxb-", "ghp_", "github_pat_",
+            "sk-abcdefghijklmnop", "AKIAABCDEFGHIJKLMNOP", "AIzaabcdefghijklmnopqrstuvwxyz1234",
+            "GOCSPX-", "ya29.", "1//0abcdefghijklmnopqrst", "-----BEGIN", "ATATT3",
+            "%73k-abcdefghijklmnop", "%2573k-abcdefghijklmnop", "s%6b-abcdefghijklmnop", "b%65arer abcdefghijklmnopqrst",
+            "ſk-abcdefghijklmnop", "sK-abcdefghijklmnop",
+        ];
+        for secret in examples {
+            assert!(private(secret), "fixture must be detected: {secret}");
+            let input = format!("ordinary {secret}");
+            let start = "ordinary ".len();
+            for split in 1..=input.len() {
+                let first = &input.as_bytes()[..split];
+                let emitted = private_safe_prefix(first);
+                assert!(emitted <= start, "released sensitive bytes at split {split}");
+                let remaining = &input.as_bytes()[emitted..];
+                assert!(private_safe_prefix(remaining) <= start - emitted);
+            }
+            // Exercise a process that writes one byte at a time, not just one split.
+            let mut buffered = Vec::new();
+            let mut released = Vec::new();
+            for byte in input.bytes() {
+                buffered.push(byte);
+                let count = private_safe_prefix(&buffered);
+                released.extend(buffered.drain(..count));
+            }
+            assert!(released.len() <= start, "released part of a secret: {secret}");
+        }
+    }
+
+    #[test]
+    fn ordinary_partial_output_can_stream_without_a_newline() {
+        assert_eq!(private_safe_prefix(b"Working..."), b"Working...".len());
+        assert_eq!(private_safe_prefix("Working…".as_bytes()), "Working…".len());
+        assert_eq!(private_safe_prefix(b"working s"), b"working ".len());
+        assert_eq!(private_safe_prefix(b"working %"), b"working ".len());
+    }
+
+    #[test]
+    fn holds_multiline_bearer_and_detects_encoded_key_boundaries() {
+        assert!(private_may_continue("Bearer \n\n"));
+        assert!(private_may_continue("B%65arer\n"));
+        assert!(!private_may_continue("Bearer hello\n"));
+        assert_eq!(private_key_boundaries("-----BEGIN%20PRIVATE%20KEY-----"), (true, false));
+        assert_eq!(private_key_boundaries("-----END%20PRIVATE%20KEY-----"), (false, true));
+        let mut nested = "%2D".to_owned();
+        for _ in 0..9 { nested = nested.replace('%', "%25"); }
+        assert!(private_key_boundaries(&nested).0);
+    }
+
+    #[test]
+    fn split_rules_preserve_the_previous_detector() {
+        let previous = Regex::new(r#"(?i)eyJ[A-Za-z0-9_-]{20,}|bearer\s+[A-Za-z0-9._-]{20,}|(client_secret|api[_-]?key|password|passwd|refresh_token|access_token|secret)[" ]*[:=][" ]*[A-Za-z0-9/+._-]{8,}|xox[bpa]-|gh[pousr]_|github_pat_|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|GOCSPX-|ya29\.|1//0[A-Za-z0-9_-]{20,}|-----BEGIN|ATATT3"#).unwrap();
+        let labels = ["client_secret", "api_key", "api-key", "apikey", "password", "passwd", "refresh_token", "access_token", "secret", "harmless"];
+        for label in labels {
+            for separator in ["=", ":", " = ", "\" : \""] {
+                for value in ["", "short", "abcdefgh", "ABCdef123+/._-"] {
+                    let sample = format!("{label}{separator}{value}");
+                    assert_eq!(previous.is_match(&sample), PRIVATE.is_match(&sample), "{sample}");
+                }
+            }
+        }
+    }
+}
 /// Whether the text holds a credential of a known kind, as written or with %XX escapes, or holds escapes that are still
 /// there after the last round of decoding.
 pub fn private(text: &str) -> bool {
