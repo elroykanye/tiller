@@ -595,6 +595,8 @@ enum PipeEvent {
     Closed,
 }
 
+const OUTPUT_WARNING: &str = "Tiller could not save all task output. The output file may be incomplete.";
+
 async fn read_pipe(
     mut pipe: impl AsyncRead + Unpin,
     stream: OutputStream,
@@ -713,13 +715,13 @@ impl Monitor {
                 match self.settled() {
                     Ok(true) => {
                         if settlement_warning {
-                            set_warning(&self.shared, self.task_id, None).await;
+                            set_warning(&self.shared, self.task_id, output_failed.then_some(OUTPUT_WARNING)).await;
                         }
                         break;
                     }
                     Ok(false) if settlement_warning => {
                         settlement_warning = false;
-                        set_warning(&self.shared, self.task_id, None).await;
+                        set_warning(&self.shared, self.task_id, output_failed.then_some(OUTPUT_WARNING)).await;
                     }
                     Ok(false) => (),
                     Err(_) if !settlement_warning => {
@@ -737,7 +739,7 @@ impl Monitor {
                     match status {
                         Ok(status) => {
                             exit = Some(status);
-                            set_warning(&self.shared, self.task_id, None).await;
+                            set_warning(&self.shared, self.task_id, output_failed.then_some(OUTPUT_WARNING)).await;
                         }
                         Err(_) => {
                             set_warning(&self.shared, self.task_id, Some("Tiller cannot confirm the task's exit. It will keep checking.")).await;
@@ -759,7 +761,7 @@ impl Monitor {
                                 produced_output = true;
                                 if !output_failed && self.file.write_all(&bytes).await.is_err() {
                                     output_failed = true;
-                                    set_warning(&self.shared, self.task_id, Some("Tiller could not save all task output. The output file may be incomplete.")).await;
+                                    set_warning(&self.shared, self.task_id, Some(OUTPUT_WARNING)).await;
                                 }
                                 {
                                     let mut tasks = self.shared.tasks.write().await;
@@ -810,10 +812,12 @@ impl Monitor {
                     task.summary.phase = TaskPhase::Unknown;
                     task.summary.status = None;
                     task.summary.elapsed_ms = elapsed_ms;
-                    task.summary.warning = Some(
-                        "Tiller cannot confirm whether this task and its child processes stopped."
-                            .into(),
-                    );
+                    let unknown = "Tiller cannot confirm whether this task and its child processes stopped.";
+                    task.summary.warning = Some(if output_failed {
+                        format!("{unknown} {OUTPUT_WARNING}")
+                    } else {
+                        unknown.into()
+                    });
                     task.stop = None;
                     if let Err(error) = save_summary(&self.shared.history_root, &task.summary) {
                         eprintln!("Could not save background task outcome: {error}");
@@ -827,7 +831,7 @@ impl Monitor {
             }
         };
         let stop_confirmed = status.stopped;
-        let mut completion_warning = output_failed.then(|| "Tiller could not save all task output. The output file may be incomplete.".to_owned());
+        let mut completion_warning = output_failed.then(|| OUTPUT_WARNING.to_owned());
         {
             let mut tasks = self.shared.tasks.write().await;
             if let Some(task) = tasks.get_mut(&self.task_id) {
