@@ -1127,6 +1127,7 @@ struct WakeReservation {
 
 #[cfg(target_os = "linux")]
 struct ClaimSupervisor {
+    review: bool,
     claim: String,
     attempt: String,
     receipt: tiller_providers::attempt_supervisor::ParentReceipt,
@@ -1413,12 +1414,16 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
             let mut fresh_premium_intent = false;
             match super::teams::premium_review_dispatch_ready(&app, &id).await {
                 Ok(Some(key)) => {
-                    if _connectors.is_some() { request_wake(&app, &id); break; }
+                    if supervisor.is_some() || _connectors.is_some() { request_wake(&app, &id); break; }
                     report_premium_review_unknown(&app, &id, &key).await;
                     command.env("TILLER_NATIVE_RECOVERY_ONLY", key);
                 }
                 Ok(None) => {
-                    match super::teams::reserve_premium_review_start(&app, &id) {
+                    #[cfg(target_os="linux")]
+                    let attempt = supervisor.as_ref().filter(|s| s.review).map(|s|s.attempt.as_str());
+                    #[cfg(not(target_os="linux"))]
+                    let attempt = None;
+                    match super::teams::reserve_premium_review_attempt(&app, &id, attempt) {
                         Ok(created) => fresh_premium_intent = created,
                         Err(problem) => { report_premium_review_start_failure(&app, &id, false).await; let _ = super::teams::launch_failed(&app, &id, &problem, false); break; }
                     }
@@ -1490,8 +1495,8 @@ pub(super) async fn wake_addressed(app: &Arc<App>, id: &str) {
                 let supervised_exit = if let Some(supervisor) = supervisor {
                     let verified = status.as_ref().is_ok_and(|status| status.success())
                         && supervisor.receipt.validate().await.is_ok();
-                    let mut saved = false;
-                    if verified {
+                    let mut saved = verified && supervisor.review;
+                    if verified && !supervisor.review {
                         for retry in 0..3 {
                             if save_claim_cleanup(
                                 &app.engine.native_registry(),
@@ -1876,11 +1881,20 @@ async fn addressed_command(
         (
             command,
             Some(ClaimSupervisor {
+                review: false,
                 claim,
                 attempt,
                 receipt,
             }),
         )
+    } else if !premium_recovery && mail.parent()?.join("team-review.json").try_exists().ok()?
+        && serde_json::from_slice::<super::chat_workflow::TeamReviewScope>(&fs::read(mail.parent()?.join("team-review.json")).ok()?).ok()?.premium_decision.is_some() {
+        let attempt = Uuid::new_v4().to_string();
+        let (mut command, receipt) = app.engine.terminal_session_resolved_for_claim(
+            &session.cwd, id, &provider, allow_edits, super::connectors::session(app, connectors.as_ref()), &attempt
+        ).await.ok()?;
+        command.env("TILLER_REVIEW_NAMESPACE", "1");
+        (command, Some(ClaimSupervisor {review:true, claim:String::new(), attempt, receipt}))
     } else {
         (
             app.engine
@@ -2163,6 +2177,16 @@ pub(super) async fn expire_held(app: &Arc<App>) {
     {
         let _guard = app.decision_update.lock().await;
         for (id, project) in sessions {
+            #[cfg(target_os="linux")]
+            if registry.directory(&id).is_ok_and(|d| d.join("premium-dispatch-intent.json").exists())
+                && matches!(super::teams::recover_interrupted_review(app,&id), Ok(true)) {
+                let mut data = app.data.lock().await;
+                let mut next = data.clone();
+                if let Some(chat) = next.chats.iter_mut().find(|c| c.id==id) {
+                    add_message(chat,"Tiller","The local reviewer stopped. The provider outcome is unknown. This approval will not be used again. The task can continue.",None);
+                    if persist(app,&mut next).is_ok() { *data=next; }
+                }
+            }
             match expire_held_letters(&registry, &id, evidence_now()) {
                 Ok(expired) => {
                     for (sender, key) in expired {

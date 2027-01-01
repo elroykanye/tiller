@@ -50,6 +50,10 @@ fn protect_review_admissions(before: &Value, after: &Value) -> Result<()> {
         let next = after["inbox"].as_array().into_iter().flatten().find(|candidate| candidate["id"] == item["id"])
             .ok_or_else(|| Error::Conflict("A premium review is still settling".into()))?;
         let mut admission = next["admission"].clone();
+        if admission["state"] == "interrupted" {
+            admission["state"] = json!("active");
+            if let Some(fields) = admission.as_object_mut() { fields.remove("interruptedAttempt"); }
+        }
         if admission["state"] == "settled" {
             admission["state"] = json!("active");
             if let Some(fields) = admission.as_object_mut() { fields.remove("terminalEntry"); fields.remove("operationId"); }

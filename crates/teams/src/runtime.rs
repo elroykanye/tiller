@@ -51,6 +51,12 @@ pub enum RuntimeEvent {
         model: Model,
         reviewer: String,
     },
+    PremiumReviewInterrupted {
+        session_id: String,
+        decision_id: String,
+        reviewer: String,
+        attempt: String,
+    },
     PremiumReviewReleased {
         session_id: String,
         reviewer: String,
@@ -625,6 +631,19 @@ pub(crate) fn apply(
             }
             if uuid::Uuid::parse_str(&reviewer).is_err() { return Err(Error::Invalid("Invalid reviewer identity".into())); }
             item["admission"] = json!({"state":"active","taskId":task_id,"checkpointEntryId":checkpoint_entry,"head":head,"checkpoint":checkpoint,"ticket":ticket,"model":model,"reviewer":reviewer,"delivery":format!("peer:{reviewer}")});
+            Ok(("inbox", decision_id))
+        }
+        RuntimeEvent::PremiumReviewInterrupted {session_id, decision_id, reviewer, attempt} => {
+            if team["manager"]["id"] != session_id || uuid::Uuid::parse_str(&attempt).is_err() {
+                return Err(Error::Conflict("Invalid interrupted review".into()));
+            }
+            let item = team["inbox"].as_array_mut().ok_or_else(|| Error::Conflict("Missing review decision".into()))?
+                .iter_mut().find(|item| item["id"] == decision_id && item["kind"] == "premium_review"
+                    && item["sessionId"] == session_id && item["admission"]["state"] == "active"
+                    && item["admission"]["reviewer"] == reviewer && item["admission"]["delivery"] == format!("peer:{reviewer}"))
+                .ok_or_else(|| Error::Conflict("Review admission changed".into()))?;
+            item["admission"]["state"] = json!("interrupted");
+            item["admission"]["interruptedAttempt"] = json!(attempt);
             Ok(("inbox", decision_id))
         }
         RuntimeEvent::PremiumReviewReleased { session_id, reviewer, delivery, terminal_entry, operation_id } => {

@@ -596,6 +596,14 @@ mod starter_model_tests {
 
     #[tokio::test]
     async fn premium_settlement_replays_after_checkpoint_changes_without_a_second_release() {
+        premium_recovery_fixture(false).await;
+    }
+    #[cfg(target_os="linux")]
+    #[tokio::test]
+    async fn premium_interruption_needs_matching_cleanup_and_never_replays() {
+        premium_recovery_fixture(true).await;
+    }
+    async fn premium_recovery_fixture(interrupted: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let work = tmp.path().join("project"); fs::create_dir(&work).unwrap();
         let runner = Runner::open(&tmp.path().join("runtime"), "tiller://app".into()).unwrap();
@@ -617,7 +625,8 @@ mod starter_model_tests {
         assert_eq!(intent["decision"], "decision");
         assert_eq!(intent["reviewer"], reviewer.id);
         undo_unstarted_premium_review(app, &reviewer.id).unwrap();
-        assert!(reserve_premium_review_start(app, &reviewer.id).unwrap(), "a proven failed spawn may be attempted again");
+        let attempt = Uuid::new_v4().to_string();
+        assert!(reserve_premium_review_attempt(app, &reviewer.id, Some(&attempt)).unwrap(), "a proven failed spawn may be attempted again");
         let delivery = json!({"type":"custom_message","customType":"tiller.delivery","id":"delivery","parentId":null,
             "details":{"key":key,"source":manager,"tillerMailNonce":nonce}});
         let terminal = json!({"type":"message","id":"terminal","parentId":"delivery","message":{"role":"assistant",
@@ -644,6 +653,35 @@ mod starter_model_tests {
         let db = rusqlite::Connection::open(app.runtime.join("teams/teams-v1.sqlite3")).unwrap();
         db.execute("INSERT INTO teams VALUES(?,?,?)",rusqlite::params!["project","team",team.to_string()]).unwrap();
         assert_eq!(premium_review_dispatch_ready(app, &reviewer.id).await.unwrap(), Some(key.clone()), "a previous start can only recover");
+        #[cfg(target_os="linux")]
+        if interrupted {
+            use std::os::unix::fs::DirBuilderExt;
+            let intent: Value=serde_json::from_slice(&fs::read(dir.join("premium-dispatch-intent.json")).unwrap()).unwrap();
+            let root=dir.parent().unwrap().parent().unwrap().join("private-review-proofs");
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            let proof=root.join(format!("{attempt}.json"));
+            assert!(recover_interrupted_review(app,&reviewer.id).is_err());
+            let mut receipt=json!({"version":1,"session":reviewer.id,"namespace":"pid","intent":intent,"attempt":"wrong","localDescendantsReaped":true});
+            fs::write(&proof,receipt.to_string()).unwrap();
+            assert!(recover_interrupted_review(app,&reviewer.id).is_err());
+            receipt["attempt"]=json!(attempt);
+            fs::write(&proof,receipt.to_string()).unwrap();
+            assert!(!recover_interrupted_review(app,&reviewer.id).unwrap(),"terminal evidence wins");
+            for name in [format!("observed-{kh}.json"),format!("completed-{rh}.json"),format!("settlement-{rh}.json")] {
+                fs::remove_file(recovery.join(name)).unwrap();
+            }
+            assert!(recover_interrupted_review(app,&reviewer.id).is_err());
+            let mut admission=admission.clone(); admission["attempt"]=json!(attempt);
+            fs::write(recovery.join(format!("admission-{kh}.json")),admission.to_string()).unwrap();
+            let guard=registry.lock_fresh_writer(&reviewer.id).unwrap();
+            assert!(recover_interrupted_review(app,&reviewer.id).is_err());
+            drop(guard);
+            assert!(recover_interrupted_review(app,&reviewer.id).unwrap());
+            assert!(!recover_interrupted_review(app,&reviewer.id).unwrap());
+            assert_eq!(Store::open(&app.runtime.join("teams")).unwrap().team("project","team").unwrap()["inbox"][0]["admission"]["state"],"interrupted");
+            assert!(reserve_premium_review_start(app,&reviewer.id).is_err());
+            return;
+        }
         let mut forged = observed.clone(); forged["operationId"] = json!(Uuid::new_v4().to_string());
         fs::write(recovery.join(format!("observed-{kh}.json")), forged.to_string()).unwrap();
         assert!(release_premium_review(app, &reviewer.id, &saved, &delivery, &forged).is_err());
@@ -4251,6 +4289,59 @@ pub(super) fn release_premium_review(app: &App, reviewer: &str, saved: &Value, d
     Ok(true)
 }
 
+/// A lost desktop cannot receive the private completion socket. Only the
+/// surviving supervisor may attest local cleanup. Remote billing stays unknown.
+#[cfg(target_os="linux")]
+pub(super) fn recover_interrupted_review(app: &App, reviewer: &str) -> Result<bool,String> {
+    use std::os::unix::fs::MetadataExt;
+    use std::io::Read;
+    let registry = app.engine.native_registry();
+    let dir = registry.directory(reviewer).map_err(|e|e.to_string())?;
+    let _guard = registry.lock_fresh_writer(reviewer).map_err(|e|e.to_string())?;
+    let read = |path: &std::path::Path| -> Result<Value,String> {
+        let file = tiller_native_sessions::open_evidence_no_follow(path).map_err(|e|e.to_string())?;
+        let stat = file.metadata().map_err(|e|e.to_string())?;
+        if !stat.is_file() || stat.nlink()!=1 || stat.len()>65536 {return Err("Invalid review evidence".into())}
+        serde_json::from_reader(file.take(65537)).map_err(|e|e.to_string())
+    };
+    let intent = read(&dir.join("premium-dispatch-intent.json"))?;
+    let Some(attempt) = intent["attempt"].as_str() else {return Ok(false)};
+    let uuid = Uuid::parse_str(attempt).map_err(|e|e.to_string())?;
+    let scope: chat_workflow::TeamReviewScope = serde_json::from_value(read(&dir.join("team-review.json"))?).map_err(|e|e.to_string())?;
+    let decision = scope.premium_decision.as_deref().ok_or("Missing decision")?;
+    if scope.reviewer!=reviewer || scope.delivery!=format!("peer:{reviewer}") || intent["version"]!=1
+        || intent["reviewer"]!=reviewer || intent["decision"]!=decision || intent["delivery"]!=scope.delivery
+        || intent["head"]!=scope.head || intent["provider"].as_str()!=scope.exact_provider.as_deref()
+        || intent["model"].as_str()!=scope.exact_model.as_deref() {return Err("Review identity changed".into())}
+    let root = dir.parent().and_then(|p|p.parent()).ok_or("Missing profile")?.join("private-review-proofs");
+    let meta = fs::symlink_metadata(&root).map_err(|e|e.to_string())?;
+    if !meta.is_dir() || meta.uid()!=unsafe {libc::geteuid()} || meta.mode()&0o077!=0 {return Err("Invalid cleanup directory".into())}
+    let proof = read(&root.join(format!("{uuid}.json")))?;
+    if proof["version"]!=1 || proof["namespace"]!="pid" || proof["session"]!=reviewer
+        || proof["attempt"]!=attempt || proof["intent"]!=intent || proof["localDescendantsReaped"]!=true {
+        return Err("Review cleanup is unconfirmed".into())
+    }
+    let recovery = dir.join("mail/recovery");
+    let digest = format!("{:x}",Sha256::digest(scope.delivery.as_bytes()));
+    if recovery.join(format!("observed-{digest}.json")).try_exists().map_err(|e|e.to_string())? {return Ok(false)}
+    let admission = recovery.join(format!("admission-{digest}.json"));
+    if admission.try_exists().map_err(|e|e.to_string())? {
+        let saved=read(&admission)?;
+        if saved["session"]!=reviewer || saved["key"]!=scope.delivery || saved["attempt"]!=attempt {
+            return Err("Review admission changed".into())
+        }
+    }
+    let team=Store::open(&app.runtime.join("teams")).and_then(|s|s.team(&scope.team_project,&scope.team)).map_err(|e|format!("{e:?}"))?;
+    let item=team["inbox"].as_array().into_iter().flatten().find(|i|i["id"]==decision && i["taskId"]==scope.task
+        && i["admission"]["reviewer"]==reviewer && i["admission"]["delivery"]==scope.delivery
+        && i["admission"]["head"]==scope.head && i["admission"]["model"]["provider"]==intent["provider"]
+        && i["admission"]["model"]["id"]==intent["model"]).ok_or("Review decision changed")?;
+    if item["admission"]["state"]!="active" {return Ok(false)}
+    record(app,&scope.team_project,&scope.team,&format!("premium-interrupted-{uuid}"),
+        tiller_teams::RuntimeEvent::PremiumReviewInterrupted{session_id:scope.manager,decision_id:decision.into(),reviewer:reviewer.into(),attempt:attempt.into()})?;
+    Ok(true)
+}
+
 pub(super) async fn premium_review_dispatch_ready(app: &App, reviewer: &str) -> Result<Option<String>, String> {
     let registry = app.engine.native_registry();
     let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
@@ -4268,6 +4359,7 @@ pub(super) async fn premium_review_dispatch_ready(app: &App, reviewer: &str) -> 
         && item["admission"]["delivery"] == scope.delivery && item["admission"]["head"] == scope.head
         && item["admission"]["model"]["provider"].as_str() == scope.exact_provider.as_deref()
         && item["admission"]["model"]["id"].as_str() == scope.exact_model.as_deref()).ok_or("The approved review admission is unavailable")?;
+    if item["admission"]["state"] == "interrupted" { return Ok(Some(scope.delivery)); }
     if item["admission"]["state"] == "settled" { return Ok(Some(scope.delivery)); }
     if item["admission"]["state"] != "active" { return Err("The approved review admission is unavailable".into()); }
     validate_team_review_scope(app, &scope)?;
@@ -4311,7 +4403,11 @@ pub(super) async fn verify_premium_review_start(app: &App, reviewer: &str) -> Re
 
 /// Persist before spawning Pi, including startup hooks. A crash afterwards is
 /// unknown and can only enter the recovery-only path, never a second request.
-pub(super) fn reserve_premium_review_start(app: &App, reviewer: &str) -> Result<bool, String> {
+#[cfg(test)]
+fn reserve_premium_review_start(app: &App, reviewer: &str) -> Result<bool, String> {
+    reserve_premium_review_attempt(app, reviewer, None)
+}
+pub(super) fn reserve_premium_review_attempt(app: &App, reviewer: &str, attempt: Option<&str>) -> Result<bool, String> {
     use std::io::Write;
     let registry = app.engine.native_registry();
     let dir = registry.directory(reviewer).map_err(|e| e.to_string())?;
@@ -4327,7 +4423,7 @@ pub(super) fn reserve_premium_review_start(app: &App, reviewer: &str) -> Result<
     let mut options = fs::OpenOptions::new(); options.write(true).create_new(true);
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
     let mut file = options.open(&path).map_err(|_| "The previous premium review needs recovery; no new request was started")?;
-    let intent = json!({"version":1,"reviewer":reviewer,"decision":decision,"delivery":scope.delivery,
+    let intent = json!({"version":1,"attempt":attempt,"reviewer":reviewer,"decision":decision,"delivery":scope.delivery,
         "head":scope.head,"provider":scope.exact_provider,"model":scope.exact_model});
     file.write_all(intent.to_string().as_bytes()).and_then(|_| file.sync_all()).map_err(|_| "Could not save the premium review start")?;
     #[cfg(unix)]

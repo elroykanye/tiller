@@ -1,4 +1,6 @@
 pub mod attempt_supervisor;
+#[cfg(target_os = "linux")]
+mod review_namespace;
 mod file_stamp;
 mod harness_settings;
 pub mod live_steps;
